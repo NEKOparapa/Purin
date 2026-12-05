@@ -83,6 +83,7 @@ def create_runner(
         tool_timeout=config.agent.tool_timeout,
         model_timeout=config.agent.model_timeout,
         context_manager=create_context_manager(config.context, model),
+        inbox_input_limit=config.context.context_window - config.context.reserve_tokens,
     )
 
 

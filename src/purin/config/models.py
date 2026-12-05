@@ -21,6 +21,7 @@ from pydantic import (
 type PositiveInt = Annotated[int, Field(gt=0)]
 type NonnegativeInt = Annotated[int, Field(ge=0)]
 type PositiveNumber = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+type NonnegativeNumber = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 type Nonblank = Annotated[str, StringConstraints(pattern=r"\S")]
 type EnvironmentName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
 type ToolName = Literal["read", "write", "edit", "exec"]
@@ -319,9 +320,25 @@ class MemorySettings(_Settings):
     model: ModelSettings | None = None
 
 
+class PerceptionAgentSettings(_Settings):
+    """独立感知 Agent：按确定性积分桶维护共享黑板与今日行为档案。"""
+
+    enabled: bool = True
+    poll_interval: PositiveNumber = 2
+    debounce_seconds: NonnegativeNumber = 3
+    cooldown_seconds: NonnegativeNumber = 60
+    bucket_threshold: PositiveInt = 100
+    routine_batch_cap: PositiveInt = 25
+    max_blackboard_chars: Annotated[int, Field(ge=200, le=4000)] = 1200
+    keep_active_daily_days: Annotated[int, Field(ge=1, le=30)] = 2
+    model_timeout: PositiveNumber = 45
+    model: ModelSettings | None = None
+
+
 class EventSettings(_Settings):
     database_path: Nonblank = "../data/events.sqlite3"
     memory: MemorySettings = Field(default_factory=MemorySettings)
+    perception_agent: PerceptionAgentSettings = Field(default_factory=PerceptionAgentSettings)
     max_event_bytes: PositiveInt = 256 * 1024
     max_concurrency: PositiveInt = 4
     poll_interval: PositiveNumber = 0.1

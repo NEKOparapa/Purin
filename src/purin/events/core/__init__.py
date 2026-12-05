@@ -10,10 +10,12 @@ from purin.events.core.types import (
     EventRecord,
     JobRecord,
     JobStatus,
+    JobWakePolicy,
     Layer,
     OutputRecord,
     Receipt,
     SchedulerBusyError,
+    WakePolicy,
 )
 
 __all__ = [
@@ -24,6 +26,7 @@ __all__ = [
     "EventRecord",
     "JobRecord",
     "JobStatus",
+    "JobWakePolicy",
     "Layer",
     "OutputRecord",
     "Receipt",
@@ -31,4 +34,5 @@ __all__ = [
     "SliceProcessingStatus",
     "SliceStreamItem",
     "Device",
+    "WakePolicy",
 ]

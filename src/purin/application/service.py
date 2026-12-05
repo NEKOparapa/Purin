@@ -61,6 +61,7 @@ class ConversationService:
             image_processor=self.vision,
             timeline_summary_model=models.timeline_summary,
             memory_model=models.memory_model,
+            perception_model=models.perception_model,
             api_keys=self.api_keys,
             base_dir=self.base_dir,
         )

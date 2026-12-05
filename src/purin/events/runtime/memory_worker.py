@@ -5,7 +5,9 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Mapping
-from datetime import datetime
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -15,7 +17,8 @@ from purin.events.runtime.memory_agent import MemoryAgentRunner, MemoryDeferred
 from purin.events.storage.profiles import ProfileInput, ProfileStatus
 from purin.events.storage.repositories.records import RecordItem
 from purin.events.storage.sqlite import SQLiteStore
-from purin.memory import MemoryVault
+from purin.memory import MemoryVault, content_hash
+from purin.memory.frontmatter import parse_frontmatter, serialize_frontmatter, split_frontmatter
 
 if TYPE_CHECKING:
     from purin.config.models import MemorySettings
@@ -39,12 +42,14 @@ class MemoryWorker:
         settings: "MemorySettings",
         *,
         timezone: str,
+        keep_active_daily_days: int = 2,
     ) -> None:
         self.store = store
         self.vaults = dict(vaults)
         self.model = model
         self.settings = settings
         self.zone = ZoneInfo(timezone)
+        self.keep_active_daily_days = max(1, keep_active_daily_days)
         self._wakes = {user: asyncio.Event() for user in self.vaults}
         self._locks = {user: asyncio.Lock() for user in self.vaults}
         self._agents = {
@@ -201,6 +206,85 @@ class MemoryWorker:
             await self.vaults[user].snapshot("后台主会话记忆整理")
         return advanced
 
+    async def _daily_behaviors(self, user: str, now: datetime) -> bool:
+        """整理历史 note/daily/YYYY-MM-DD.md 行为档案，并将超期文档移入 note/archive/daily/。"""
+        vault = self.vaults[user]
+        today = now.astimezone(self.zone).date()
+        archive_cutoff = today - timedelta(days=self.keep_active_daily_days)
+        items = await asyncio.to_thread(vault.list_files, "note/daily", recursive=False)
+        worked = False
+        for item in items:
+            if item["is_dir"]:
+                continue
+            path = str(item["path"])
+            stem = PurePosixPath(path).stem
+            try:
+                file_date = date.fromisoformat(stem)
+            except ValueError:
+                continue
+            if stem != file_date.isoformat() or file_date >= today:
+                continue
+            try:
+                text = await asyncio.to_thread(vault.read_text, path)
+                meta = parse_frontmatter(text, path=path, modified=file_date)
+                _, body = split_frontmatter(text)
+            except FileNotFoundError:
+                continue
+            except ValueError as exc:
+                logger.warning("跳过无法读取的行为档案 %s (%s)", path, type(exc).__name__)
+                continue
+            needs_review = meta.review_at is not None and meta.review_at <= today
+            # A previous run may have saved the status and stopped before moving the file.
+            needs_archive = file_date <= archive_cutoff
+            if not needs_review and not needs_archive:
+                continue
+            if needs_review:
+                body_excerpt = text[: self.settings.max_batch_chars]
+                evidence = (
+                    f"行为记录文件：{path}（日期：{file_date.isoformat()}）\n\n{body_excerpt}"
+                )
+                await self._run(user, "daily_behavior", evidence, now)
+            updated_meta = replace(
+                meta,
+                status="archived" if needs_archive else meta.status,
+                review_at=None,
+                updated_at=today,
+            )
+            rewritten = serialize_frontmatter(updated_meta, body)
+            if rewritten != text:
+                await vault.write(
+                    "replace",
+                    path,
+                    actor="memory_agent",
+                    channel="daily_behavior",
+                    reason=f"完成 {file_date.isoformat()} 日常行为档案复盘标记",
+                    old_text=text,
+                    new_text=rewritten,
+                    expected_hash=content_hash(text),
+                )
+            if needs_archive:
+                archive_path = f"note/archive/daily/{stem}.md"
+                revision = 1
+                while True:
+                    try:
+                        await vault.write(
+                            "rename",
+                            path,
+                            new_path=archive_path,
+                            actor="memory_agent",
+                            channel="daily_behavior",
+                            reason=f"归档已整理的日常行为记录 {stem}",
+                            expected_hash=content_hash(rewritten),
+                        )
+                        break
+                    except FileExistsError:
+                        # Late uploads can create another diary for an already archived day.
+                        revision += 1
+                        archive_path = f"note/archive/daily/{stem}-{revision}.md"
+            await vault.snapshot(f"整理归档日常行为档案 {stem}")
+            worked = True
+        return worked
+
     async def process_user(self, user: str, *, owner_id: str | None = None) -> bool:
         async with self._locks[user]:
             try:
@@ -214,6 +298,8 @@ class MemoryWorker:
                     return True
                 if state.latest_seq > state.cursor:
                     return await self._dialogue(user, state, owner_id)
+                if await self._daily_behaviors(user, state.now):
+                    return True
                 await self._run(user, "maintenance", "执行计划中的记忆整理。", state.now)
                 await self.vaults[user].snapshot("定时记忆整理")
                 self.store.memory.finish_schedule(user, plan, owner_id)

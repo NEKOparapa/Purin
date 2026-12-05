@@ -3,9 +3,12 @@
 import re
 from typing import Literal
 
-type MemoryActor = Literal["main_agent", "memory_agent", "human_api"]
-AREAS = ("agent-character", "about-user", "note", "log")
+type MemoryActor = Literal["main_agent", "memory_agent", "perception_agent", "human_api"]
+AREAS = ("agent-character", "about-user", "blackboard", "note", "log")
+SNAPSHOT_AREAS = ("agent-character", "about-user", "note", "log")
+SHARED_BLACKBOARD_PATH = "blackboard/shared.md"
 MAX_FILE_BYTES = 128 * 1024
+MAX_BLACKBOARD_BYTES = 8 * 1024
 
 _SECRET = re.compile(
     r"(?:sk-[\w-]{8,}|gh[pousr]_[\w]{10,}|github_pat_[\w]{10,}|AKIA[0-9A-Z]{16}|"
@@ -40,13 +43,22 @@ def check_write_permission(
     action: str,
     allow_character_write: bool,
 ) -> None:
-    if actor not in {"main_agent", "memory_agent", "human_api"}:
+    if actor not in {"main_agent", "memory_agent", "perception_agent", "human_api"}:
         raise PermissionError("Unknown memory actor")
     area = path.split("/", 1)[0]
     if area == "log":
         raise PermissionError("Audit logs are maintained by the program")
     if actor == "human_api":
         return
+    if actor == "perception_agent":
+        is_daily = path.startswith("note/daily/") and path.count("/") == 2 and path.endswith(".md")
+        if (path != SHARED_BLACKBOARD_PATH and not is_daily) or action in {"delete", "rename"}:
+            raise PermissionError(
+                "Perception agent may only write blackboard/shared.md or note/daily/*.md"
+            )
+        return
+    if area == "blackboard":
+        raise PermissionError("Shared blackboard is maintained by the perception agent")
     if area == "agent-character" and (not allow_character_write or channel != "conversation"):
         raise PermissionError("Character changes require an explicit first-party instruction")
     if action in {"delete", "rename"} and area != "note":

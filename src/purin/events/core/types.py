@@ -21,7 +21,11 @@ from purin.agent.core.types import ImageMessage, background_result_text
 from purin.events.core.presentation import body_text, body_value, origin_text, timestamp_text
 
 type Layer = Literal["conversation", "notification", "perception", "slice", "record"]
-type JobStatus = Literal["queued", "running", "completed", "failed", "interrupted"]
+type WakePolicy = Literal["checkpoint", "when_idle", "piggyback"]
+type JobWakePolicy = Literal["immediate", "checkpoint", "when_idle", "piggyback"]
+type JobStatus = Literal[
+    "queued", "running", "completed", "failed", "interrupted", "superseded", "expired"
+]
 type Identifier = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=256)]
 
 
@@ -125,12 +129,20 @@ class EventInput(_Record):
     reply_device_id: Identifier | None = None
     source_seq: Annotated[int, Field(strict=True, ge=0)] | None = None
     occurred_at: AwareDatetime = Field(default_factory=utc_now)
+    wake_policy: WakePolicy | None = None
+    coalesce_key: Identifier | None = None
+    expires_at: AwareDatetime | None = None
     payload: dict[str, JsonValue] = Field(default_factory=dict)
 
     @field_validator("occurred_at")
     @classmethod
     def normalize_time(cls, value: datetime) -> datetime:
         return value.astimezone(UTC)
+
+    @field_validator("expires_at")
+    @classmethod
+    def normalize_optional_time(cls, value: datetime | None) -> datetime | None:
+        return value.astimezone(UTC) if value is not None else None
 
     @field_validator("payload")
     @classmethod
@@ -140,6 +152,14 @@ class EventInput(_Record):
 
     @model_validator(mode="after")
     def validate_layer(self) -> Self:
+        if self.layer != "notification" and (
+            self.wake_policy is not None
+            or self.coalesce_key is not None
+            or self.expires_at is not None
+        ):
+            raise ValueError(
+                "wake_policy, coalesce_key and expires_at require layer='notification'"
+            )
         if self.layer == "conversation":
             if self.type != "user.message" or self.conversation_id is None:
                 raise ValueError("Conversation input requires user.message and conversation_id")
@@ -297,6 +317,10 @@ class JobRecord(_Record):
     priority: int
     attempts: int
     error: str | None = None
+    wake_policy: JobWakePolicy = "checkpoint"
+    coalesce_key: str | None = None
+    expires_at: float | None = None
+    superseded_by: str | None = None
 
 
 class OutputRecord(_Record):

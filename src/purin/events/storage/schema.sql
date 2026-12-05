@@ -37,6 +37,11 @@ CREATE TABLE activity_items (
 
 CREATE INDEX activity_timeline ON activity_items(user_id,occurred_at,seq);
 
+CREATE INDEX activity_user_seq ON activity_items(user_id,seq);
+
+CREATE INDEX device_observations ON activity_heads(user_id,occurred_at DESC)
+    WHERE json_extract(activity_key,'$[0]')='perception';
+
 CREATE TABLE audio_transcripts (
     event_id TEXT PRIMARY KEY REFERENCES slice_events(event_id),
     text TEXT NOT NULL,
@@ -213,14 +218,22 @@ CREATE TABLE dispatch_jobs (
     run_id TEXT REFERENCES dispatch_jobs(job_id),
     input_run_id TEXT REFERENCES dispatch_jobs(job_id),
     input_index INTEGER CHECK(input_index >= 0),
+    wake_policy TEXT NOT NULL DEFAULT 'checkpoint',
+    coalesce_key TEXT,
+    expires_at REAL,
+    superseded_by TEXT REFERENCES dispatch_jobs(job_id),
     UNIQUE(input_run_id,input_index)
 );
 
-CREATE INDEX dispatch_ready ON dispatch_jobs(status,conversation_id,seq);
+CREATE INDEX dispatch_ready ON dispatch_jobs(status,conversation_id,priority,seq);
+
+CREATE INDEX dispatch_coalesce ON dispatch_jobs(conversation_id,coalesce_key)
+    WHERE status='queued' AND input_run_id IS NULL AND coalesce_key IS NOT NULL;
 
 CREATE INDEX dispatch_run ON dispatch_jobs(run_id,seq);
 
-CREATE INDEX profile_busy ON dispatch_jobs(user_id) WHERE status IN ('queued','running');
+CREATE INDEX profile_busy ON dispatch_jobs(user_id)
+    WHERE status='running' OR (status='queued' AND wake_policy!='piggyback');
 
 CREATE TABLE holiday_cn_years (
     year INTEGER PRIMARY KEY,
@@ -359,6 +372,16 @@ CREATE UNIQUE INDEX final_output_job ON outputs(job_id) WHERE is_final=1;
 CREATE INDEX history_output_event ON outputs(event_id);
 
 CREATE INDEX outputs_job ON outputs(job_id);
+
+CREATE TABLE perception_agent_state (
+    user_id TEXT PRIMARY KEY,
+    processed_seq INTEGER NOT NULL DEFAULT 0 CHECK(processed_seq >= 0),
+    scored_seq INTEGER NOT NULL DEFAULT 0 CHECK(scored_seq >= 0),
+    bucket_score INTEGER NOT NULL DEFAULT 0 CHECK(bucket_score >= 0),
+    urgent_pending INTEGER NOT NULL DEFAULT 0 CHECK(urgent_pending IN (0,1)),
+    pending_since REAL,
+    last_run_at REAL
+);
 
 CREATE TABLE perception_buffers (
     conversation_id TEXT PRIMARY KEY,

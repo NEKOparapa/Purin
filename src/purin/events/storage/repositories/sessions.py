@@ -1,8 +1,9 @@
 """调度租约、会话任务、工具事务及模型检查点。"""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, replace
+from itertools import batched, chain, groupby
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -33,7 +34,38 @@ from purin.events.storage.codec import (
 if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
-_JOB_FIELDS = "job_id,event_id,user_id,conversation_id,layer,status,priority,attempts,error"
+_JOB_FIELDS = (
+    "job_id,event_id,user_id,conversation_id,layer,status,priority,attempts,error,"
+    "wake_policy,coalesce_key,expires_at,superseded_by"
+)
+
+type _InboxEntry = tuple[int, str, EventRecord]
+
+
+def _fit_inbox(
+    entries: Iterable[_InboxEntry],
+    fits: Callable[[tuple[EventRecord, ...], UserMessage | None], bool] | None,
+    timeline: UserMessage | None,
+) -> list[_InboxEntry]:
+    """The query puts mandatory rows first. Only commit mail that fits beside them."""
+    selected: list[_InboxEntry] = []
+    for optional, group in groupby(entries, key=lambda item: item[2].wake_policy == "piggyback"):
+        if not optional or fits is None:
+            selected.extend(group)
+            continue
+        mandatory_count = len(selected)
+        for page in batched(group, 32):
+            if fits(tuple(item[2] for item in chain(selected, page)), timeline):
+                selected.extend(page)
+                continue
+            # Only a partially fitting page needs individual counts. A single oversized
+            # notification at the head must not strand smaller pending mail behind it.
+            for entry in page:
+                if fits(tuple(item[2] for item in chain(selected, (entry,))), timeline):
+                    selected.append(entry)
+                elif len(selected) > mandatory_count:
+                    return selected
+    return selected
 
 
 class SessionStore:
@@ -162,6 +194,50 @@ class SessionStore:
             )
         self._owner = None
 
+    def _expire_unread_jobs(self, now: float | None = None) -> int:
+        cutoff = self._store._now().timestamp() if now is None else now
+        cursor = self._store._connection.execute(
+            "UPDATE dispatch_jobs SET status='expired' "
+            "WHERE status='queued' AND input_run_id IS NULL "
+            "AND expires_at IS NOT NULL AND expires_at<=?",
+            (cutoff,),
+        )
+        return cursor.rowcount
+
+    def expire_unread_jobs(self, *, owner_id: str | None = None) -> int:
+        """将已到期的未读排队任务标记为 expired，并返回变更数量。"""
+        with self._store._transaction():
+            self._require_scheduler(owner_id)
+            return self._expire_unread_jobs()
+
+    def has_runnable_jobs(self) -> bool:
+        """是否有可独立运行的排队任务；过期时间仅约束尚未接纳的输入。"""
+        self._store._ensure_open()
+        now = self._store._now().timestamp()
+        row = self._store._connection.execute(
+            "SELECT 1 FROM dispatch_jobs "
+            "WHERE status='queued' AND wake_policy!='piggyback' "
+            "AND (input_run_id IS NOT NULL OR expires_at IS NULL OR expires_at>?) LIMIT 1",
+            (now,),
+        ).fetchone()
+        return row is not None
+
+    def pending_piggyback_messages(
+        self, conversation_id: str, user_id: str
+    ) -> tuple[UserMessage, ...]:
+        """独立预览读取当前会话尚未消费且未过期的搭载通知。"""
+        self._store._ensure_open()
+        self._store._check_scope(conversation_id, user_id)
+        now = self._store._now().timestamp()
+        rows = self._store._connection.execute(
+            "SELECT j.event_id FROM dispatch_jobs j JOIN receipts r ON r.event_id=j.event_id "
+            "WHERE j.conversation_id=? AND j.user_id=? AND j.status='queued' "
+            "AND j.wake_policy='piggyback' AND j.input_run_id IS NULL "
+            "AND (j.expires_at IS NULL OR j.expires_at>?) ORDER BY r.seq",
+            (conversation_id, user_id, now),
+        ).fetchall()
+        return tuple(self.input_message(self._store.get_event(row["event_id"])) for row in rows)
+
     def claim_next(
         self,
         excluded_conversations: Sequence[str] = (),
@@ -171,15 +247,17 @@ class SessionStore:
     ) -> JobRecord | None:
         with self._store._transaction():
             self._require_scheduler(owner_id)
+            self._expire_unread_jobs()
             excluded = ""
             if excluded_conversations:
                 placeholders = ",".join("?" for _ in excluded_conversations)
                 excluded = f" AND conversation_id NOT IN ({placeholders})"
             row = self._store._connection.execute(
                 "SELECT job_id,event_id,input_run_id FROM dispatch_jobs WHERE status='queued' "
+                "AND wake_policy!='piggyback' "
                 "AND conversation_id NOT IN "
                 "(SELECT conversation_id FROM dispatch_jobs WHERE status='running')"
-                f"{excluded} ORDER BY seq LIMIT 1",
+                f"{excluded} ORDER BY priority,seq LIMIT 1",
                 tuple(excluded_conversations),
             ).fetchone()
             if row is None:
@@ -225,12 +303,12 @@ class SessionStore:
         return JobRecord(**dict(row))
 
     def has_pending_inputs(self, run_id: str) -> bool:
-        """只有交流或通知会中断生成、阻止尚未开始的工具。"""
+        """只有前景用户交流输入会硬中断流式生成、跳过尚未开始的工具或打断最终回复提交。"""
         row = self._store._connection.execute(
             "SELECT 1 FROM dispatch_jobs r WHERE r.job_id=? AND r.status='running' "
             "AND r.run_id=r.job_id AND EXISTS(SELECT 1 FROM dispatch_jobs j "
             "WHERE j.conversation_id=r.conversation_id AND j.status='queued' "
-            "AND j.input_run_id IS NULL)",
+            "AND j.layer='conversation' AND j.input_run_id IS NULL)",
             (run_id,),
         ).fetchone()
         return row is not None
@@ -256,26 +334,39 @@ class SessionStore:
         *,
         messages: tuple[Message, ...],
         owner_id: str | None = None,
+        fits_inbox: Callable[[tuple[EventRecord, ...], UserMessage | None], bool] | None = None,
+        include_timeline: bool = True,
     ) -> tuple[EventRecord | UserMessage, ...]:
         with self._store._transaction():
             self._require_scheduler(owner_id)
+            self._expire_unread_jobs()
             leader = self._leader(run_id)
-            rows = self._store._connection.execute(
-                "SELECT j.job_id,j.event_id "
-                "FROM dispatch_jobs j JOIN receipts r ON r.event_id=j.event_id "
-                "WHERE j.conversation_id=? AND (j.status='queued' OR j.job_id=?) "
-                "AND j.input_run_id IS NULL ORDER BY r.seq",
-                (leader.conversation_id, run_id),
-            ).fetchall()
             included: list[int] = []
-            timeline = timeline_batches.pending(
-                self._store._connection,
-                leader.conversation_id,
-                leader.user_id,
-                self._store.timeline_policy,
-                included,
+            timeline = (
+                timeline_batches.pending(
+                    self._store._connection, leader.conversation_id, leader.user_id,
+                    self._store.timeline_policy, included,
+                )
+                if include_timeline else None
             )
-            if (timeline or rows) and self._store._connection.execute(
+            policy_filter = (
+                "" if leader.wake_policy == "when_idle" else "AND j.wake_policy!='when_idle' "
+            )
+            rows = self._store._connection.execute(
+                "SELECT r.seq,j.job_id,j.event_id,j.wake_policy "
+                "FROM dispatch_jobs j JOIN receipts r ON r.event_id=j.event_id "
+                f"WHERE j.conversation_id=? AND ((j.status='queued' {policy_filter})"
+                "OR j.job_id=?) AND j.input_run_id IS NULL "
+                "ORDER BY (j.wake_policy='piggyback'),r.seq",
+                (leader.conversation_id, run_id),
+            )
+            # Reserve room for mandatory inputs before fitting optional mail. Commit the
+            # selected entries in receipt order so the user's latest request stays last.
+            entries = (
+                (row["seq"], row["job_id"], self._store.get_event(row["event_id"])) for row in rows
+            )
+            selected = _fit_inbox(entries, fits_inbox, timeline)
+            if (selected or timeline) and self._store._connection.execute(
                 "SELECT 1 FROM tool_batches WHERE run_id=?", (run_id,)
             ).fetchone():
                 raise EventError("Cannot insert input into an unfinished tool batch")
@@ -286,10 +377,14 @@ class SessionStore:
             self._store._connection.execute(
                 "UPDATE activity_deliveries SET applied=1,input_run_id=?,input_index=? "
                 "WHERE conversation_id=? AND applied=0",
-                (run_id, len(prefix) if timeline else None, leader.conversation_id),
+                (
+                    run_id if timeline is not None else None,
+                    len(prefix) if timeline is not None else None,
+                    leader.conversation_id,
+                ),
             )
             if timeline is not None:
-                written = self._store._now()
+                written = self._store.now_utc()
                 self._store._connection.execute(
                     "INSERT INTO timeline_input_times VALUES(?,?,?)",
                     (run_id, len(prefix), written.isoformat()),
@@ -298,19 +393,16 @@ class SessionStore:
                     "SELECT seq FROM session_history WHERE run_id=?", (run_id,)
                 ).fetchone()[0]
                 context_writes.save(
-                    self._store._connection,
-                    leader.conversation_id,
-                    history_seq,
-                    len(prefix),
-                    written,
-                    timeline,
-                    included,
+                    self._store._connection, leader.conversation_id, history_seq, len(prefix),
+                    written, timeline, included,
                 )
                 prefix.append(timeline)
                 inputs.append(timeline)
-            for row in rows:
-                event = self._store.get_event(row["event_id"])
-                same_target = event.reply_device_id == target
+            for _, job_id, event in sorted(selected, key=lambda item: item[0]):
+                same_target = event.reply_device_id == target or (
+                    event.layer == "notification"
+                    and (event.wake_policy == "piggyback" or event.reply_device_id is None)
+                )
                 self._store._connection.execute(
                     "UPDATE dispatch_jobs SET input_run_id=?,input_index=?,run_id=?,status=?,"
                     "attempts=attempts+? WHERE job_id=?",
@@ -319,8 +411,8 @@ class SessionStore:
                         len(prefix),
                         run_id if same_target else None,
                         "running" if same_target else "queued",
-                        int(same_target and row["job_id"] != run_id),
-                        row["job_id"],
+                        int(same_target and job_id != run_id),
+                        job_id,
                     ),
                 )
                 prefix.append(self.input_message(event))
@@ -336,6 +428,7 @@ class SessionStore:
         messages: tuple[Message, ...],
         response: str,
         check_activity: bool = True,
+        include_timeline: bool = True,
         owner_id: str | None = None,
     ) -> Literal["completed", "input", "timeline"]:
         """在同一事务内决定提交回复，或告知 Runner 哪种新输入需要重取。"""
@@ -349,7 +442,9 @@ class SessionStore:
             if self.has_pending_inputs(run_id):
                 return "input"
             if check_activity:
-                if self._store.timeline.pending_timeline(leader.conversation_id, leader.user_id):
+                if include_timeline and self._store.timeline.pending_timeline(
+                    leader.conversation_id, leader.user_id
+                ):
                     return "timeline"
                 timeline_batches.mark_read(self._store._connection, leader.conversation_id)
                 self._store._connection.execute(
@@ -639,6 +734,19 @@ class SessionStore:
             (conversation_id,),
         ).fetchone()
         return int(row["read_count"]) if row is not None else 0
+
+    def failed_inbox_boundary(self, conversation_id: str) -> int:
+        """End of a failed legacy transcript that adopted piggybacks before budgeting."""
+        row = self._store._connection.execute(
+            "SELECT COALESCE(SUM(json_array_length(j.messages)),0) FROM session_history h "
+            "JOIN dispatch_jobs j ON j.job_id=h.run_id WHERE h.conversation_id=? AND h.seq<=("
+            "SELECT MAX(f.seq) FROM session_history f JOIN dispatch_jobs r ON r.job_id=f.run_id "
+            "WHERE f.conversation_id=? AND r.status='failed' "
+            "AND r.error LIKE 'ContextLimitError:%' AND EXISTS ("
+            "SELECT 1 FROM dispatch_jobs p WHERE p.run_id=r.job_id AND p.wake_policy='piggyback'))",
+            (conversation_id, conversation_id),
+        ).fetchone()
+        return int(row[0])
 
     def load_context_checkpoint(
         self, conversation_id: str, user_id: str

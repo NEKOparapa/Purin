@@ -8,7 +8,7 @@ from typing import TypedDict
 from uuid import uuid4
 
 from purin.events.core.schedule import ScheduleEntry, due_notification
-from purin.events.core.types import EventInput
+from purin.events.core.types import EventInput, WakePolicy
 from purin.events.storage import notifications, schedules
 
 type NotificationTargets = Callable[[str, str], Collection[str]]
@@ -130,10 +130,12 @@ def _result_event(
     sent: list[str],
     failures: dict[str, list[str]],
 ) -> EventInput:
+    wake_policy: WakePolicy = "piggyback" if status == "sent" else "when_idle"
     return due_notification(entry, user, conversation).model_copy(
         update={
             "type": "device_notification.result",
             "occurred_at": now,
+            "wake_policy": wake_policy,
             "payload": {
                 "title": entry.title,
                 "notification_id": notification_id,

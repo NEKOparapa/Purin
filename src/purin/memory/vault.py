@@ -23,7 +23,10 @@ from purin.memory.frontmatter import parse_frontmatter
 from purin.memory.regex_search import RegexMatcher
 from purin.memory.security import (
     AREAS,
+    MAX_BLACKBOARD_BYTES,
     MAX_FILE_BYTES,
+    SHARED_BLACKBOARD_PATH,
+    SNAPSHOT_AREAS,
     MemoryActor,
     check_write_permission,
     contains_secret,
@@ -501,8 +504,8 @@ class MemoryVault:
                 path, actor=actor, channel=channel, action=action,
                 allow_character_write=allow_character_write,
             )
-            if action == "save" and actor != "human_api":
-                raise PermissionError("Full-file saving is only available to the human API")
+            if action == "save" and actor not in {"human_api", "perception_agent"}:
+                raise PermissionError("Full-file saving is not available to this actor")
             existed = target.exists()
             if action == "create" and existed:
                 raise FileExistsError(path)
@@ -548,6 +551,19 @@ class MemoryVault:
                 after = content
             if action not in {"delete", "rename"}:
                 validate_content(after)
+                if (
+                    path == SHARED_BLACKBOARD_PATH
+                    and len(after.encode("utf-8")) > MAX_BLACKBOARD_BYTES
+                ):
+                    raise ValueError("Shared blackboard exceeds the 8 KiB limit")
+            if actor == "perception_agent":
+                _atomic_write(target, after.encode("utf-8"), overwrite=action != "create")
+                return {
+                    "path": path,
+                    "action": action,
+                    "content_sha256": content_hash(after),
+                    "backup": None,
+                }
             now = datetime.now(self.zone)
             log = self.resolve(f"log/{now:%Y-%m-%d}.md")
             entry = audit_entry(
@@ -625,6 +641,34 @@ class MemoryVault:
             raise ValueError("Invalid insertion position")
         return before[:offset] + content + before[offset:]
 
+    def read_blackboard(self) -> tuple[str, datetime | None]:
+        """读取共享黑板 Markdown（blackboard/shared.md）及其最后修改时间。"""
+        with self._thread_lock:
+            target = self.resolve(SHARED_BLACKBOARD_PATH)
+            if not target.is_file():
+                return "", None
+            modified = datetime.fromtimestamp(target.stat().st_mtime, self.zone)
+            return self.read_text(SHARED_BLACKBOARD_PATH), modified
+
+    async def write_perception_markdown(
+        self,
+        path: str,
+        content: str,
+        *,
+        reason: str = "感知 Agent 自动更新",
+        expected_hash: str | None = None,
+        create_only: bool = False,
+    ) -> dict[str, object]:
+        return await self.write(
+            "create" if create_only else "save",
+            path,
+            actor="perception_agent",
+            channel="perception",
+            reason=reason,
+            content=content,
+            expected_hash=expected_hash,
+        )
+
     def retire_generated_activity(self) -> None:
         """Retire the program-generated profile when upgrading an existing vault."""
         with self._thread_lock:
@@ -689,6 +733,6 @@ class MemoryVault:
             )
             if not matches_root:
                 raise ValueError("Snapshot repository must match the memory root")
-            await git("add", "-A", "--", *AREAS)
+            await git("add", "-A", "--", *SNAPSHOT_AREAS)
             if (await git("diff", "--cached", "--name-only")).strip():
                 await git("commit", "-m", "Memory snapshot: " + " ".join(reason.split())[:160])

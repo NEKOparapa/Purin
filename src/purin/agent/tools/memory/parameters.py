@@ -28,7 +28,7 @@ class ReadMemory(_Arguments):
 class SearchMemory(_Arguments):
     action: Literal["search"]
     query: str = Field(min_length=1, max_length=200)
-    scope: Literal["all", "agent-character", "about-user", "note", "log"] = "all"
+    scope: Literal["all", "agent-character", "about-user", "blackboard", "note", "log"] = "all"
     regex: bool = False
     include_archived: bool = True
     max_results: int = Field(default=20, ge=1, le=50)

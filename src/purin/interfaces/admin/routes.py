@@ -39,6 +39,7 @@ _RECORD_VIEWS = {
 _MEMORY_AREAS = {
     "agent-character": "角色",
     "about-user": "用户档案",
+    "blackboard": "共享黑板",
     "note": "笔记",
     "log": "日志",
 }
@@ -52,7 +53,7 @@ def _timezones() -> tuple[str, ...]:
 
 def _memory_preview(path: str, content: str) -> tuple[str | None, Markup]:
     header = None
-    if path.startswith("note/"):
+    if path.startswith(("note/", "blackboard/")):
         try:
             header, content = split_frontmatter(content)
         except ValueError:

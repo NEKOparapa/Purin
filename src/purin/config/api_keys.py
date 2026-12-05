@@ -158,6 +158,8 @@ class APIKeyRegistry:
         memory = config.events.memory
         if memory.enabled and memory.user_dirs:
             model_usage("memory", memory.model, "记忆档案整理")
+            if config.events.perception_agent.enabled:
+                model_usage("perception", config.events.perception_agent.model, "感知 Agent")
 
         self._calls = tuple(usages)
         self._values: dict[str, str] = self._load()

@@ -34,6 +34,9 @@ def encode_json(value: object) -> str:
 
 def event_fingerprint(event: EventInput) -> str:
     fields = event.model_dump(mode="json", exclude={"occurred_at"})
+    for optional_key in ("wake_policy", "coalesce_key", "expires_at"):
+        if fields.get(optional_key) is None:
+            fields.pop(optional_key, None)
     return hashlib.sha256(encode_json(fields).encode("utf-8")).hexdigest()
 
 

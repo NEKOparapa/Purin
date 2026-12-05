@@ -3,7 +3,8 @@
 from dataclasses import asdict
 
 from purin.agent.tools.subagent.background import BackgroundTaskState
-from purin.events.ingress.gateway import DeviceEndpoint
+from purin.events.core.types import EventInput, WakePolicy
+from purin.events.ingress.gateway import DeviceEndpoint, NotificationEndpoint
 
 
 class BackgroundEventPublisher:
@@ -21,9 +22,27 @@ class BackgroundEventPublisher:
         # 传输过程自己的状态不属于子任务结果，重试时不能改变事件内容。
         payload.pop("notification_status")
         payload.pop("notification_error")
-        await self.endpoint.publish(
-            f"subagent.{state.status}",
-            payload,
-            producer_event_id=f"background:{state.task_id}",
-            correlation_id=state.task_id,
+        wake_policy: WakePolicy | None = "piggyback" if state.status == "cancelled" else None
+        if isinstance(self.endpoint, NotificationEndpoint):
+            await self.endpoint.publish(
+                f"subagent.{state.status}",
+                payload,
+                producer_event_id=f"background:{state.task_id}",
+                correlation_id=state.task_id,
+                wake_policy=wake_policy,
+            )
+            return
+        await self.endpoint.gateway.submit(
+            EventInput(
+                producer_event_id=f"background:{state.task_id}",
+                device_id=self.endpoint.device_id,
+                layer=self.endpoint.layer,
+                type=f"subagent.{state.status}",
+                source_id=self.endpoint.source_id,
+                conversation_id=self.endpoint.conversation_id,
+                reply_device_id=self.endpoint.reply_device_id,
+                correlation_id=state.task_id,
+                wake_policy=wake_policy,
+                payload=payload,
+            )
         )

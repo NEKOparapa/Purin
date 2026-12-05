@@ -75,6 +75,9 @@ class RunControl:
     run_id: str | None = None
     send_replies: Callable[[ToolResultMessage, tuple[str, ...]], None] | None = None
     end_session: Callable[[tuple[ToolResultMessage, ...]], None] | None = None
+    # After an interruption or a failed legacy run, an earlier inbox batch can enter
+    # the summary if necessary. The latest batch and durable read cursor are preserved.
+    compactable_inbox_boundary: Callable[[], int] | None = None
 
 
 class AgentRunner:
@@ -97,6 +100,7 @@ class AgentRunner:
         model_timeout: float | None = None,
         transform_context: ContextTransform | None = None,
         context_manager: "ContextManager | None" = None,
+        inbox_input_limit: int = 64_000 - 4096,
     ) -> None:
         if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
             raise ValueError("max_turns must be a positive integer")
@@ -118,7 +122,10 @@ class AgentRunner:
         self._model_timeout = model_timeout
         self._transform_context = transform_context
         self._context_manager = context_manager
+        self._inbox_input_limit = inbox_input_limit
         self._references: tuple[UserMessage, ...] = ()
+        self._tail_references: tuple[UserMessage, ...] = ()
+        self._run_start: int | None = None
         self._record_history = True
         self._listeners: dict[object, tuple[EventListener, Callable[[], bool] | None]] = {}
         self._steering: deque[UserMessage] = deque()
@@ -206,6 +213,7 @@ class AgentRunner:
         prompt: str | UserMessage | None,
         *,
         references: Sequence[UserMessage] = (),
+        tail_references: Sequence[UserMessage] = (),
         control: RunControl,
         system_prompt_suffix: str = "",
         trim_system_prompt_suffix: bool = False,
@@ -220,6 +228,7 @@ class AgentRunner:
         return await self._start(
             self._user_message(prompt) if prompt is not None else None,
             references=references,
+            tail_references=tail_references,
             control=control,
             system_prompt_suffix=system_prompt_suffix,
             trim_system_prompt_suffix=trim_system_prompt_suffix,
@@ -309,6 +318,7 @@ class AgentRunner:
         prompt: UserMessage | None,
         *,
         references: Sequence[UserMessage] = (),
+        tail_references: Sequence[UserMessage] = (),
         record_history: bool = True,
         control: RunControl | None = None,
         system_prompt_suffix: str = "",
@@ -318,12 +328,16 @@ class AgentRunner:
         if not isinstance(record_history, bool):
             raise TypeError("record_history must be a bool")
         copied_references = deepcopy(tuple(references))
+        copied_tail = deepcopy(tuple(tail_references))
         if not all(isinstance(message, UserMessage) for message in copied_references):
             raise TypeError("References must contain only UserMessage values")
+        if not all(isinstance(message, UserMessage) for message in copied_tail):
+            raise TypeError("Tail references must contain only UserMessage values")
         original_messages = self._messages
         if not record_history:
             self._messages = deepcopy(original_messages)
         self._references = copied_references
+        self._tail_references = copied_tail
         self._record_history = record_history
         self._error = None
         self._turn = 0
@@ -340,6 +354,8 @@ class AgentRunner:
             if not record_history:
                 self._messages = original_messages
             self._references = ()
+            self._tail_references = ()
+            self._run_start = None
             self._run_system_prompt = self._system_prompt
             self._run_system_suffix = ""
             self._trim_system_prompt_suffix = False
@@ -357,6 +373,7 @@ class AgentRunner:
     ) -> RunResult:
         context_token = self._run_context.set(True)
         start = len(self._messages)
+        self._run_start = start
         status: RunStatus = "completed"
         try:
             # 立即执行的任务工厂必须等到 _active 赋值后才能进入回调。
@@ -491,7 +508,8 @@ class AgentRunner:
         if reply_task is not None and not isinstance(reply_task, UserMessage):
             raise TypeError("reply_task must supply a UserMessage or None")
         model = asyncio.create_task(
-            self._call_model(partial, reply_task, read_count), name="purin-model-request"
+            self._call_model(partial, reply_task, read_count, control.compactable_inbox_boundary),
+            name="purin-model-request",
         )
         wake = asyncio.create_task(control.wake.wait())
         try:
@@ -518,11 +536,46 @@ class AgentRunner:
             if cancelled:
                 raise asyncio.CancelledError
 
+    def _request_context(
+        self, messages: tuple[Message, ...], reply_task: UserMessage | None
+    ) -> AgentContext:
+        return AgentContext(
+            self._run_system_prompt,
+            messages,
+            tuple(tool.definition for tool in self._tools.values()),
+            self._references,
+            reply_task,
+            self._tail_references,
+            self._run_start if self._tail_references else None,
+        )
+
+    def can_adopt_inputs(
+        self, incoming: tuple[UserMessage, ...], reply_task: UserMessage | None, read_count: int
+    ) -> bool:
+        """Check a prospective inbox batch before making any of its entries durable inputs."""
+        from purin.agent.context import EstimatedTokenCounter, SummaryContextManager
+
+        messages = (*self._messages, *incoming)
+        context = self._request_context(messages, reply_task)
+        manager = self._context_manager
+        if isinstance(manager, SummaryContextManager):
+            if self._trim_system_prompt_suffix and self._run_system_suffix:
+                # The memory suffix yields to unread input in _prepare_with_memory_budget.
+                context = replace(context, system_prompt=self._system_prompt)
+            first_unread = next(
+                (i for i in range(read_count, len(messages))
+                 if isinstance(messages[i], UserMessage)),
+                len(messages),
+            )
+            return manager.can_fit_pending(context, first_unread)
+        return EstimatedTokenCounter().count(context.for_model()) <= self._inbox_input_limit
+
     async def _call_model(
         self,
         partial: list[str] | None = None,
         reply_task: UserMessage | None = None,
         read_count: int | None = None,
+        compactable_inbox_boundary: Callable[[], int] | None = None,
     ) -> tuple[AssistantMessage, AgentContext]:
         await self._check_cancelled()
         messages = deepcopy(tuple(self._messages))
@@ -539,19 +592,25 @@ class AgentRunner:
             if unread and messages[-len(unread) :] != unread:
                 raise ValueError("Context transform must preserve unread session inputs")
         self._validate_history(messages)
-        context = AgentContext(
-            self._run_system_prompt,
-            deepcopy(messages),
-            tuple(tool.definition for tool in self._tools.values()),
-            deepcopy(self._references),
-            reply_task,
-        )
+        context = deepcopy(self._request_context(messages, reply_task))
         if self._context_manager is not None:
-            from purin.agent.context import SummaryContextManager
+            from purin.agent.context import ContextLimitError, SummaryContextManager
 
             protected_from = len(messages) - len(unread) if unread else None
             if isinstance(self._context_manager, SummaryContextManager):
-                prepared = await self._prepare_with_memory_budget(context, protected_from)
+                try:
+                    prepared = await self._prepare_with_memory_budget(context, protected_from)
+                except ContextLimitError:
+                    if not unread or compactable_inbox_boundary is None:
+                        raise
+                    boundary = compactable_inbox_boundary()
+                    remaining = len(self._messages) - boundary
+                    if not 0 < remaining < len(unread):
+                        raise
+                    unread = unread[-remaining:]
+                    prepared = await self._prepare_with_memory_budget(
+                        context, len(messages) - remaining
+                    )
             else:
                 prepared = await self._context_manager.prepare(context)
             logger.debug(
@@ -567,6 +626,8 @@ class AgentRunner:
                 raise ValueError("Context manager must preserve unread session inputs")
             if context.reference_messages != self._references:
                 raise ValueError("Context manager must preserve reference_messages")
+            if context.tail_references != self._tail_references:
+                raise ValueError("Context manager must preserve tail_references")
             if context.reply_task != reply_task:
                 raise ValueError("Context manager must preserve reply_task")
             self._validate_history(context.messages)

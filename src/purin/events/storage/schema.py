@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 43
 
 
 class SchemaManager:
@@ -22,6 +22,14 @@ class SchemaManager:
         with self._store._transaction():
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
+                self._ensure_perception_indexes(db)
+                return
+            if version in (41, 42):
+                if version == 41:
+                    self._migrate_41_to_42(db)
+                self._migrate_42_to_43(db)
+                self._ensure_perception_indexes(db)
+                db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 return
             if version or db.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1"
@@ -39,3 +47,58 @@ class SchemaManager:
             if statement.strip():
                 raise EventError("Incomplete database schema")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    @staticmethod
+    def _ensure_perception_indexes(db: sqlite3.Connection) -> None:
+        db.execute("CREATE INDEX IF NOT EXISTS activity_user_seq ON activity_items(user_id,seq)")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS device_observations "
+            "ON activity_heads(user_id,occurred_at DESC) "
+            "WHERE json_extract(activity_key,'$[0]')='perception'"
+        )
+
+    @staticmethod
+    def _migrate_41_to_42(db: sqlite3.Connection) -> None:
+        db.execute(
+            "ALTER TABLE dispatch_jobs ADD COLUMN wake_policy TEXT NOT NULL DEFAULT 'checkpoint'"
+        )
+        db.execute("ALTER TABLE dispatch_jobs ADD COLUMN coalesce_key TEXT")
+        db.execute("ALTER TABLE dispatch_jobs ADD COLUMN expires_at REAL")
+        db.execute(
+            "ALTER TABLE dispatch_jobs ADD COLUMN "
+            "superseded_by TEXT REFERENCES dispatch_jobs(job_id)"
+        )
+        db.execute(
+            "UPDATE dispatch_jobs SET wake_policy='immediate',priority=0 "
+            "WHERE layer='conversation'"
+        )
+        db.execute(
+            "UPDATE dispatch_jobs SET priority=10 WHERE layer='notification' AND priority=0"
+        )
+        db.execute("DROP INDEX IF EXISTS dispatch_ready")
+        db.execute(
+            "CREATE INDEX dispatch_ready ON dispatch_jobs(status,conversation_id,priority,seq)"
+        )
+        db.execute(
+            "CREATE INDEX dispatch_coalesce ON dispatch_jobs(conversation_id,coalesce_key) "
+            "WHERE status='queued' AND input_run_id IS NULL AND coalesce_key IS NOT NULL"
+        )
+        db.execute("DROP INDEX IF EXISTS profile_busy")
+        db.execute(
+            "CREATE INDEX profile_busy ON dispatch_jobs(user_id) "
+            "WHERE status='running' OR (status='queued' AND wake_policy!='piggyback')"
+        )
+
+    @staticmethod
+    def _migrate_42_to_43(db: sqlite3.Connection) -> None:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS perception_agent_state ("
+            "user_id TEXT PRIMARY KEY,"
+            "processed_seq INTEGER NOT NULL DEFAULT 0 CHECK(processed_seq >= 0),"
+            "scored_seq INTEGER NOT NULL DEFAULT 0 CHECK(scored_seq >= 0),"
+            "bucket_score INTEGER NOT NULL DEFAULT 0 CHECK(bucket_score >= 0),"
+            "urgent_pending INTEGER NOT NULL DEFAULT 0 CHECK(urgent_pending IN (0,1)),"
+            "pending_since REAL,"
+            "last_run_at REAL"
+            ")"
+        )

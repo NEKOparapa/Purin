@@ -124,13 +124,32 @@ class SummaryContextManager:
     def _count(self, context: AgentContext) -> int:
         return self._check_count(self.token_counter.count(context.for_model()))
 
+    def can_fit_pending(self, context: AgentContext, first_unread: int) -> bool:
+        """Budget optional inbox entries without running a summarizer or advancing its state."""
+        cut = self._state.summarized_messages
+        if cut <= first_unread:
+            projection = self._project(context, cut, self._state.summary)
+            if self._count(projection) <= self.budget.input_limit:
+                return True
+        if first_unread == 0:
+            return False
+        # All messages from the first unread user input must survive compaction verbatim.
+        minimal = self._project(context, first_unread, "", include_summary=True)
+        return self._count(minimal) + self.budget.max_summary_tokens <= self.budget.input_limit
+
     def _project(
         self, context: AgentContext, cut: int, summary: str, *, include_summary: bool = False
     ) -> AgentContext:
         messages = context.messages[cut:]
-        if summary or include_summary:
+        summary_added = 1 if (summary or include_summary) else 0
+        if summary_added:
             messages = (UserMessage(_SUMMARY_PREFIX + summary + _SUMMARY_SUFFIX), *messages)
-        return replace(context, messages=messages)
+        new_anchor = (
+            max(summary_added, context.tail_anchor - cut + summary_added)
+            if context.tail_anchor is not None
+            else None
+        )
+        return replace(context, messages=messages, tail_anchor=new_anchor)
 
     def _retention_cut(
         self, context: AgentContext, allowed_cuts: tuple[int, ...], previous_cut: int

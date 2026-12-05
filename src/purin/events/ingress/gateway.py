@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
-from purin.events.core.types import Device, EventInput, Layer, Receipt
+from purin.events.core.types import Device, EventInput, Layer, Receipt, WakePolicy
 from purin.events.storage.repositories.records import RecordBatch, RecordBatchInput
 from purin.events.storage.sqlite import SQLiteStore
 
@@ -297,6 +297,44 @@ class SliceIngress:
         )
 
 
+class NotificationEndpoint(DeviceEndpoint):
+    """通知层入口；支持三级投递策略、未读同源折叠与未读自动过期。"""
+
+    async def publish(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        producer_event_id: str | None = None,
+        correlation_id: str | None = None,
+        occurred_at: datetime | None = None,
+        source_seq: int | None = None,
+        images: tuple[bytes, ...] = (),
+        wake_policy: WakePolicy | None = None,
+        coalesce_key: str | None = None,
+        expires_at: datetime | None = None,
+    ) -> Receipt:
+        return await self.gateway.submit(
+            EventInput(
+                producer_event_id=uuid4().hex if producer_event_id is None else producer_event_id,
+                device_id=self.device_id,
+                layer=self.layer,
+                type=event_type,
+                source_id=self.source_id,
+                conversation_id=self.conversation_id,
+                reply_device_id=self.reply_device_id,
+                correlation_id=correlation_id,
+                occurred_at=datetime.now(UTC) if occurred_at is None else occurred_at,
+                source_seq=source_seq,
+                wake_policy=wake_policy,
+                coalesce_key=coalesce_key,
+                expires_at=expires_at,
+                payload=payload,
+            ),
+            images=images,
+        )
+
+
 class NotificationIngress:
     def __init__(self, gateway: EventGateway) -> None:
         self.gateway = gateway
@@ -308,8 +346,8 @@ class NotificationIngress:
         *,
         source_id: str = "default",
         reply_device_id: str | None = None,
-    ) -> DeviceEndpoint:
-        return DeviceEndpoint(
+    ) -> NotificationEndpoint:
+        return NotificationEndpoint(
             self.gateway,
             device_id,
             "notification",

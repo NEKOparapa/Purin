@@ -19,6 +19,7 @@ from purin.events.ingress.gateway import EventGateway
 from purin.events.runtime.context import ContextAssembler
 from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.output import OutputRouter
+from purin.events.runtime.perception_worker import PerceptionWorker
 from purin.events.runtime.session import SessionRun
 from purin.events.runtime.timeline_worker import TimelineWorker
 from purin.events.slices.processor import SliceProcessor
@@ -64,6 +65,7 @@ class RunScheduler:
         assembler: ContextAssembler | None = None,
         memory_vaults: Mapping[str, MemoryVault] | None = None,
         memory_worker: MemoryWorker | None = None,
+        perception_worker: PerceptionWorker | None = None,
         memory_prompt_budgets: "MemoryPromptBudgetSettings | None" = None,
         output_router: OutputRouter | None = None,
         slice_processor: SliceProcessor | Literal[False] | None = None,
@@ -91,6 +93,7 @@ class RunScheduler:
         self.notification_targets: NotificationTargets = lambda _user, _conversation: ()
         self.memory_vaults = MappingProxyType(dict(memory_vaults or {}))
         self.memory_worker = memory_worker
+        self.perception_worker = perception_worker
         self.memory_prompt_budgets = memory_prompt_budgets
         self.runner_factory = runner_factory
         self.slice_processor = (
@@ -166,6 +169,8 @@ class RunScheduler:
         self._changed.set()
         if self.memory_worker is not None:
             self.memory_worker.wakeup()
+        if self.perception_worker is not None:
+            self.perception_worker.wakeup()
 
     def _check_loop(self) -> asyncio.AbstractEventLoop:
         loop = asyncio.get_running_loop()
@@ -211,6 +216,11 @@ class RunScheduler:
             if self.memory_worker is not None
             else None
         )
+        perception_task = (
+            asyncio.create_task(self._process_perception(), name="purin-perception-worker")
+            if self.perception_worker is not None
+            else None
+        )
         try:
             while not self._stopping:
                 self._wake.clear()
@@ -224,6 +234,8 @@ class RunScheduler:
                     owner_id=self._owner_id,
                     notification_targets=self.notification_targets,
                 )
+                if self.store.sessions.expire_unread_jobs(owner_id=self._owner_id):
+                    self._changed.set()
                 for run_id, signal in self._input_signals.items():
                     if not signal.is_set() and self.store.sessions.has_pending_inputs(run_id):
                         signal.set()
@@ -287,6 +299,8 @@ class RunScheduler:
             timeline_task.cancel()
             if memory_task is not None:
                 memory_task.cancel()
+            if perception_task is not None:
+                perception_task.cancel()
             if self._slice_task is not None:
                 self._slice_task.cancel()
                 await asyncio.gather(self._slice_task, return_exceptions=True)
@@ -294,6 +308,8 @@ class RunScheduler:
             await asyncio.gather(timeline_task, *workers, return_exceptions=True)
             if memory_task is not None:
                 await asyncio.gather(memory_task, return_exceptions=True)
+            if perception_task is not None:
+                await asyncio.gather(perception_task, return_exceptions=True)
             # 尚未进入协程的任务被取消时不会执行自身 finally，显式收尾其记录。
             for job_id in owned_job_ids:
                 if self.store.sessions.get_job(job_id).status == "running":
@@ -322,6 +338,14 @@ class RunScheduler:
         token = self._managed.set(True)
         try:
             await self.timeline_worker.run()
+        finally:
+            self._managed.reset(token)
+
+    async def _process_perception(self) -> None:
+        assert self.perception_worker is not None
+        token = self._managed.set(True)
+        try:
+            await self.perception_worker.run()
         finally:
             self._managed.reset(token)
 
@@ -410,7 +434,15 @@ class RunScheduler:
             self._memory_character_write.set(event.layer == "conversation")
             # 当前 worker 只运行一个 job。后台工具创建的任务会继承这个目标。
             self._reply_device.set(event.reply_device_id)
-            bundle = self.assembler.assemble(event, exclude_run_id=job.job_id)
+            vault = self.memory_vaults.get(event.user_id)
+            use_blackboard = (
+                vault is not None and self.perception_worker is not None
+                and self.perception_worker.settings.enabled
+                and event.user_id in self.perception_worker.vaults
+            )
+            bundle = self.assembler.assemble(
+                event, exclude_run_id=job.job_id, vault=vault, use_blackboard=use_blackboard
+            )
             history_start = len(bundle.history)
             runner = self._runners.get(job.conversation_id)
             if runner is None:
@@ -427,9 +459,13 @@ class RunScheduler:
                 self._runners[job.conversation_id] = runner
             runner.restore_messages(bundle.history)
             unsubscribe = runner.subscribe(observe, has_observers=lambda: bool(self._listeners))
-            session = SessionRun(job.job_id, event, self.store, self._owner_id, bundle.references)
+            session = SessionRun(
+                job.job_id, event, self.store, self._owner_id, bundle.references,
+                can_adopt_inputs=runner.can_adopt_inputs,
+                history_start=history_start,
+                include_timeline=not use_blackboard,
+            )
             self._input_signals[job.job_id] = session.control.wake
-            vault = self.memory_vaults.get(event.user_id)
             suffix = ""
             if vault is not None:
                 timezone = ZoneInfo(self.store.timeline_policy.timezone)
@@ -441,6 +477,7 @@ class RunScheduler:
             await runner.run_controlled(
                 None,
                 references=bundle.references,
+                tail_references=bundle.tail_references,
                 control=session.control,
                 system_prompt_suffix=suffix,
                 trim_system_prompt_suffix=vault is not None,
@@ -542,7 +579,7 @@ class RunScheduler:
     def _is_idle(self) -> bool:
         return (
             not self._workers
-            and not self.store.sessions.list_jobs(status="queued", limit=1)
+            and not self.store.sessions.has_runnable_jobs()
             and not self.store.schedules.has_due_schedules()
         )
 

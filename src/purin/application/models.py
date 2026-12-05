@@ -88,6 +88,7 @@ class ModelSet:
     timeline_summary: Model | None = None
     api_keys: APIKeyRegistry | None = None
     memory_model: Model | None = None
+    perception_model: Model | None = None
 
 
 @asynccontextmanager
@@ -118,9 +119,18 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
         if timeline.ai_enabled and timeline.summary_model is not None:
             timeline_summary = await model_for(timeline.summary_model, "timeline")
         memory_model = None
+        perception_model = None
         memory = config.events.memory
         if memory.enabled and memory.user_dirs and memory.model is not None:
             memory_model = await model_for(memory.model, "memory")
+        perception = config.events.perception_agent
+        if (
+            memory.enabled
+            and memory.user_dirs
+            and perception.enabled
+            and perception.model is not None
+        ):
+            perception_model = await model_for(perception.model, "perception")
         yield ModelSet(
             main=main,
             subagents=subagents,
@@ -128,4 +138,5 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
             timeline_summary=timeline_summary,
             api_keys=keys,
             memory_model=memory_model,
+            perception_model=perception_model,
         )

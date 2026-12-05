@@ -14,6 +14,7 @@ from purin.agent.tools.conversation.replies import conversation_reply_tools
 from purin.agent.tools.conversation.schedule import create_schedule_tools
 from purin.agent.tools.devices import DeviceToolBindings, create_user_device_tools
 from purin.agent.tools.memory import create_memory_tools
+from purin.agent.tools.perception import create_perception_read_tool
 from purin.events.integrations.connectors import ConnectorManager
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
@@ -34,12 +35,14 @@ def create_conversation_tools(
     web_tools: Sequence[Tool[Any]] = (),
     background_tools: Sequence[Tool[Any]] = (),
 ) -> tuple[Tool[Any], ...]:
+    user_id = store.get_conversation_user(conversation_id)
     tools: list[Tool[Any]] = list(create_schedule_tools(store, conversation_id, timezone))
     tools.extend(conversation_reply_tools())
     tools.extend(
         (
             time_tool(store.now_utc, ZoneInfo(timezone)),
             calendar_tool(store.now_utc, holidays or HolidayCalendar(store.holiday_years)),
+            create_perception_read_tool(store, user_id, timezone),
         )
     )
     if vault is not None:

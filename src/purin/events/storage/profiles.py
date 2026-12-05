@@ -36,8 +36,14 @@ def status(db: sqlite3.Connection, user: str, now: datetime) -> ProfileStatus:
         "SELECT MAX(seq) FROM dialogue_entries WHERE user_id=? AND event_id IS NOT NULL", (user,)
     ).fetchone()[0]
     busy = db.execute(
-        "SELECT 1 FROM dispatch_jobs WHERE user_id=? AND status IN ('queued','running') LIMIT 1",
-        (user,),
+        "SELECT 1 FROM dispatch_jobs "
+        "WHERE user_id=? AND ("
+        "status='running' OR ("
+        "status='queued' AND wake_policy!='piggyback' "
+        "AND (input_run_id IS NOT NULL OR expires_at IS NULL OR expires_at>?)"
+        ")"
+        ") LIMIT 1",
+        (user, now.timestamp()),
     ).fetchone()
     return ProfileStatus(
         now=now,

@@ -30,6 +30,7 @@ from purin.events.core.types import (
     EventError,
     EventInput,
     EventRecord,
+    JobWakePolicy,
     Layer,
     Receipt,
     ScreenshotContext,
@@ -49,11 +50,19 @@ from purin.events.storage.repositories.holidays import HolidayYearStore
 from purin.events.storage.repositories.memory import MemoryStore
 from purin.events.storage.repositories.notifications import NotificationStore
 from purin.events.storage.repositories.outputs import OutputStore
+from purin.events.storage.repositories.perception_agent import PerceptionAgentStore
 from purin.events.storage.repositories.schedules import ScheduleStore
 from purin.events.storage.repositories.sessions import SessionStore
 from purin.events.storage.repositories.slices import SliceStore
 from purin.events.storage.repositories.timeline import TimelineStore
 from purin.events.storage.schema import SchemaManager
+
+_WAKE_POLICY_PRIORITIES: dict[JobWakePolicy, int] = {
+    "immediate": 0,
+    "checkpoint": 10,
+    "when_idle": 20,
+    "piggyback": 30,
+}
 
 
 class SQLiteStore:
@@ -91,6 +100,7 @@ class SQLiteStore:
             self.desktop = DesktopStore(self)
             self.devices = DeviceStore(self)
             self.timeline = TimelineStore(self)
+            self.perception_agent = PerceptionAgentStore(self)
             self.slices = SliceStore(self)
             self.sessions = SessionStore(self)
             self.history = HistoryStore(self)
@@ -343,18 +353,62 @@ class SQLiteStore:
                 (record.user_id, record.conversation_id, record.event_id),
             )
         if job_id is not None:
+            wake_policy: JobWakePolicy = (
+                "immediate"
+                if record.layer == "conversation"
+                else (record.wake_policy or "checkpoint")
+            )
+            priority = _WAKE_POLICY_PRIORITIES[wake_policy]
+            now_ts = record.received_at.timestamp()
+            expires_at_ts = (
+                record.expires_at.timestamp() if record.expires_at is not None else None
+            )
+            initial_status = (
+                "expired"
+                if expires_at_ts is not None and expires_at_ts <= now_ts
+                else "queued"
+            )
             self._connection.execute(
                 "INSERT INTO dispatch_jobs(job_id,event_id,user_id,conversation_id,layer,"
-                "status,priority) VALUES(?,?,?,?,?,'queued',?)",
+                "status,priority,wake_policy,coalesce_key,expires_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (
                     job_id,
                     record.event_id,
                     record.user_id,
                     record.conversation_id,
                     record.layer,
-                    0,
+                    initial_status,
+                    priority,
+                    wake_policy,
+                    record.coalesce_key,
+                    expires_at_ts,
                 ),
             )
+            if record.layer == "notification" and record.coalesce_key is not None:
+                self._connection.execute(
+                    "UPDATE dispatch_jobs SET status='expired' "
+                    "WHERE conversation_id=? AND coalesce_key=? "
+                    "AND status='queued' AND input_run_id IS NULL "
+                    "AND expires_at IS NOT NULL AND expires_at<=?",
+                    (record.conversation_id, record.coalesce_key, now_ts),
+                )
+                self._connection.execute(
+                    "UPDATE dispatch_jobs SET status='superseded',superseded_by=? "
+                    "WHERE conversation_id=? AND coalesce_key=? "
+                    "AND status='queued' AND input_run_id IS NULL AND job_id!=? "
+                    "AND EXISTS ("
+                    "SELECT 1 FROM receipts r "
+                    "WHERE r.event_id=dispatch_jobs.event_id AND r.device_id=?"
+                    ")",
+                    (
+                        job_id,
+                        record.conversation_id,
+                        record.coalesce_key,
+                        job_id,
+                        record.device_id,
+                    ),
+                )
         elif record.layer == "perception":
             state_key, value = record.payload.get("state_key"), record.payload.get("value")
             reason: str | None = mobile_usage_filter_reason(state_key, value)

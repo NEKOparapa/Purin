@@ -15,6 +15,7 @@ from purin.events.core.timeline_compression import TimelinePolicy
 from purin.events.ingress import EventGateway
 from purin.events.runtime import OutputRouter, RunnerFactory, RunScheduler
 from purin.events.runtime.memory_worker import MemoryWorker
+from purin.events.runtime.perception_worker import PerceptionWorker
 from purin.events.runtime.timeline_worker import TimelineWorker
 from purin.events.slices.audio import AudioSliceProcessor
 from purin.events.slices.image import ImageSliceProcessor
@@ -75,6 +76,7 @@ def create_scheduler(
     image_processor: ImageSliceProcessor | None = None,
     timeline_summary_model: Model | None = None,
     memory_model: Model | None = None,
+    perception_model: Model | None = None,
     api_keys: APIKeyRegistry | None = None,
     base_dir: str | Path = ".",
 ) -> RunScheduler:
@@ -138,18 +140,41 @@ def create_scheduler(
             vault.initialize_templates()
             vaults[user] = vault
     memory_worker = None
+    perception_worker = None
     if vaults:
         if memory.model is not None and memory_model is None:
             raise ConfigError("Configured memory model requires memory_model")
         model = memory_model or main_model
         if model is None:
             raise ConfigError("Enabled memory directories require a memory or main model")
-        memory_worker = MemoryWorker(gateway.store, vaults, model, memory, timezone=slices.timezone)
+        memory_worker = MemoryWorker(
+            gateway.store,
+            vaults,
+            model,
+            memory,
+            timezone=slices.timezone,
+            keep_active_daily_days=settings.perception_agent.keep_active_daily_days,
+        )
+        perception_cfg = settings.perception_agent
+        if perception_cfg.enabled:
+            if perception_cfg.model is not None and perception_model is None:
+                raise ConfigError("Configured perception model requires perception_model")
+            p_model = perception_model or main_model
+            if p_model is None:
+                raise ConfigError("Enabled perception agent requires a perception or main model")
+            perception_worker = PerceptionWorker(
+                gateway.store,
+                vaults,
+                p_model,
+                perception_cfg,
+                timezone=slices.timezone,
+            )
     return RunScheduler(
         gateway,
         runner_factory,
         memory_vaults=vaults,
         memory_worker=memory_worker,
+        perception_worker=perception_worker,
         memory_prompt_budgets=memory.prompt_budgets,
         slice_processor=processor,
         timeline_worker=TimelineWorker(
