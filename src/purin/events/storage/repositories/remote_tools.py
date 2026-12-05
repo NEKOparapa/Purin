@@ -7,11 +7,12 @@ import secrets
 import sqlite3
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 from uuid import uuid4
 
-from pydantic import AwareDatetime, Field, JsonValue
+from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
+from purin.events.core.coding_agents import CODING_AGENT_NAMES, CODING_TASK_TIMEOUT_SECONDS
 from purin.events.core.types import Device, EventError, EventInput, Identifier, _Record
 
 if TYPE_CHECKING:
@@ -31,7 +32,13 @@ class _Request(_Record):
     id: Identifier
     tool: Identifier
     arguments: dict[str, JsonValue]
-    timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=120)]
+    timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=CODING_TASK_TIMEOUT_SECONDS)]
+
+    @model_validator(mode="after")
+    def check_timeout(self) -> Self:
+        if self.timeout_seconds > 120 and self.tool not in CODING_AGENT_NAMES:
+            raise ValueError("Device tool timeout exceeds 120 seconds")
+        return self
 
 
 class RemoteClaim(_Request):
@@ -111,8 +118,10 @@ class RemoteCallStore:
             sort_keys=True,
             separators=(",", ":"),
         )
-        if len(args.encode()) > 16 * 1024:
-            raise ValueError("Tool arguments exceed 16 KiB")
+        # Escaping an 8 KiB prompt into JSON can take up to six bytes per input byte.
+        max_kib = 64 if tool in CODING_AGENT_NAMES else 16
+        if len(args.encode()) > max_kib * 1024:
+            raise ValueError(f"Tool arguments exceed {max_kib} KiB")
         if not all(isinstance(k, str) and 0 < len(k) <= 256 for k in (call_id, run_id)):
             raise ValueError("A run and tool call identifier are required")
         with self._store._transaction():

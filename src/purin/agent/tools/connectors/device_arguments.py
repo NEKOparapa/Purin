@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from purin.events.core.coding_agents import CODING_AGENT_NAMES
 from purin.events.integrations.mcp_client import McpToolInfo
 
 from .esp_arguments import ESP_CONTRACTS
@@ -31,6 +32,19 @@ class _Command(_Args):
         if not command.strip() or "\x00" in command or len(command.encode()) > 8192:
             raise ValueError("命令必须是非空文本，不能包含 NUL，最多 8192 UTF-8 字节")
         return command
+
+
+class _CodingTask(_Args):
+    prompt: str = Field(
+        min_length=1, description="任务说明，涉及具体项目或文件时请写明路径。最多 8192 UTF-8 字节"
+    )
+
+    @field_validator("prompt")
+    @classmethod
+    def check_prompt(cls, prompt: str) -> str:
+        if not prompt.strip() or "\x00" in prompt or len(prompt.encode()) > 8192:
+            raise ValueError("任务必须是非空文本，不能包含 NUL，最多 8192 UTF-8 字节")
+        return prompt
 
 
 class _VaultInfo(_Args):
@@ -67,6 +81,7 @@ type _ObsidianArgs = Annotated[
 ]
 _OBSIDIAN = TypeAdapter(_ObsidianArgs)
 _SHELL = TypeAdapter(_Command)
+_CODING_TASK = TypeAdapter(_CodingTask)
 _STATUS = TypeAdapter(_Args)
 
 
@@ -230,6 +245,12 @@ _MAC: dict[str, tuple[str, TypeAdapter[Any]]] = {
 
 
 def _contract(name: str) -> tuple[str, TypeAdapter[Any]] | None:
+    if name in CODING_AGENT_NAMES:
+        return (
+            f"请桌面端的 {CODING_AGENT_NAMES[name]} 执行一次独立任务，结果将回到当前会话。"
+            "在 prompt 中写明目标和所需上下文，涉及具体项目或文件时请写明目标路径。",
+            _CODING_TASK,
+        )
     if name in _MAC:
         return _MAC[name]
     if name in ESP_CONTRACTS:
