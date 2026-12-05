@@ -3,6 +3,6 @@
 CODING_AGENT_NAMES = {
     "coding_claude": "Claude Code",
     "coding_codex": "ChatGPT (Codex)",
-    "coding_antigravity": "Google Antigravity（反重力）",
+    "coding_antigravity": "Google Antigravity",
 }
 CODING_TASK_TIMEOUT_SECONDS = 600

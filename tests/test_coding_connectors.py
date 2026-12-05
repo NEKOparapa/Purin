@@ -19,14 +19,14 @@ from purin.interfaces.http import HTTPInterface
 
 
 @pytest.mark.parametrize(
-    ("tool", "query"),
+    ("tool", "query", "display_name"),
     [
-        ("coding_claude", "Claude Code"),
-        ("coding_codex", "ChatGPT"),
-        ("coding_antigravity", "反重力"),
+        ("coding_claude", "Claude Code", "Claude Code"),
+        ("coding_codex", "ChatGPT", "ChatGPT (Codex)"),
+        ("coding_antigravity", "Antigravity", "Google Antigravity"),
     ],
 )
-def test_coding_task_delivery(tool, query, tmp_path):
+def test_coding_task_delivery(tool, query, display_name, tmp_path):
     async def run():
         now = datetime.now(UTC)
         settings = HTTPSettings.model_validate(
@@ -85,7 +85,7 @@ def test_coding_task_delivery(tool, query, tmp_path):
                 "/v1/connectors/device-sync",
                 {
                     "id": tool,
-                    "name": query,
+                    "name": display_name,
                     "enabled": True,
                     "config": {"tools": [tool]},
                 },
@@ -95,6 +95,7 @@ def test_coding_task_delivery(tool, query, tmp_path):
             (match,) = (await mcp("search", query=query))["matches"]
             provider = match["provider"]
             assert match["tool"] == tool and provider == f"{tool}@desk"
+            assert f" {display_name} " in match["description"]
             schema = (await mcp("describe", provider=provider, tool=tool))["inputSchema"]
             assert schema["required"] == ["prompt"] and not schema["additionalProperties"]
 
