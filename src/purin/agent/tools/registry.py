@@ -1,6 +1,8 @@
-"""按会话绑定记忆、设备、连接器和后台任务工具。"""
+"""Shared agent capabilities and the account or conversation each operates on."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -9,15 +11,67 @@ from purin.agent import Tool
 from purin.agent.tools.calendar.calendar_query import calendar_tool
 from purin.agent.tools.calendar.holidays import HolidayCalendar
 from purin.agent.tools.calendar.time_query import time_tool
-from purin.agent.tools.connectors import DeviceConnectorCalls, create_connector_tools
+from purin.agent.tools.connectors import (
+    ConnectorScope,
+    DeviceConnectorCalls,
+    connector_access_tools,
+    connector_management_tools,
+)
 from purin.agent.tools.conversation.replies import conversation_reply_tools
 from purin.agent.tools.conversation.schedule import create_schedule_tools
+from purin.agent.tools.conversation.scope import select_conversation
 from purin.agent.tools.devices import DeviceToolBindings, create_user_device_tools
+from purin.agent.tools.devices.statuses import device_statuses_tool
 from purin.agent.tools.memory import create_memory_tools
-from purin.agent.tools.perception import create_perception_read_tool
 from purin.events.integrations.connectors import ConnectorManager
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
+
+type BackgroundToolFactory = Callable[[str, str | None], tuple[Tool[Any], ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _SharedTools:
+    store: SQLiteStore
+    user: str
+    timezone: str
+    workspace: Path
+    devices: DeviceToolBindings | None
+    connectors: ConnectorManager
+
+    def account(self, holidays: HolidayCalendar | None) -> tuple[Tool[Any], ...]:
+        calendar = holidays or HolidayCalendar(self.store.holiday_years)
+        return (
+            time_tool(self.store.now_utc, ZoneInfo(self.timezone)),
+            calendar_tool(self.store.now_utc, calendar),
+            *connector_management_tools(self.store, ConnectorScope(self.user), self.connectors),
+        )
+
+    def scoped(
+        self, conversation: str | None, reply_device_id: Callable[[], str | None],
+        *, include_device_messaging: bool,
+    ) -> tuple[Tool[Any], ...]:
+        tools: list[Tool[Any]] = []
+        calls = None
+        if conversation is not None:
+            tools.extend(create_schedule_tools(self.store, conversation, self.timezone))
+            if self.devices is not None:
+                tools.extend(create_user_device_tools(
+                    self.store, conversation, self.devices, self.workspace, reply_device_id,
+                    include_messaging=include_device_messaging,
+                ))
+                calls = DeviceConnectorCalls(
+                    self.store, conversation, self.devices.current,
+                    self.devices.capabilities, reply_device_id,
+                )
+        elif self.devices is not None:
+            tools.append(device_statuses_tool(
+                self.store, self.user, None, self.devices.current, self.devices.capabilities,
+            ))
+        tools.extend(connector_access_tools(
+            self.store, ConnectorScope(self.user, conversation), self.connectors, calls,
+        ))
+        return tuple(tools)
 
 
 def create_conversation_tools(
@@ -35,40 +89,59 @@ def create_conversation_tools(
     web_tools: Sequence[Tool[Any]] = (),
     background_tools: Sequence[Tool[Any]] = (),
 ) -> tuple[Tool[Any], ...]:
-    user_id = store.get_conversation_user(conversation_id)
-    tools: list[Tool[Any]] = list(create_schedule_tools(store, conversation_id, timezone))
-    tools.extend(conversation_reply_tools())
-    tools.extend(
-        (
-            time_tool(store.now_utc, ZoneInfo(timezone)),
-            calendar_tool(store.now_utc, holidays or HolidayCalendar(store.holiday_years)),
-            create_perception_read_tool(store, user_id, timezone),
-        )
+    shared = _SharedTools(
+        store, store.get_conversation_user(conversation_id), timezone, workspace, devices,
+        connectors,
     )
-    if vault is not None:
-        tools.extend(
-            create_memory_tools(
-                vault, actor="main_agent", allow_character_write=allow_character_write
+    memory_tools = (
+        create_memory_tools(vault, actor="main_agent", allow_character_write=allow_character_write)
+        if vault is not None else ()
+    )
+    return (
+        *shared.account(holidays),
+        *shared.scoped(conversation_id, reply_device_id, include_device_messaging=True),
+        *web_tools,
+        *conversation_reply_tools(), *memory_tools, *background_tools,
+    )
+
+
+def create_background_tools(
+    store: SQLiteStore,
+    user_id: str,
+    conversation_id: str | None,
+    *,
+    timezone: str,
+    workspace: Path,
+    devices: DeviceToolBindings | None,
+    connectors: ConnectorManager,
+    holidays: HolidayCalendar | None = None,
+    web_tools: Sequence[Tool[Any]] = (),
+    builtin_tools: Sequence[Tool[Any]] = (),
+) -> tuple[Tool[Any], ...]:
+    """Bind fresh tools to a background run and its source conversation, when known."""
+    shared = _SharedTools(store, user_id, timezone, workspace, devices, connectors)
+    conversations: tuple[str, ...]
+    if conversation_id is not None:
+        if store.get_conversation_user(conversation_id) != user_id:
+            raise ValueError("来源会话不属于当前账号")
+        conversations = (conversation_id,)
+    else:
+        conversations = store.user_conversation_ids(user_id)
+
+    @cache
+    def tools_for(target: str | None) -> dict[str, Tool[Any]]:
+        scoped_tools = shared.scoped(target, lambda: None, include_device_messaging=False)
+        return {tool.name: tool for tool in scoped_tools}
+
+    scoped = tools_for(conversations[0] if conversations else None)
+    if len(conversations) > 1:
+        account_access = tools_for(None)
+        selected = [
+            select_conversation(
+                tool, conversations, tools_for, account_access=name in account_access,
             )
-        )
-    device_calls = None
-    if devices is not None:
-        tools.extend(
-            create_user_device_tools(store, conversation_id, devices, workspace, reply_device_id)
-        )
-        device_calls = DeviceConnectorCalls(
-            store, conversation_id, devices.current, devices.capabilities, reply_device_id
-        )
-    tools.extend(
-        create_connector_tools(
-            store,
-            conversation_id,
-            devices.current if devices is not None else (),
-            devices.capabilities if devices is not None else None,
-            connectors,
-            device_calls,
-        )
-    )
-    tools.extend(web_tools)
-    tools.extend(background_tools)
-    return tuple(tools)
+            for name, tool in scoped.items()
+        ]
+    else:
+        selected = list(scoped.values())
+    return (*shared.account(holidays), *selected, *web_tools, *builtin_tools)

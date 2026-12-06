@@ -51,7 +51,7 @@ class MemoryStore:
             if owner_id is not None:
                 self._store.sessions._require_scheduler(owner_id)
             state = profiles.status(self._store._connection, user_id, self._store._now())
-            if state.busy or state.cursor != after:
+            if state.cursor != after:
                 return False
             if (
                 through != after

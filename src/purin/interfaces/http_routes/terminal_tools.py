@@ -39,12 +39,12 @@ class ResultInput(HTTPInput):
 
 
 async def lifetime(app: web.Application) -> AsyncIterator[None]:
-    tools = app[HTTP_INTERFACE].gateway.store.remote_tools
+    gateway = app[HTTP_INTERFACE].gateway
 
     async def expire_pending() -> None:
         while True:
             try:
-                tools.expire()
+                gateway.store.remote_tools.expire(on_main_notification=gateway.wakeup)
             except sqlite3.OperationalError as exc:
                 logger.warning("设备工具过期检查失败", extra={"error_type": type(exc).__name__})
             await asyncio.sleep(1)
@@ -93,6 +93,7 @@ async def tool_result(request: web.Request) -> web.Response:
             stderr=data.stderr,
             exit_code=data.exit_code,
             truncated=data.truncated,
+            on_main_notification=interface.gateway.wakeup,
         )
     except LookupError:
         raise HTTPError(404, "not_found") from None

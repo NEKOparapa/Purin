@@ -131,15 +131,40 @@ async def check_history_scopes(tmp_path: Path) -> None:
                 assert (await client.get(path, headers=device)).status in (404, 405), path
 
 
-def test_agent_history_upgrade_and_restart(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [43, 45])
+def test_agent_history_upgrade_and_restart(tmp_path: Path, version: int) -> None:
     path = tmp_path / "events.sqlite"
+    schema = files("purin.events.storage")
     with closing(sqlite3.connect(path)) as db, db:
-        db.executescript(files("purin.events.storage").joinpath("schema.sql").read_text("utf-8"))
+        db.executescript(schema.joinpath("schema.sql").read_text("utf-8"))
+        if version == 45:
+            db.executescript(schema.joinpath("agent_runs.sql").read_text("utf-8"))
+        db.execute(f"PRAGMA user_version={version}")
         db.execute("INSERT INTO conversations(conversation_id,user_id) VALUES('first','alice')")
-        db.execute("PRAGMA user_version=43")
+        db.execute(
+            "INSERT INTO activity_items VALUES(1,'event',1,'alice','activity',0,'{}',?,1)",
+            ('{"device_id":"desktop"}',),
+        )
+        db.execute("INSERT INTO merged_entries VALUES('first',1,0,'perception',NULL,'reading',7)")
+        db.execute(
+            "CREATE TABLE timeline_batch_members("
+            "activity_seq INTEGER PRIMARY KEY,batch_id INTEGER,is_slice INTEGER,raw_tokens INTEGER,"
+            "dwell_threshold INTEGER,deduct_short INTEGER,perception_tokens INTEGER,"
+            "perception_line TEXT)"
+        )
+        db.execute("INSERT INTO timeline_batch_members VALUES(1,12,0,30,5,1,7,'reading')")
 
     scope = {"user_id": "alice", "conversation_id": "first", "view": "memoryagent"}
     with SQLiteStore(path) as store:
+        projection = store._connection.execute(
+            "SELECT activity_seq,is_slice,dwell_threshold,deduct_short,perception_tokens,"
+            "perception_line FROM activity_projections"
+        ).fetchall()
+        assert [tuple(row) for row in projection] == [(1, 0, 5, 1, 7, "reading")]
+        history, _ = store.history.browse_history(
+            user_id="alice", conversation_id="first", view="merged"
+        )
+        assert [(row.id, row.text) for row in history] == [("event", "reading")]
         assert store.history.browse_history(**scope) == ([], None)
         with store.agent_runs.track("alice", "memory", "maintenance") as run:
             run.append(UserMessage("保留这一行\n密码：sample-credential"))
@@ -192,7 +217,7 @@ async def check_management_settings(tmp_path: Path) -> None:
             "model": {"api_key_env": "TEST_PURIN_MAIN_KEY"},
             "events": {
                 "database_path": ":memory:",
-                "timeline_compression": {"ai_enabled": True, "summary_model": None},
+                "memory": {"user_dirs": {"alice": "memory/alice"}},
             },
             "interfaces": {
                 "http": {
@@ -273,7 +298,8 @@ async def check_management_settings(tmp_path: Path) -> None:
             detail = await client.get(detail_url, headers=admin)
             assert detail.status == 200
             body = await detail.text()
-            assert "主 Agent" in body and "活动时间线压缩" in body and "沿用主 Agent" in body
+            assert "主 Agent" in body and "感知 Agent" in body and "沿用主 Agent" in body
+            assert "活动时间线压缩" not in body
             match = re.search(r'name="csrf" value="([^"]+)"', body)
             assert match
             csrf = match.group(1)

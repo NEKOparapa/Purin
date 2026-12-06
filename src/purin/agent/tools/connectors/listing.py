@@ -9,10 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from purin.agent import Tool, ToolContext, ToolResult
 from purin.config.models import HTTPDeviceBinding
 from purin.events.integrations.connectors import device_connector_tools, is_connector_connected
-from purin.events.integrations.devices import DeviceCapabilities
+from purin.events.integrations.devices import DeviceCapabilities, bound_device_names
 from purin.events.storage.sqlite import SQLiteStore
 
-from .common import NonEmptyStr, json_result
+from .common import ConnectorScope, NonEmptyStr, json_result
 from .providers import BuiltinConnector, Provider, device_providers, provider_key
 
 
@@ -52,11 +52,12 @@ class ConnectorListRequest(BaseModel):
 
 def connector_list_tool(
     store: SQLiteStore,
-    conversation_id: str,
+    conversation_id: str | ConnectorScope,
     bindings: Sequence[HTTPDeviceBinding] | Callable[[], Sequence[HTTPDeviceBinding]],
     capabilities: DeviceCapabilities | None,
 ) -> Tool[ConnectorListRequest]:
-    user_id = store.get_conversation_user(conversation_id)
+    scope = ConnectorScope.resolve(store, conversation_id)
+    user_id = scope.user_id
 
     def summary(
         record: Provider, request: ConnectorListRequest, bound_devices: dict[str, str]
@@ -108,11 +109,10 @@ def connector_list_tool(
 
     async def execute(request: ConnectorListRequest, context: ToolContext) -> ToolResult:
         current = bindings() if callable(bindings) else bindings
-        bound_devices = {
-            t.device_id: t.display_name or t.device_id
-            for t in current
-            if t.user_id == user_id and t.conversation_id == conversation_id
-        }
+        bound_devices = (
+            bound_device_names(current, user_id, scope.conversation_id)
+            if scope.conversation_id is not None else {}
+        )
         installed: dict[str, list[dict[str, object]]] = {
             device_id: []
             for device_id in bound_devices

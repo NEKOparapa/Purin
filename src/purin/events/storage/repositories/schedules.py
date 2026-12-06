@@ -33,6 +33,8 @@ class ScheduleStore:
         trigger_at: datetime,
         content: str = "",
         action: Literal["notify_agent"] = "notify_agent",
+        run_id: str | None = None,
+        call_id: str | None = None,
     ) -> ScheduleEntry:
         entry = ScheduleEntry(
             id=f"sch_{uuid4().hex}",
@@ -44,6 +46,15 @@ class ScheduleStore:
         if action != "notify_agent":
             raise ValueError("请使用 device_messaging 创建定时设备通知")
         with self._store._transaction():
+            resource = self._store.agent_runs.action_resource(
+                user_id, run_id, call_id, (
+                    "schedule.create", conversation_id, entry.title, entry.content,
+                    schedules.stamp(entry.trigger_at), entry.action,
+                ), entry.id,
+            )
+            if resource != entry.id:
+                # Replay the original creation receipt, even after an edit or deletion.
+                return entry.model_copy(update={"id": resource})
             self._insert(entry, user_id, conversation_id)
         return entry
 
@@ -91,8 +102,11 @@ class ScheduleStore:
         files: list[notifications.FileSnapshot],
         request_key: str,
         fingerprint: str,
+        tool_run_id: str | None = None,
+        tool_call_id: str | None = None,
     ) -> scheduled_notifications.NotificationReceipt:
         with self._store._transaction():
+            self._store.agent_runs.tool_origin(user_id, tool_run_id)
             previous = self.previous_notification(
                 user_id, conversation_id, request_key, fingerprint
             )
@@ -120,6 +134,8 @@ class ScheduleStore:
                 targets,
                 expires_at,
                 files,
+                tool_run_id,
+                tool_call_id,
             )
             scheduled_notifications.validate_plan(
                 self._store._connection,
@@ -282,7 +298,7 @@ class ScheduleStore:
                 user_id, conversation_id = fields.pop("user_id"), fields.pop("conversation_id")
                 entry = ScheduleEntry.model_validate(fields)
                 if entry.action == "notify_device":
-                    event = scheduled_notifications.dispatch(
+                    event, run_id, call_id = scheduled_notifications.dispatch(
                         self._store._connection,
                         entry,
                         user_id,
@@ -290,9 +306,9 @@ class ScheduleStore:
                         instant,
                         notification_targets,
                     )
+                    self._store.agent_runs.deliver_tool_receipt(user_id, run_id, call_id, event)
                 else:
-                    event = due_notification(entry, user_id, conversation_id)
-                self._store._append_event(event)
+                    self._store._append_event(due_notification(entry, user_id, conversation_id))
                 self._store._connection.execute(
                     "UPDATE schedules SET triggered_at=? WHERE id=?", (now, entry.id)
                 )

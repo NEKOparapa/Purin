@@ -152,9 +152,6 @@ class APIKeyRegistry:
                 model_usage("vision", slices.image.model, "截图识别", "语音与图像")
             else:
                 bind("vision", slices.image.model)
-        timeline = config.events.timeline_compression
-        if timeline.ai_enabled:
-            model_usage("timeline", timeline.summary_model, "活动时间线压缩")
         memory = config.events.memory
         if memory.enabled and memory.user_dirs:
             model_usage("memory", memory.model, "记忆档案整理")

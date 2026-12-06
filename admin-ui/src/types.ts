@@ -51,6 +51,13 @@ export interface AgentRun {
   finished_at: string | null
   error: string | null
 }
+export const runStatuses: Record<AgentRun['status'], string> = {
+  running: '运行中',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  deferred: '已推迟',
+}
 export interface HistoryItem {
   id: string
   occurred_at: string | null
@@ -61,20 +68,17 @@ export interface HistoryItem {
   run?: AgentRun
   raw?: Record<string, unknown>
   filter_result?: 'filtered' | 'partial' | 'kept' | 'unprojected'
-  context_messages?: ContextMessageRef[]
-  pending_context?: boolean
   layer?: ActivityLayer | 'conversation' | 'notification'
   material_type?: 'slice.recorded' | 'slice.audio' | 'slice.image'
   processing?: 'ready' | 'retrying' | 'pending'
-  members?: { id: string; occurred_at: string; device_id: string; layer: ActivityLayer }[]
-  merged_summary?: {
-    kind: 'ai' | 'rules'
-    generated_at: string | null
-    covered_from: string
-    covered_until: string
-  }
-  context_write?: { covered_from: string | null; covered_until: string | null }
-  summary_round?: SummaryRoundRef
+  members?: {
+    id: string
+    occurred_at: string
+    device_id: string
+    layer: ActivityLayer
+    via: 'batch' | 'tool'
+    text: string
+  }[]
   usage?: TimelineUsage
   group?: ScreenshotGroup | null
 }
@@ -128,8 +132,6 @@ export interface OriginalDetail extends ResultsPage<OriginalRecord> {
 }
 
 export interface PerceptionStages {
-  record?: HistoryItem
-  context_messages?: ContextMessageRef[]
   dwell_threshold_seconds?: number
   filter_reason?: 'purin_app' | 'mobile_home' | 'mobile_zero_duration' | 'mobile_short_dwell' | 'location_nearby' | 'location_stale' | 'location_unresolved' | 'short_dwell' | null
   decisions: (
@@ -147,54 +149,13 @@ export interface PerceptionStages {
     text: string
     tokens?: number
     delivered: boolean
-    round_id: string | null
   }[]
-  rounds: {
-    id: string
-    status: 'pending' | 'ready' | 'retrying' | 'disabled'
-    input: string
-    summary: string | null
-    timeline_entry?: SummaryRoundRef | null
-  }[]
-  ai_enabled: boolean
-  budget: number
-  pending_size: number
 }
 
 export interface TimelineUsage {
   tokens: number
   tokenizer?: 'deepseek-v4'
-  budget: number
+  budget?: number
   devices: string[]
   duration_seconds: number | null
-}
-
-export interface ContextMessageRef {
-  id: string
-  written_at: string | null
-  parts?: ('observation' | 'visual')[]
-  usage?: TimelineUsage
-}
-export interface SummaryRoundRef {
-  id: string
-  occurred_at: string
-  generated_at: string | null
-  usage?: TimelineUsage
-}
-export interface TraceMember {
-  id: string
-  event_id: string | null
-  title: string
-  device_id: string
-  occurred_at: string
-  usage?: TimelineUsage
-}
-export interface TracePage extends ResultsPage<TraceMember> {
-  round?: {
-    input: string
-    summary: string | null
-    previous_summary?: SummaryRoundRef | null
-  }
-  text: string | null
-  written_at: string | null
 }

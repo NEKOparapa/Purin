@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
 from typing import Any
 
 from purin.agent import Tool
-from purin.config.models import HTTPDeviceBinding
 from purin.events.integrations.connectors import ConnectorManager
-from purin.events.integrations.devices import DeviceCapabilities
 from purin.events.storage.sqlite import SQLiteStore
 
+from .common import ConnectorScope
 from .credentials import ConnectorCredentialSaveRequest, connector_credential_save_tool
 from .device_calls import DeviceConnectorCalls
 from .listing import ConnectorListRequest, RequestedGrants, connector_list_tool
@@ -20,6 +18,7 @@ from .setup import ConnectorSetupRequest, ConnectorSourceInput, connector_setup_
 __all__ = [
     "ConnectorCredentialSaveRequest",
     "ConnectorListRequest",
+    "ConnectorScope",
     "ConnectorSetupRequest",
     "ConnectorSourceInput",
     "DeviceConnectorCalls",
@@ -29,6 +28,8 @@ __all__ = [
     "connector_list_tool",
     "connector_setup_tool",
     "create_connector_tools",
+    "connector_access_tools",
+    "connector_management_tools",
     "mcp_tool",
 ]
 
@@ -36,14 +37,32 @@ __all__ = [
 def create_connector_tools(
     store: SQLiteStore,
     conversation_id: str,
-    bindings: Sequence[HTTPDeviceBinding] | Callable[[], Sequence[HTTPDeviceBinding]],
-    capabilities: DeviceCapabilities | None,
     manager: ConnectorManager,
     device_calls: DeviceConnectorCalls | None,
 ) -> tuple[Tool[Any], ...]:
+    scope = ConnectorScope.resolve(store, conversation_id)
+    listing, invoke = connector_access_tools(store, scope, manager, device_calls)
+    return (listing, *connector_management_tools(store, scope, manager), invoke)
+
+
+def connector_management_tools(
+    store: SQLiteStore, scope: ConnectorScope, manager: ConnectorManager
+) -> tuple[Tool[Any], ...]:
     return (
-        connector_list_tool(store, conversation_id, bindings, capabilities),
-        connector_setup_tool(store, conversation_id, manager),
-        connector_credential_save_tool(store, conversation_id, manager),
-        mcp_tool(store, conversation_id, manager, device_calls),
+        connector_setup_tool(store, scope, manager),
+        connector_credential_save_tool(store, scope, manager),
+    )
+
+
+def connector_access_tools(
+    store: SQLiteStore, scope: ConnectorScope, manager: ConnectorManager,
+    device_calls: DeviceConnectorCalls | None,
+) -> tuple[Tool[ConnectorListRequest], Tool[McpRequest]]:
+    return (
+        connector_list_tool(
+            store, scope,
+            device_calls.bindings if device_calls else (),
+            device_calls.capabilities if device_calls else None,
+        ),
+        mcp_tool(store, scope, manager, device_calls),
     )

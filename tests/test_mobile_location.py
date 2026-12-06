@@ -48,9 +48,7 @@ def test_mobile_fix_is_durable_and_address_is_attached_once(tmp_path):
         assert result.duplicate and result.event.payload["value"] == fix
         assert result.event.payload["map_location"]["address"] == "示例路"
         assert store.next_mobile_location() is None
-        stages = store.history.perception_stages(
-            "owner", "main", original.event_id, ai_enabled=False
-        )
+        stages = store.history.perception_stages("owner", "main", original.event_id)
         assert "示例路" in stages["parts"][0]["text"]
         assert "20 米" in timeline_line(perception_activity(result.event))
         legacy = event.model_copy(deep=True, update={"producer_event_id": "old"})
@@ -97,17 +95,13 @@ def test_only_resolved_locations_advance_device_baseline():
         assert store.next_mobile_location() == first
         store.finish_mobile_location(first.event_id, "首站")
         assert store.next_mobile_location() == far
-        assert (
-            store.history.perception_stages("owner", "main", close.event_id, ai_enabled=False)[
-                "filter_reason"
-            ]
-            == "location_nearby"
-        )
+        stages = store.history.perception_stages("owner", "main", close.event_id)
+        assert stages["filter_reason"] == "location_nearby"
         store.finish_mobile_location(far.event_id, None)
         again = report(3, 30.0035)
         assert store.next_mobile_location() == again
         store.finish_mobile_location(again.event_id, "次站")
-        stages = store.history.perception_stages("owner", "main", again.event_id, ai_enabled=False)
+        stages = store.history.perception_stages("owner", "main", again.event_id)
         assert stages["parts"][0]["text"].splitlines()[1:] == [
             "位置：次站",
             "定位误差：15 米",

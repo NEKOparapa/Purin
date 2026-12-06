@@ -140,11 +140,10 @@ class SQLiteStore:
         self._connection.execute("BEGIN IMMEDIATE")
         try:
             yield
+            self._connection.commit()
         except BaseException:
             self._connection.rollback()
             raise
-        else:
-            self._connection.commit()
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -227,6 +226,14 @@ class SQLiteStore:
                 "SELECT user_id,conversation_id FROM conversations ORDER BY user_id,conversation_id"
             )
         ]
+
+    def user_conversation_ids(self, user_id: str) -> tuple[str, ...]:
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT conversation_id FROM conversations WHERE user_id=? ORDER BY conversation_id",
+            (user_id,),
+        )
+        return tuple(str(row[0]) for row in rows)
 
     def _check_scope(self, conversation_id: str | None, user_id: str) -> None:
         if conversation_id is not None and self.get_conversation_user(conversation_id) != user_id:
@@ -456,9 +463,10 @@ class SQLiteStore:
                     (record.event_id, 1),
                 )
             elif projected:
-                self.timeline._project_activity(
+                changed = self.timeline._project_activity(
                     perception_activity(record), source_seq=record.source_seq
                 )
+                return Receipt(event=record, duplicate=False, perception_changed=changed)
         elif record.layer == "slice":
             self._connection.execute(
                 "INSERT INTO slice_processing(event_id) VALUES(?)", (record.event_id,)
@@ -503,13 +511,13 @@ class SQLiteStore:
                 )
         return None
 
-    def finish_mobile_location(self, event_id: str, address: str | None) -> None:
+    def finish_mobile_location(self, event_id: str, address: str | None) -> bool:
         with self._transaction():
             row = self._connection.execute(
                 "DELETE FROM mobile_location_queue WHERE event_id=? RETURNING project", (event_id,)
             ).fetchone()
             if row is None:
-                return
+                return False
             event = self.get_event(event_id)
             event.payload["map_location"] = {"provider": "photon", "address": address}
             self._connection.execute(
@@ -517,9 +525,10 @@ class SQLiteStore:
                 (event.model_dump_json(), None if address else "location_unresolved", event_id),
             )
             if address and self._project_state(event):
-                self.timeline._project_activity(
+                return self.timeline._project_activity(
                     perception_activity(event), source_seq=event.source_seq
                 )
+            return False
 
     def _project_state(self, event: EventRecord) -> bool:
         subject = event.payload.get("subject")

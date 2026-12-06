@@ -7,7 +7,7 @@ from pydantic import JsonValue
 from purin.agent import ToolContext
 from purin.config.models import HTTPDeviceBinding
 from purin.events.core.coding_agents import CODING_AGENT_NAMES, CODING_TASK_TIMEOUT_SECONDS
-from purin.events.integrations.devices import DeviceCapabilities
+from purin.events.integrations.devices import DeviceCapabilities, bound_device_names
 from purin.events.storage.sqlite import SQLiteStore
 
 
@@ -31,12 +31,7 @@ class DeviceConnectorCalls:
 
     @property
     def targets(self) -> frozenset[str]:
-        return frozenset(
-            binding.device_id
-            for binding in self.bindings()
-            if binding.user_id == self.scope["user_id"]
-            and binding.conversation_id == self.scope["conversation_id"]
-        )
+        return frozenset(bound_device_names(self.bindings(), **self.scope))
 
     def submit(
         self,
@@ -48,7 +43,7 @@ class DeviceConnectorCalls:
         if device_id not in self.targets:
             raise ValueError("目标设备不属于当前会话")
         if not context.run_id:
-            raise ValueError("远程调用需要主 Agent 的运行 ID")
+            raise ValueError("远程调用需要 Agent 的运行 ID")
         timeout = 120 if tool == "mac_speak" else 30
         if tool in CODING_AGENT_NAMES:
             timeout = CODING_TASK_TIMEOUT_SECONDS

@@ -106,7 +106,7 @@ def device_messaging_tool(
     async def execute(args: DeviceMessagingRequest, context: ToolContext) -> ToolResult:
         try:
             if not context.run_id:
-                raise ValueError("发送设备消息需要已登记的主 Agent 运行")
+                raise ValueError("发送设备消息需要已登记的 Agent 运行")
             if args.action == "ask":
                 item = store.questions.create(
                     user_id=user,
@@ -176,6 +176,8 @@ def device_messaging_tool(
                     files=files,
                     request_key=key,
                     fingerprint=fingerprint,
+                    tool_run_id=context.run_id,
+                    tool_call_id=context.call_id,
                 )
             return ToolResult(
                 json.dumps(
@@ -193,9 +195,9 @@ def device_messaging_tool(
     return Tool(
         "device_messaging",
         "notify 必须提供含时区的 notify_at，将通知加入时间表，到点自动投递设备收件箱。"
-        "目标 ID 从 device_statuses 获取。返回 schedule_id 可改期或取消，投递结果进入通知层。"
+        "目标 ID 从 device_statuses 获取。返回 schedule_id 可改期或取消，投递结果会返回给你。"
         "ask 向本会话各设备发送异步提问，提供标题和 question，可附选项或允许自定义回答。"
-        "提问立即返回，任一设备回答或忽略后会自动通知主 Agent。",
+        "提问立即返回，任一设备回答或忽略后会自动通知你。",
         DeviceMessagingRequest,
         execute,
     )

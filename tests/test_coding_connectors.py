@@ -118,11 +118,14 @@ def test_coding_task_delivery(tool, query, tmp_path):
                 "truncated": False,
             }
             result_url = f"/v1/terminal-tools/{claim['id']}/result"
+            wakes = Mock()
+            interface.gateway.subscribe(wakes)
             for _ in range(2):
                 assert await post(result_url, completion) == {
                     "id": claim["id"],
                     "status": "succeeded",
                 }
+            wakes.assert_called_once_with()
             stored = (
                 await mcp(
                     "call",

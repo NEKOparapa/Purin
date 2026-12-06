@@ -66,6 +66,7 @@ async def answer_question(request: web.Request) -> web.Response:
             id=request.match_info["id"],
             selected_options=data.selected_options,
             answer_text=data.answer_text,
+            on_main_notification=interface.gateway.wakeup,
         )
     except LookupError:
         raise HTTPError(404, "not_found") from None
@@ -73,7 +74,6 @@ async def answer_question(request: web.Request) -> web.Response:
         raise HTTPError(409, "question_already_resolved") from None
     except ValueError:
         raise HTTPError(400, "invalid_question_answer") from None
-    interface.gateway.wakeup()
     return web.json_response(
         item.model_dump(mode="json"),
         headers={"Cache-Control": "private, no-store"},
@@ -90,6 +90,7 @@ async def dismiss_question(request: web.Request) -> web.Response:
             conversation_id=binding.conversation_id,
             device_id=binding.device_id,
             id=request.match_info["id"],
+            on_main_notification=interface.gateway.wakeup,
         )
     except LookupError:
         raise HTTPError(404, "not_found") from None
@@ -97,7 +98,6 @@ async def dismiss_question(request: web.Request) -> web.Response:
         raise HTTPError(409, "question_already_resolved") from None
     except ValueError:
         raise HTTPError(400, "invalid_question_answer") from None
-    interface.gateway.wakeup()
     return web.json_response(
         item.model_dump(mode="json"),
         headers={"Cache-Control": "private, no-store"},

@@ -23,11 +23,6 @@ from purin.events.core.perception_rules import (
     filter_window,
     perception_line,
 )
-from purin.events.core.timeline_compression import (
-    TimelinePolicy,
-    batch_text,
-    group_rules,
-)
 from purin.events.ingress import EventGateway
 from purin.events.storage.sqlite import SQLiteStore
 from purin.interfaces.desktop_window import _parse
@@ -197,11 +192,6 @@ def test_activity_and_timeline_render_input_segments() -> None:
     )
     assert timeline_line(item) == activity_message(item).text == line
 
-    policy = TimelinePolicy(timezone="Asia/Shanghai")
-    batch = batch_text([item], policy)
-    assert line in batch.rule_text
-    assert line in group_rules([batch], policy)
-
 
 def test_desktop_window_parse_validates_input_segments() -> None:
     jpeg = _jpeg_base64()
@@ -290,12 +280,10 @@ def test_android_visit_upload_attaches_one_frame_to_perception(tmp_path: Path) -
                 for path, body in ((route, payload), ("/v1/perceptions", plain)):
                     res = await client.post(path, headers=headers, json=body)
                     assert res.status == 202 and (await res.json())["duplicate"]
-                stage = store.history.perception_stages("owner", "room", event_id, ai_enabled=False)
+                stage = store.history.perception_stages("owner", "room", event_id)
                 assert len(stage["parts"]) == 1 and "Clock（720s）" in stage["parts"][0]["text"]
                 store.desktop.record_desktop_frame(event_id, 0, "时钟界面")
-                updated = store.history.perception_stages(
-                    "owner", "room", event_id, ai_enabled=False
-                )
+                updated = store.history.perception_stages("owner", "room", event_id)
                 assert any("时钟界面" in part["text"] for part in updated["parts"])
 
     asyncio.run(run())
@@ -386,7 +374,7 @@ async def _check_http_ingestion(tmp_path: Path) -> None:
             )
             assert resp2.status == 202
             framed_id = (await resp2.json())["event_id"]
-            stages = store.history.perception_stages("alice", "room-1", framed_id, ai_enabled=False)
+            stages = store.history.perception_stages("alice", "room-1", framed_id)
             line = stages["parts"][0]["text"]
             assert line.endswith("\nmacos 工作电脑")
             assert "查询项目排期 OTP: [已脱敏:验证码]" in line
@@ -451,7 +439,7 @@ async def _check_http_ingestion(tmp_path: Path) -> None:
             response = await client.post("/v1/perceptions", headers=headers, json=visit)
             assert response.status == 202
             event_id = (await response.json())["event_id"]
-            stages = store.history.perception_stages("alice", "room-1", event_id, ai_enabled=False)
+            stages = store.history.perception_stages("alice", "room-1", event_id)
             expected = (
                 "QQ（89s）\n - 08:32:20 QQ\n - 08:32:32 图片查看器"
                 "\n - 08:32:48 QQ (text：嗯，那就直接付款就行)\n - 08:33:03 图片查看器"

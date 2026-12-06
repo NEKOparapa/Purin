@@ -54,14 +54,16 @@ class RunControl:
     """由调度器提供的持久化边界；回调同步执行，失败会终止运行。
 
     wake 是提示，has_inputs 判断是否有需要立即处理的输入。adopt 在每次模型请求前
-    接纳新输入和此时可见的活动时间线，并提供该批对应的新参考资料。
+    接纳新输入，可随批次更新参考资料。返回 None 表示沿用本轮参考资料。
     finish 原子地检查候选回答依赖的输入是否仍是最新，或要求 Runner 在此边界续跑。
     各回调收到的 transcript 仅包含本次运行新增消息。
     """
 
     wake: asyncio.Event
     has_inputs: Callable[[], bool]
-    adopt: Callable[[tuple[Message, ...]], tuple[tuple[UserMessage, ...], tuple[UserMessage, ...]]]
+    adopt: Callable[
+        [tuple[Message, ...]], tuple[tuple[UserMessage, ...], tuple[UserMessage, ...] | None]
+    ]
     finish: Callable[[tuple[Message, ...], AssistantMessage], bool]
     declare_tools: Callable[[tuple[Message, ...], AssistantMessage], None]
     start_tool: Callable[[ToolCall], bool]
@@ -101,6 +103,7 @@ class AgentRunner:
         transform_context: ContextTransform | None = None,
         context_manager: "ContextManager | None" = None,
         inbox_input_limit: int = 64_000 - 4096,
+        validate_run: Callable[[], None] | None = None,
     ) -> None:
         if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
             raise ValueError("max_turns must be a positive integer")
@@ -113,6 +116,7 @@ class AgentRunner:
         self._model = model
         self._system_prompt = system_prompt
         self._run_system_prompt = system_prompt
+        self._run_id: str | None = None
         self._run_system_suffix = ""
         self._trim_system_prompt_suffix = False
         self._messages = list(deepcopy(messages))
@@ -123,6 +127,7 @@ class AgentRunner:
         self._transform_context = transform_context
         self._context_manager = context_manager
         self._inbox_input_limit = inbox_input_limit
+        self._validate_run = validate_run
         self._references: tuple[UserMessage, ...] = ()
         self._tail_references: tuple[UserMessage, ...] = ()
         self._run_start: int | None = None
@@ -197,6 +202,7 @@ class AgentRunner:
         *,
         references: Sequence[UserMessage] = (),
         record_history: bool = True,
+        run_id: str | None = None,
     ) -> RunResult:
         """执行一轮任务；临时资料仅参与本轮模型输入与预算。
 
@@ -205,7 +211,8 @@ class AgentRunner:
         的交流输入，调度方可在结束后继续处理它们。
         """
         return await self._start(
-            self._user_message(prompt), references=references, record_history=record_history
+            self._user_message(prompt), references=references, record_history=record_history,
+            run_id=run_id,
         )
 
     async def run_controlled(
@@ -321,6 +328,7 @@ class AgentRunner:
         tail_references: Sequence[UserMessage] = (),
         record_history: bool = True,
         control: RunControl | None = None,
+        run_id: str | None = None,
         system_prompt_suffix: str = "",
         trim_system_prompt_suffix: bool = False,
     ) -> RunResult:
@@ -342,6 +350,7 @@ class AgentRunner:
         self._error = None
         self._turn = 0
         try:
+            self._run_id = control.run_id if control is not None else run_id
             self._run_system_suffix = system_prompt_suffix
             self._trim_system_prompt_suffix = trim_system_prompt_suffix
             self._run_system_prompt = "\n\n".join(
@@ -353,6 +362,7 @@ class AgentRunner:
         finally:
             if not record_history:
                 self._messages = original_messages
+            self._run_id = None
             self._references = ()
             self._tail_references = ()
             self._run_start = None
@@ -365,7 +375,7 @@ class AgentRunner:
             self._pending.clear()
 
     async def _execute(self, prompt: UserMessage | None, control: RunControl | None) -> RunResult:
-        with log_context(run_id=uuid4().hex):
+        with log_context(run_id=self._run_id or uuid4().hex):
             return await self._execute_run(prompt, control)
 
     async def _execute_run(
@@ -452,7 +462,8 @@ class AgentRunner:
             await self._check_cancelled()
             incoming, references = control.adopt(tuple(self._messages[start:]))
             if incoming:
-                self._references = tuple(references)
+                if references is not None:
+                    self._references = tuple(references)
                 # adopt 已提交全批次；先完整镜像内存历史，再调可取消的观察回调。
                 self._messages.extend(incoming)
                 for message in incoming:
@@ -645,6 +656,8 @@ class AgentRunner:
         self._validate_history(model_input.messages)
         await self._emit(AgentEvent("message_start", self._turn, message=AssistantMessage()))
         await self._check_cancelled()
+        if self._validate_run is not None:
+            self._validate_run()
         stream = self._model.stream(model_input)
         final: AssistantMessage | None = None
         try:
@@ -667,6 +680,8 @@ class AgentRunner:
         if final is None:
             raise ModelProtocolError("Model stream ended without a final message")
         await self._check_cancelled()
+        if self._validate_run is not None:
+            self._validate_run()
         if final.finish_reason == "length":
             raise ModelProtocolError("Model response was truncated; no tools were executed")
         self._validate_calls(final.tool_calls)
@@ -770,7 +785,7 @@ class AgentRunner:
                     tool_context = ToolContext(
                         call.id,
                         self._turn,
-                        control.run_id if control else None,
+                        self._run_id,
                         self._result_fits(context, batch_start, calls[index:]),
                     )
                     result = await self._execute_tool(call, control, tool_context)
@@ -832,6 +847,8 @@ class AgentRunner:
         self, call: ToolCall, control: RunControl | None, context: ToolContext
     ) -> ToolResult:
         await self._check_cancelled()
+        if self._validate_run is not None:
+            self._validate_run()
         tool = self._tools.get(call.name)
         if tool is None:
             return ToolResult(f"Unknown tool: {call.name}", True)

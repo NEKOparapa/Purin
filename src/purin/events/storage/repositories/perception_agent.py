@@ -3,21 +3,23 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from purin.events.core.activity import ActivityItem, timeline_line
-from purin.events.core.desktop import WINDOW_SPAN_STATE_KEY, compact_window_title
 from purin.events.core.perception_rules import perception_line
 from purin.events.core.salience import (
     BUCKET_THRESHOLD,
     ROUTINE_BATCH_CAP,
     activity_points,
 )
+from purin.events.storage.merged_timeline import entry_text
 
 if TYPE_CHECKING:
+    from purin.events.storage.repositories.agent_runs import AgentRun
     from purin.events.storage.sqlite import SQLiteStore
 
 _SCAN_PAGE_SIZE = 64
@@ -88,6 +90,7 @@ class PerceptionAgentStore:
         *,
         routine_batch_cap: int = ROUTINE_BATCH_CAP,
         threshold: int = BUCKET_THRESHOLD,
+        owner_id: str | None = None,
     ) -> PerceptionAgentState:
         """扫描 scored_seq 之后的新活动计入积分桶，每条活动仅计分一次。"""
         current = self.get_state(user_id)
@@ -100,7 +103,10 @@ class PerceptionAgentStore:
         routine = urgent = 0
         while cursor < target:
             rows = self._activity_rows(user_id, cursor, target, _SCAN_PAGE_SIZE)
-            items = [ActivityItem.model_validate_json(row["data"]) for row in rows]
+            items = [
+                ActivityItem.model_validate_json(row["data"]) for row in rows
+                if row["canonical_change"]
+            ]
             page_routine, page_urgent = activity_points(items, slice_types=self._slice_types(items))
             routine += page_routine
             urgent += page_urgent
@@ -108,6 +114,8 @@ class PerceptionAgentStore:
             if cursor < target:
                 await asyncio.sleep(0)
         with self._store._transaction():
+            if owner_id is not None:
+                self._store.sessions._require_scheduler(owner_id)
             latest = self.get_state(user_id)
             if latest != current:
                 # Another scan/consumer already advanced the bucket. The next poll can retry.
@@ -144,8 +152,8 @@ class PerceptionAgentStore:
         self, user_id: str, after_seq: int, through_seq: int, limit: int
     ) -> list[sqlite3.Row]:
         return self._store._connection.execute(
-            "SELECT seq,data FROM activity_items WHERE user_id=? AND seq>? AND seq<=? "
-            "ORDER BY seq LIMIT ?",
+            "SELECT seq,data,canonical_change FROM activity_items "
+            "WHERE user_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?",
             (user_id, after_seq, through_seq, limit),
         ).fetchall()
 
@@ -158,125 +166,93 @@ class PerceptionAgentStore:
         timezone: str,
         limit: int = 120,
     ) -> tuple[int, tuple[IndexedActivity, ...]]:
-        """返回实际扫描到的水位和该页通过过滤的活动。"""
+        """Select a contiguous receipt range and present the original lines in event-time order."""
         self._store._ensure_open()
-        rows = self._activity_rows(user_id, after_seq, through_seq, self._store._limit(limit))
-        return (int(rows[-1]["seq"]) if rows else through_seq), self._render_rows(
-            rows, ZoneInfo(timezone)
-        )
-
-    def acknowledge(self, user_id: str, through_seq: int) -> None:
-        """逐段确认本次唤醒。未消费完整个积分批次时保留唤醒资格，供重试续读。"""
-        with self._store._transaction():
-            self._store._connection.execute(
-                "UPDATE perception_agent_state SET processed_seq=? "
-                "WHERE user_id=? AND processed_seq<? AND scored_seq>=?",
-                (through_seq, user_id, through_seq, through_seq),
-            )
-            self._store._connection.execute(
-                "UPDATE perception_agent_state SET bucket_score=0,urgent_pending=0,"
-                "pending_since=NULL,last_run_at=? WHERE user_id=? AND scored_seq=?",
-                (self._store._now().timestamp(), user_id, through_seq),
-            )
-
-    def recent_dialogue_tail(
-        self, user_id: str, *, limit: int = 6
-    ) -> tuple[int, tuple[str, ...]]:
-        """读取主会话最近若干条对话摘要及最新 dialogue_entries.seq 水位。"""
-        self._store._ensure_open()
-        latest_row = self._store._connection.execute(
-            "SELECT COALESCE(MAX(seq),0) FROM dialogue_entries WHERE user_id=?",
-            (user_id,),
-        ).fetchone()
-        latest_seq = int(latest_row[0]) if latest_row is not None else 0
         rows = self._store._connection.execute(
-            "SELECT d.seq,e.data AS event_data,o.text AS output_text "
-            "FROM dialogue_entries d "
-            "LEFT JOIN conversation_events e ON e.event_id=d.event_id "
-            "LEFT JOIN outputs o ON o.output_id=d.output_id "
-            "WHERE d.user_id=? ORDER BY d.seq DESC LIMIT ?",
-            (user_id, self._store._limit(limit)),
+            "SELECT i.seq,i.data,p.is_slice,p.perception_line,"
+            "EXISTS(SELECT 1 FROM slice_revisions WHERE replacement_id=i.activity_id) "
+            "revised FROM activity_items i "
+            "JOIN activity_projections p ON p.activity_seq=i.seq "
+            "WHERE i.user_id=? AND i.seq>? AND i.seq<=? AND i.canonical_change "
+            "AND (p.is_slice OR p.perception_line!='') AND (NOT p.is_slice OR "
+            "NOT EXISTS(SELECT 1 FROM activity_items newer WHERE newer.user_id=i.user_id "
+            "AND newer.activity_key=i.activity_key AND newer.canonical_change "
+            "AND newer.seq>i.seq)) ORDER BY i.seq LIMIT ?",
+            (user_id, after_seq, through_seq, self._store._limit(limit)),
         ).fetchall()
-        snippets: list[str] = []
-        for row in reversed(rows):
-            if row["event_data"] is not None:
-                payload = json.loads(row["event_data"]).get("payload", {})
-                text = str(payload.get("text", "")).strip()
-                if text:
-                    snippets.append(f"用户：{text[:240]}")
-            elif row["output_text"]:
-                text = str(row["output_text"]).strip()
-                if text:
-                    snippets.append(f"助手：{text[:240]}")
-        return latest_seq, tuple(snippets)
+        if not rows:
+            return through_seq, ()
 
-    def live_device_anchor(self, user_id: str, *, timezone: str) -> str:
-        """显示最近上报的已结束驻留或位置观测，附完整本地日期和时间。"""
-        self._store._ensure_open()
         zone = ZoneInfo(timezone)
-        state = self.get_state(user_id)
-        unprocessed = int(
-            self._store._connection.execute(
-                "SELECT COUNT(*) FROM activity_items WHERE user_id=? AND seq>?",
-                (user_id, state.processed_seq),
-            ).fetchone()[0]
-        )
-        rows = self._store._connection.execute(
-            "SELECT activity_key,occurred_at,content FROM activity_heads "
-            "WHERE user_id=? AND json_extract(activity_key,'$[0]')='perception' "
-            "AND json_extract(activity_key,'$[6]') IN "
-            "('desktop.window_span','mobile.app_usage','mobile.location') "
-            "ORDER BY occurred_at DESC",
-            (user_id,),
-        )
-        per_device: dict[str, str] = {}
+        day = None
+        selected: list[IndexedActivity] = []
         for row in rows:
-            try:
-                key_parts = json.loads(row["activity_key"])
-                content = json.loads(row["content"])
-            except (ValueError, TypeError):
-                continue
-            if (
-                not isinstance(key_parts, list)
-                or len(key_parts) < 3
-                or key_parts[0] != "perception"
-            ):
-                continue
-            device_id = str(key_parts[2])
-            if device_id in per_device:
-                continue
-            body = content[0] if isinstance(content, list) and content else content
-            if not isinstance(body, dict):
-                continue
-            state_key = body.get("state_key")
-            value = body.get("value")
-            stamp = datetime.fromtimestamp(float(row["occurred_at"]), UTC).astimezone(zone)
-            observed_at = stamp.strftime("%Y-%m-%d %H:%M")
-            if state_key == WINDOW_SPAN_STATE_KEY and isinstance(value, dict):
-                app = str(value.get("foreground_app") or "").strip()
-                raw_title = str(value.get("window_title") or "")
-                title = compact_window_title(raw_title, app) if raw_title else ""
-                if app:
-                    label = f"{app}「{title[:48]}」" if title else app
-                    per_device[device_id] = f"{device_id}: {observed_at} 结束使用 {label}"
-            elif state_key == "mobile.app_usage" and isinstance(value, dict):
-                app = str(value.get("foreground_app") or value.get("app") or "").strip()
-                if app:
-                    per_device[device_id] = f"{device_id}: {observed_at} 结束使用 {app}"
-            elif state_key == "mobile.location":
-                addr = ""
-                map_loc = body.get("map_location")
-                if isinstance(map_loc, dict) and isinstance(map_loc.get("address"), str):
-                    addr = map_loc["address"][:40]
-                if addr:
-                    per_device[device_id] = f"{device_id}: {observed_at} 观测位置 {addr}"
-            if len(per_device) >= 3:
+            item = ActivityItem.model_validate_json(row["data"])
+            local_day = item.occurred_at.astimezone(zone).date()
+            if selected and local_day != day:
                 break
-        parts = list(per_device.values())
-        if not parts and unprocessed == 0:
-            return ""
-        summary = " | ".join(parts) if parts else "暂无近期设备驻留"
-        return f"[最近的设备观测] {summary} | 待归纳新活动: {unprocessed}条"
+            day = local_day
+            raw = timeline_line(item) if row["is_slice"] else row["perception_line"]
+            line = entry_text(item, raw)
+            if row["revised"]:
+                line = "切片修订 · " + line
+            selected.append(IndexedActivity(row["seq"], item, line))
+
+        # Advance in receipt order even if a device reports an older event late.
+        cursor = selected[-1].seq
+        selected.sort(key=lambda activity: (activity.item.occurred_at, activity.seq))
+        return cursor, tuple(selected)
+
+    def pending_publication(self, user: str) -> tuple[int, str] | None:
+        row = self._store._connection.execute(
+            "SELECT run_id,document FROM perception_daily_publications WHERE user_id=?", (user,),
+        ).fetchone()
+        return (row["run_id"], row["document"]) if row is not None else None
+
+    def publication_is_current(self, user: str, run_id: int, owner_id: str | None) -> bool:
+        if owner_id is not None:
+            self._store.sessions._require_scheduler(owner_id)
+        return self._store._connection.execute(
+            "SELECT 1 FROM perception_daily_publications WHERE user_id=? AND run_id=?",
+            (user, run_id),
+        ).fetchone() is not None
+
+    def finish_publication(self, user: str, run_id: int, owner_id: str | None) -> None:
+        with self._store._transaction():
+            if owner_id is not None:
+                self._store.sessions._require_scheduler(owner_id)
+            self._store._connection.execute(
+                "DELETE FROM perception_daily_publications WHERE user_id=? AND run_id=?",
+                (user, run_id),
+            )
+
+    def track_page(
+        self, user_id: str, *, after_seq: int, through_seq: int, owner_id: str | None = None,
+    ) -> AbstractContextManager["AgentRun"]:
+        """Commit this cursor together with the successful run and its tool receipts."""
+        return self._store.agent_runs.track(
+            user_id, "perception", "activity", batch_key=str(after_seq), owner_id=owner_id,
+            commit_progress=partial(self._advance_cursor, user_id, through_seq),
+        )
+
+    def acknowledge(self, user_id: str, through_seq: int, *, owner_id: str | None = None) -> None:
+        """Advance an empty page without starting a model run."""
+        with self._store._transaction():
+            if owner_id is not None:
+                self._store.sessions._require_scheduler(owner_id)
+            self._advance_cursor(user_id, through_seq)
+
+    def _advance_cursor(self, user_id: str, through_seq: int) -> None:
+        self._store._connection.execute(
+            "UPDATE perception_agent_state SET processed_seq=? "
+            "WHERE user_id=? AND processed_seq<? AND scored_seq>=?",
+            (through_seq, user_id, through_seq, through_seq),
+        )
+        self._store._connection.execute(
+            "UPDATE perception_agent_state SET bucket_score=0,urgent_pending=0,"
+            "pending_since=NULL,last_run_at=? WHERE user_id=? AND scored_seq=?",
+            (self._store._now().timestamp(), user_id, through_seq),
+        )
 
     async def search_activities(
         self,
@@ -287,7 +263,7 @@ class PerceptionAgentStore:
         query: str | None = None,
         limit: int = 30,
     ) -> tuple[IndexedActivity, ...]:
-        """供主 Agent 的 perception_read 工具按时间窗或关键词只读检索原始感知/切片。"""
+        """供感知和记忆 Agent 按时间窗或关键词检索独立的原始活动明细。"""
         self._store._ensure_open()
         zone = ZoneInfo(timezone)
         params: list[object] = [user_id]

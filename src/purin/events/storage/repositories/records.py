@@ -364,6 +364,20 @@ class RecordStore:
             )
         )
 
+    def pending_work(self, user_id: str) -> tuple[tuple[RecordItem, ...], bool]:
+        """Return candidates, or the exact group pinned by an interrupted model batch."""
+        pinned = self._db.execute(
+            "SELECT retry_group FROM record_items WHERE user_id=? AND status='pending' "
+            "AND retry_group IS NOT NULL LIMIT 1", (user_id,),
+        ).fetchone()
+        if pinned is None:
+            return self.pending(user_id), False
+        rows = self._db.execute(
+            "SELECT * FROM record_items WHERE user_id=? AND status='pending' "
+            "AND retry_group=? ORDER BY occurred_at,item_id", (user_id, pinned[0]),
+        )
+        return tuple(_item(row) for row in rows), True
+
     def payload(self, item: RecordItem) -> RecordContent:
         self._store._ensure_open()
         row = self._db.execute(
@@ -430,9 +444,8 @@ class RecordStore:
             now = self._store.now_utc().isoformat()
             for item_id in dict.fromkeys(item_ids):
                 row = self._db.execute(
-                    "SELECT batch_id FROM record_items WHERE user_id=? AND item_id=? "
-                    "AND status='pending'",
-                    (user_id, item_id),
+                    "UPDATE record_items SET retry_group=? WHERE user_id=? AND item_id=? "
+                    "AND status='pending' RETURNING batch_id", (item_ids[0], user_id, item_id),
                 ).fetchone()
                 if row is None:
                     raise LookupError("Unknown pending record item")
@@ -448,8 +461,12 @@ class RecordStore:
         *,
         error: str,
         owner_id: str | None = None,
+        preserve_group: bool = False,
     ) -> None:
-        self._finish(user_id, item_ids, status="failed", error=error, owner_id=owner_id)
+        self._finish(
+            user_id, item_ids, status="failed", error=error, owner_id=owner_id,
+            preserve_group=preserve_group,
+        )
 
     def _finish(
         self,
@@ -459,6 +476,7 @@ class RecordStore:
         status: str,
         error: str | None,
         owner_id: str | None,
+        preserve_group: bool = False,
     ) -> None:
         # Error bodies may contain model/record secrets; only persist a generic failure label.
         safe_error = "record_processing_failed" if status == "failed" else error
@@ -480,9 +498,11 @@ class RecordStore:
                 attempts = row["attempts"] + (1 if status == "failed" else 0)
                 actual = "pending" if status == "failed" and attempts < 3 else status
                 self._db.execute(
-                    "UPDATE record_items SET status=?,attempts=?,error=?,processed_at=? "
+                    "UPDATE record_items SET status=?,attempts=?,error=?,processed_at=?,"
+                    "retry_group=CASE WHEN ? THEN retry_group END "
                     "WHERE item_id=?",
-                    (actual, attempts, safe_error, now if actual != "pending" else None, item_id),
+                    (actual, attempts, safe_error, now if actual != "pending" else None,
+                     preserve_group and actual == "pending", item_id),
                 )
                 batches.add(row["batch_id"])
             for batch_id in batches:

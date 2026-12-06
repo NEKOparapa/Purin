@@ -487,7 +487,7 @@ class ConnectorStore:
         self,
         *,
         user_id: str,
-        conversation_id: str,
+        conversation_id: str | None,
         connector_id: str,
         connector_name: str,
         tool_type: ToolType,
@@ -524,7 +524,7 @@ class ConnectorStore:
                 (
                     call_id,
                     user_id,
-                    conversation_id,
+                    conversation_id or "",
                     connector_id,
                     connector_name,
                     tool_type,

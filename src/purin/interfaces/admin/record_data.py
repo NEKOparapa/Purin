@@ -85,10 +85,7 @@ async def perception_stages(request: web.Request) -> web.Response:
         raise HTTPError(400, "invalid_query")
     try:
         result = interface.gateway.store.history.perception_stages(
-            user_id,
-            conversation_id,
-            request.match_info["event_id"],
-            ai_enabled=interface.timeline_ai_enabled,
+            user_id, conversation_id, request.match_info["event_id"]
         )
     except LookupError:
         raise HTTPError(404, "not_found") from None

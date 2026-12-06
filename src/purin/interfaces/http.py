@@ -6,6 +6,7 @@ import binascii
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
@@ -74,7 +75,6 @@ class HTTPInterface:
         audio_settings: AudioSliceSettings | None = None,
         image_settings: ImageSliceSettings | None = None,
         desktop_vision: ImageSliceProcessor | None = None,
-        timeline_ai_enabled: bool = False,
         memory_vaults: Mapping[str, MemoryVault] | None = None,
         base_dir: str | Path = ".",
     ) -> None:
@@ -86,7 +86,7 @@ class HTTPInterface:
 
             self._admin = AdminPanel(self.settings.admin, environ)
         self.gateway = gateway
-        self.geocoder = MobileGeocoder(gateway.store)
+        self.geocoder = MobileGeocoder(gateway.store, partial(gateway.wakeup, "perception"))
         self.api_keys = api_keys
         self.device_capabilities = DeviceCapabilities()
         self.connectors = ConnectorManager()
@@ -107,7 +107,6 @@ class HTTPInterface:
         )
         self.chat_media_slots = asyncio.Semaphore(4)
         self.history_files = HistoryFiles(self.images.directory, self.audio.directory)
-        self.timeline_ai_enabled = timeline_ai_enabled
         self.memory_vaults = dict(memory_vaults or {})
         self.devices = HTTPDevices(gateway.store, self.settings.devices, environ)
         self._app: web.Application | None = None

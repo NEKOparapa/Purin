@@ -16,7 +16,6 @@ def configure_app_logging(config: AppConfig, *, base_dir: str | Path = ".") -> L
         config.model,
         *(item.model for item in config.subagents),
         config.events.slices.image.model,
-        config.events.timeline_compression.summary_model,
         config.events.memory.model,
     ):
         if model is None:

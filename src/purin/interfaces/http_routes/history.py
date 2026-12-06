@@ -59,7 +59,6 @@ def history_page(request: web.Request, user_id: str, conversation_id: str) -> we
             "files": [f for event in item.media for f in interface.history_files.describe(event)],
             **({"raw": item.raw.model_dump(mode="json")} if item.raw is not None else {}),
             **({"filter_result": item.filter_result} if item.filter_result else {}),
-            **({"summary_round": item.summary_round} if item.summary_round is not None else {}),
             **({"usage": item.usage} if item.usage is not None else {}),
             **(
                 {
@@ -70,8 +69,6 @@ def history_page(request: web.Request, user_id: str, conversation_id: str) -> we
                 else {}
             ),
             **({"members": item.members} if item.members else {}),
-            **({"merged_summary": item.merged_summary} if item.merged_summary is not None else {}),
-            **({"context_write": item.context_write} if item.context_write is not None else {}),
             **(
                 {"material_type": item.material_type, "processing": item.processing}
                 if item.material_type
@@ -79,11 +76,8 @@ def history_page(request: web.Request, user_id: str, conversation_id: str) -> we
             ),
             **({"group": item.group} if item.group is not None else {}),
             **({"layer": item.layer} if item.layer is not None else {}),
-            **(
-                {"device_id": item.device_id, "message_id": item.message_id}
-                if item.message_id is not None
-                else {}
-            ),
+            **({"device_id": item.device_id} if item.device_id is not None else {}),
+            **({"message_id": item.message_id} if item.message_id is not None else {}),
         }
         for item in page
     ]

@@ -1,16 +1,9 @@
 import { perceptionStages } from './api'
-import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, NotebookText } from 'lucide-react'
-import type {
-  HistoryItem,
-  PerceptionStages,
-  SummaryRoundRef,
-  TimelineUsage,
-  TraceMember,
-} from './types'
+import { useEffect, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
+import type { HistoryItem, PerceptionStages } from './types'
 import { duration, formatVisitText, perceptionLabel, record, text } from './perception'
 import { PerceptionRecord } from './perception-record'
-import { PerceptionLinks, type TraceNavigation } from './perception-links'
 
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
 const clock = new Intl.DateTimeFormat('zh-CN', {
@@ -122,20 +115,16 @@ function Formatted({ data }: { data: PerceptionStages }) {
 }
 
 function VisitDetails({
-  id,
   item,
   revision,
-  navigation,
 }: {
-  id: string
-  item?: HistoryItem
+  item: HistoryItem
   revision: number
-  navigation: TraceNavigation
 }) {
   const [data, setData] = useState<PerceptionStages>()
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
-  const needsRecord = !item
+  const id = item.id
   useEffect(() => {
     let mounted = true
     let reading = false
@@ -143,7 +132,7 @@ function VisitDetails({
       if (reading || document.visibilityState === 'hidden') return
       reading = true
       try {
-        const next = await perceptionStages(id, needsRecord)
+        const next = await perceptionStages(id)
         if (mounted) {
           setData(next)
           setError('')
@@ -163,16 +152,13 @@ function VisitDetails({
       clearInterval(timer)
       window.removeEventListener('focus', read)
     }
-  }, [id, needsRecord, revision, retry])
-  const raw = item ?? data?.record
+  }, [id, revision, retry])
   return (
     <div className="perception-stage">
-      {raw && (
-        <section>
-          <h3>原始信息</h3>
-          <PerceptionRecord item={raw} />
-        </section>
-      )}
+      <section>
+        <h3>原始信息</h3>
+        <PerceptionRecord item={item} />
+      </section>
       {error && (
         <div role="alert" className="history-error">
           {error} <button onClick={() => setRetry((n) => n + 1)}>重试</button>
@@ -186,23 +172,8 @@ function VisitDetails({
             <RuleResult data={data} />
           </section>
           <section>
-            <h3>压缩处理</h3>
+            <h3>时间线文本</h3>
             <Formatted data={data} />
-            <div className="trace-shortcuts">
-              {data.rounds.map(
-                ({ timeline_entry: ref }) =>
-                  ref && (
-                    <button
-                      key={ref.id}
-                      className="history-inline"
-                      onClick={() => navigation.openSummary(ref)}
-                    >
-                      查看关联摘要
-                      {data.rounds.length > 1 && ' · ' + clock.format(new Date(ref.occurred_at))} ↗
-                    </button>
-                  ),
-              )}
-            </div>
           </section>
         </>
       )}
@@ -210,24 +181,10 @@ function VisitDetails({
   )
 }
 
-type TimelineRow = {
-  id: string
-  at: string | null
-  title: string
-  usage?: TimelineUsage
-  device?: string
-  duration?: string
-  timeNote?: string
-  status: string
-  kind: 'visit' | 'summary'
-  item?: HistoryItem
-}
-
-function visitRow(item: HistoryItem): TimelineRow {
+function visitRow(item: HistoryItem) {
   const info = perceptionLabel(item)
   const value = record(record(item.raw?.payload).value)
   return {
-    kind: 'visit',
     id: item.id,
     at: text(value.started_at) || item.occurred_at,
     title: info.title,
@@ -241,67 +198,18 @@ function visitRow(item: HistoryItem): TimelineRow {
   }
 }
 
-function summaryRow(ref: SummaryRoundRef): TimelineRow {
-  return {
-    kind: 'summary',
-    id: ref.id,
-    at: ref.occurred_at,
-    title: 'AI 摘要',
-    status: '已生成',
-    usage: ref.usage,
-    timeNote: ref.generated_at ? undefined : '生成时刻未记录，按本轮开始时间排列',
-  }
-}
-
-const atSameTime = { visit: 0, summary: 1 }
-
-function timelineTime(row: TimelineRow) {
+function timelineTime(row: ReturnType<typeof visitRow>) {
   const time = Date.parse(row.at ?? '')
   return Number.isFinite(time) ? time : -Infinity
 }
 
 export function PerceptionBrowser({ items, revision }: { items: HistoryItem[]; revision: number }) {
   const [selected, setSelected] = useState<string | null>(null)
-  const [linked, setLinked] = useState<TimelineRow[]>([])
   const [outcome, setOutcome] = useState('all')
-  const focusTarget = useRef<string | null>(null)
-  const rows = new Map<string, TimelineRow>()
-  for (const row of linked) rows.set(row.id, row)
-  for (const item of items) {
-    if (outcome !== 'all' && item.filter_result !== outcome) continue
-    rows.set(item.id, item.summary_round ? summaryRow(item.summary_round) : visitRow(item))
-  }
-  const ordered = [...rows.values()].sort(
-    (a, b) => timelineTime(b) - timelineTime(a) || atSameTime[b.kind] - atSameTime[a.kind],
-  )
-  function jump(row: TimelineRow) {
-    setOutcome('all')
-    if (!rows.has(row.id)) setLinked((prior) => [...prior, row])
-    setSelected(row.id)
-    focusTarget.current = row.id
-  }
-  const navigation: TraceNavigation = {
-    openMember: (member: TraceMember) => {
-      if (member.event_id)
-        jump({
-          kind: 'visit',
-          id: member.event_id,
-          at: member.occurred_at,
-          title: member.title,
-          device: member.device_id,
-          usage: member.usage,
-          status: '关联记录',
-        })
-    },
-    openSummary: (ref) => jump(summaryRow(ref)),
-  }
-  useEffect(() => {
-    if (!selected || focusTarget.current !== selected) return
-    const button = document.getElementById('perception-row-' + selected)
-    button?.focus({ preventScroll: true })
-    button?.scrollIntoView({ block: 'start' })
-    focusTarget.current = null
-  }, [selected])
+  const ordered = items
+    .filter((item) => outcome === 'all' || item.filter_result === outcome)
+    .map(visitRow)
+    .sort((a, b) => timelineTime(b) - timelineTime(a))
   return (
     <div className="perception-timeline">
       <div className="trace-heading">
@@ -314,7 +222,6 @@ export function PerceptionBrowser({ items, revision }: { items: HistoryItem[]; r
               value={outcome}
               onChange={(e) => {
                 setOutcome(e.target.value)
-                setLinked([])
                 setSelected(null)
               }}
             >
@@ -347,22 +254,18 @@ export function PerceptionBrowser({ items, revision }: { items: HistoryItem[]; r
             <li key={row.id}>
               {(i === 0 || day !== previousDay) && <h3 className="trace-day">{day}</h3>}
               <button
-                id={'perception-row-' + row.id}
                 className="trace-toggle"
-                data-kind={row.kind}
                 aria-expanded={open}
                 aria-controls={open ? 'perception-detail-' + row.id : undefined}
-                onClick={() => {
-                  focusTarget.current = open ? null : row.id
+                onClick={(event) => {
+                  if (!open) event.currentTarget.scrollIntoView({ block: 'start' })
                   setSelected(open ? null : row.id)
                 }}
               >
-                <time dateTime={row.at ?? undefined} title={row.timeNote}>
+                <time dateTime={row.at ?? undefined}>
                   {stamp ? clock.format(stamp) : '—'}
                 </time>
-                <span className="trace-point" aria-hidden>
-                  {row.kind === 'summary' && <NotebookText size={14} />}
-                </span>
+                <span className="trace-point" aria-hidden />
                 <span className="trace-title">
                   <span className="trace-title-line">
                     <strong>{row.title}</strong>
@@ -384,16 +287,7 @@ export function PerceptionBrowser({ items, revision }: { items: HistoryItem[]; r
               </button>
               {open && (
                 <div className="trace-detail" id={'perception-detail-' + row.id}>
-                  {row.kind !== 'visit' ? (
-                    <PerceptionLinks target={row.id} {...navigation} />
-                  ) : (
-                    <VisitDetails
-                      id={row.id}
-                      item={row.item}
-                      revision={revision}
-                      navigation={navigation}
-                    />
-                  )}
+                  <VisitDetails item={row.item} revision={revision} />
                 </div>
               )}
             </li>

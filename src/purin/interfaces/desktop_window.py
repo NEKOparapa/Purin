@@ -370,7 +370,8 @@ class DesktopWindowUploads:
                     screenshot_url=url,
                 )
                 description = await complete_text(model, context, self.timeout)
-                store.desktop.record_desktop_frame(event.event_id, index, description)
+                if store.desktop.record_desktop_frame(event.event_id, index, description):
+                    self.gateway.wakeup("perception", event.user_id)
             except Exception as error:
                 store.desktop.retry_desktop_frame(
                     event.event_id, index, min(3600, 5 * 2 ** min(attempts, 10))

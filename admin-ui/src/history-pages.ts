@@ -49,7 +49,21 @@ export function useHistoryPages(view: HistoryView) {
       return historyPage(view, groupId, cursor)
         .then(async (page) => {
           if (pending.current.get(groupId) !== token) return
-          if (background && (agentHistory || ['perception', 'slice', 'timeline'].includes(view))) {
+          if (background && view === 'timeline') {
+            // Re-read through the oldest visible activity, including late arrivals and revisions.
+            const oldest = loaded.current.at(-1)
+            let chunk = page
+            while (oldest?.occurred_at && chunk.next_cursor && chunk.items.length) {
+              const last = chunk.items.at(-1)!
+              if (
+                chunk.items.some((item) => item.id === oldest.id) ||
+                !last.occurred_at || Date.parse(last.occurred_at) < Date.parse(oldest.occurred_at)
+              ) break
+              chunk = await historyPage(view, null, chunk.next_cursor)
+              if (pending.current.get(groupId) !== token) return
+              page = { items: [...page.items, ...chunk.items], next_cursor: chunk.next_cursor }
+            }
+          } else if (background && (agentHistory || view === 'perception' || view === 'slice')) {
             // Background work can complete on an older page while the user has it open.
             const prior = loaded.current
             const unfinished = new Set(
@@ -57,7 +71,7 @@ export function useHistoryPages(view: HistoryView) {
                 .filter((item) => {
                   if (agentHistory) return item.run?.status === 'running'
                   const payload = item.raw?.payload as { image_recognition?: string } | undefined
-                  if (view === 'timeline' || view === 'slice') return true
+                  if (view === 'slice') return true
                   return payload?.image_recognition && payload.image_recognition !== 'ready'
                 })
                 .map((item) => item.run?.id ?? item.id),
@@ -76,12 +90,7 @@ export function useHistoryPages(view: HistoryView) {
               page = { items: [...page.items, ...chunk.items], next_cursor: chunk.next_cursor }
             }
           }
-          const items =
-            view === 'timeline'
-              ? page.items
-                  .filter((item) => item.text.trim())
-                  .map((item) => ({ ...item, files: [] }))
-              : page.items
+          const items = page.items
           const refresh = groupId === null && cursor === null
           if (refresh) pending.current.clear()
           setPages((previous) => {
@@ -114,7 +123,7 @@ export function useHistoryPages(view: HistoryView) {
                 })
             }
             return next.set(groupId, {
-              items: refreshRunMetadata([...rows.values()], items),
+              items: agentHistory ? refreshRunMetadata([...rows.values()], items) : [...rows.values()],
               next: page.next_cursor,
               requested: cursor,
               error: '',

@@ -67,14 +67,14 @@ class DesktopStore:
                     (event_id,),
                 )
 
-    def record_desktop_frame(self, event_id: str, index: int, text: str) -> None:
+    def record_desktop_frame(self, event_id: str, index: int, text: str) -> bool:
         """Attach the description to its original visit. Publish visual evidence once per visit."""
         with self._store._transaction():
             if not self._store._connection.execute(
                 "DELETE FROM desktop_vision_queue WHERE event_id=? AND frame_index=?",
                 (event_id, index),
             ).rowcount:
-                return
+                return False
             event = self._store.get_event(event_id)
             value, frames = event.payload["value"], event.payload["frames"]
             assert isinstance(value, dict) and isinstance(frames, list)
@@ -111,6 +111,7 @@ class DesktopStore:
             if not remaining:
                 # The dwell is already available to the running Agent. Its delayed supplement
                 # contains only the new observations and cannot add the dwell duration twice.
-                self._store.timeline._project_activity(
+                return self._store.timeline._project_activity(
                     desktop_visual_activity(event, self._store._now())
                 )
+            return False

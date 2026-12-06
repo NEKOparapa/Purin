@@ -1,10 +1,10 @@
 """调度租约、会话任务、工具事务及模型检查点。"""
 
 import json
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, replace
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import asdict, dataclass, replace
 from itertools import batched, chain, groupby
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from purin.agent.context.types import ContextCheckpoint, history_digest
@@ -24,7 +24,6 @@ from purin.events.core.types import (
     SchedulerBusyError,
     event_message,
 )
-from purin.events.storage import context_writes, timeline_batches
 from purin.events.storage.codec import (
     decode_messages,
     encode_json,
@@ -39,29 +38,41 @@ _JOB_FIELDS = (
     "wake_policy,coalesce_key,expires_at,superseded_by"
 )
 
-type _InboxEntry = tuple[int, str, EventRecord]
+@dataclass(frozen=True, slots=True)
+class SessionInput:
+    event: EventRecord
+    message: UserMessage
+
+    def shares_target(self, target: str | None) -> bool:
+        return self.event.reply_device_id == target or (
+            self.event.layer == "notification"
+            and (self.event.wake_policy == "piggyback" or self.event.reply_device_id is None)
+        )
+
+
+type _InboxEntry = tuple[int, str, SessionInput]
 
 
 def _fit_inbox(
     entries: Iterable[_InboxEntry],
-    fits: Callable[[tuple[EventRecord, ...], UserMessage | None], bool] | None,
-    timeline: UserMessage | None,
+    fits: Callable[[tuple[SessionInput, ...]], bool] | None,
 ) -> list[_InboxEntry]:
     """The query puts mandatory rows first. Only commit mail that fits beside them."""
     selected: list[_InboxEntry] = []
-    for optional, group in groupby(entries, key=lambda item: item[2].wake_policy == "piggyback"):
+    groups = groupby(entries, key=lambda item: item[2].event.wake_policy == "piggyback")
+    for optional, group in groups:
         if not optional or fits is None:
             selected.extend(group)
             continue
         mandatory_count = len(selected)
         for page in batched(group, 32):
-            if fits(tuple(item[2] for item in chain(selected, page)), timeline):
+            if fits(tuple(item[2] for item in chain(selected, page))):
                 selected.extend(page)
                 continue
             # Only a partially fitting page needs individual counts. A single oversized
             # notification at the head must not strand smaller pending mail behind it.
             for entry in page:
-                if fits(tuple(item[2] for item in chain(selected, (entry,))), timeline):
+                if fits(tuple(item[2] for item in chain(selected, (entry,)))):
                     selected.append(entry)
                 elif len(selected) > mandatory_count:
                     return selected
@@ -251,10 +262,12 @@ class SessionStore:
         *,
         owner_id: str | None = None,
         defer_input: bool = False,
+        expire_unread: bool = True,
     ) -> JobRecord | None:
         with self._store._transaction():
             self._require_scheduler(owner_id)
-            self._expire_unread_jobs()
+            if expire_unread:
+                self._expire_unread_jobs()
             excluded = ""
             if excluded_conversations:
                 placeholders = ",".join("?" for _ in excluded_conversations)
@@ -262,10 +275,11 @@ class SessionStore:
             row = self._store._connection.execute(
                 "SELECT job_id,event_id,input_run_id FROM dispatch_jobs WHERE status='queued' "
                 "AND wake_policy!='piggyback' "
+                "AND (input_run_id IS NOT NULL OR expires_at IS NULL OR expires_at>?) "
                 "AND conversation_id NOT IN "
                 "(SELECT conversation_id FROM dispatch_jobs WHERE status='running')"
                 f"{excluded} ORDER BY priority,seq LIMIT 1",
-                tuple(excluded_conversations),
+                (self._store._now().timestamp(), *excluded_conversations),
             ).fetchone()
             if row is None:
                 return None
@@ -341,21 +355,12 @@ class SessionStore:
         *,
         messages: tuple[Message, ...],
         owner_id: str | None = None,
-        fits_inbox: Callable[[tuple[EventRecord, ...], UserMessage | None], bool] | None = None,
-        include_timeline: bool = True,
-    ) -> tuple[EventRecord | UserMessage, ...]:
+        fits_inbox: Callable[[tuple[SessionInput, ...]], bool] | None = None,
+    ) -> tuple[SessionInput, ...]:
         with self._store._transaction():
             self._require_scheduler(owner_id)
             self._expire_unread_jobs()
             leader = self._leader(run_id)
-            included: list[int] = []
-            timeline = (
-                timeline_batches.pending(
-                    self._store._connection, leader.conversation_id, leader.user_id,
-                    self._store.timeline_policy, included,
-                )
-                if include_timeline else None
-            )
             policy_filter = (
                 "" if leader.wake_policy == "when_idle" else "AND j.wake_policy!='when_idle' "
             )
@@ -369,47 +374,21 @@ class SessionStore:
             )
             # Reserve room for mandatory inputs before fitting optional mail. Commit the
             # selected entries in receipt order so the user's latest request stays last.
-            entries = (
-                (row["seq"], row["job_id"], self._store.get_event(row["event_id"])) for row in rows
-            )
-            selected = _fit_inbox(entries, fits_inbox, timeline)
-            if (selected or timeline) and self._store._connection.execute(
+            def entries() -> Iterator[_InboxEntry]:
+                for row in rows:
+                    event = self._store.get_event(row["event_id"])
+                    yield row["seq"], row["job_id"], SessionInput(event, self.input_message(event))
+
+            selected = _fit_inbox(entries(), fits_inbox)
+            if selected and self._store._connection.execute(
                 "SELECT 1 FROM tool_batches WHERE run_id=?", (run_id,)
             ).fetchone():
                 raise EventError("Cannot insert input into an unfinished tool batch")
             target = self._store.get_event(leader.event_id).reply_device_id
             prefix = list(messages)
-            inputs: list[EventRecord | UserMessage] = []
-            timeline_batches.mark_read(self._store._connection, leader.conversation_id)
-            self._store._connection.execute(
-                "UPDATE activity_deliveries SET applied=1,input_run_id=?,input_index=? "
-                "WHERE conversation_id=? AND applied=0",
-                (
-                    run_id if timeline is not None else None,
-                    len(prefix) if timeline is not None else None,
-                    leader.conversation_id,
-                ),
-            )
-            if timeline is not None:
-                written = self._store.now_utc()
-                self._store._connection.execute(
-                    "INSERT INTO timeline_input_times VALUES(?,?,?)",
-                    (run_id, len(prefix), written.isoformat()),
-                )
-                history_seq = self._store._connection.execute(
-                    "SELECT seq FROM session_history WHERE run_id=?", (run_id,)
-                ).fetchone()[0]
-                context_writes.save(
-                    self._store._connection, leader.conversation_id, history_seq, len(prefix),
-                    written, timeline, included,
-                )
-                prefix.append(timeline)
-                inputs.append(timeline)
-            for _, job_id, event in sorted(selected, key=lambda item: item[0]):
-                same_target = event.reply_device_id == target or (
-                    event.layer == "notification"
-                    and (event.wake_policy == "piggyback" or event.reply_device_id is None)
-                )
+            inputs: list[SessionInput] = []
+            for _, job_id, item in sorted(selected, key=lambda item: item[0]):
+                same_target = item.shares_target(target)
                 self._store._connection.execute(
                     "UPDATE dispatch_jobs SET input_run_id=?,input_index=?,run_id=?,status=?,"
                     "attempts=attempts+? WHERE job_id=?",
@@ -422,8 +401,8 @@ class SessionStore:
                         job_id,
                     ),
                 )
-                prefix.append(self.input_message(event))
-                inputs.append(event)
+                prefix.append(item.message)
+                inputs.append(item)
             if inputs:
                 self._write_prefix(run_id, tuple(prefix))
             return tuple(inputs)
@@ -434,10 +413,8 @@ class SessionStore:
         *,
         messages: tuple[Message, ...],
         response: str,
-        check_activity: bool = True,
-        include_timeline: bool = True,
         owner_id: str | None = None,
-    ) -> Literal["completed", "input", "timeline"]:
+    ) -> bool:
         """在同一事务内决定提交回复，或告知 Runner 哪种新输入需要重取。"""
         if not messages or not isinstance(messages[-1], AssistantMessage):
             raise EventError("A final answer must end with an assistant message")
@@ -447,21 +424,10 @@ class SessionStore:
             self._require_scheduler(owner_id)
             leader = self._leader(run_id)
             if self.has_pending_inputs(run_id):
-                return "input"
-            if check_activity:
-                if include_timeline and self._store.timeline.pending_timeline(
-                    leader.conversation_id, leader.user_id
-                ):
-                    return "timeline"
-                timeline_batches.mark_read(self._store._connection, leader.conversation_id)
-                self._store._connection.execute(
-                    "UPDATE activity_deliveries SET applied=1 "
-                    "WHERE conversation_id=? AND applied=0",
-                    (leader.conversation_id,),
-                )
+                return False
             target = self._store.get_event(leader.event_id).reply_device_id
             self._finish_run(leader, messages, response, target)
-            return "completed"
+            return True
 
     def register_tool_batch(
         self,
@@ -693,7 +659,7 @@ class SessionStore:
             ("interrupted" if interrupted else "failed", error, run_id),
         )
         self._history_bases.pop(run_id, None)
-        # 受控运行在第一次取时间线/触发消息之前中止时，仍记录原始用户输入。
+        # 受控运行在第一次取触发消息之前中止时，仍记录原始用户输入。
         row = self._store._connection.execute(
             "SELECT event_id FROM dispatch_jobs WHERE job_id=? AND input_run_id IS NULL",
             (run_id,),
@@ -733,6 +699,34 @@ class SessionStore:
         assert row is not None
         return decode_messages(row["messages"])
 
+    def model_history(
+        self, conversation_id: str, user_id: str, *, exclude_run_id: str | None = None
+    ) -> tuple[tuple[Message, ...], tuple[int, ...]]:
+        """Project legacy transcripts for the main model while preserving their audit slots."""
+        original = self.history(conversation_id, user_id, exclude_run_id=exclude_run_id)
+        visible: list[Message] = []
+        omitted: list[int] = []
+        for index, message in enumerate(original):
+            if (
+                isinstance(message, UserMessage) and message.source == "timeline"
+                or isinstance(message, ToolResultMessage) and message.name == "perception_read"
+            ):
+                omitted.append(index)
+                continue
+            if isinstance(message, AssistantMessage):
+                calls = tuple(call for call in message.tool_calls if call.name != "perception_read")
+                if len(calls) != len(message.tool_calls):
+                    if not calls and not message.text:
+                        omitted.append(index)
+                        continue
+                    # Provider replay data also carries the original calls and arguments.
+                    message = replace(
+                        message, tool_calls=calls, provider_data={},
+                        finish_reason="tool_calls" if calls else "stop",
+                    )
+            visible.append(message)
+        return tuple(visible), tuple(omitted)
+
     def load_model_read_count(self, conversation_id: str, user_id: str) -> int:
         """返回该会话已由主模型确认的连续原始消息数。"""
         self._store._check_scope(conversation_id, user_id)
@@ -756,7 +750,7 @@ class SessionStore:
         return int(row[0])
 
     def load_context_checkpoint(
-        self, conversation_id: str, user_id: str
+        self, conversation_id: str, user_id: str, *, history: tuple[Message, ...] | None = None
     ) -> ContextCheckpoint | None:
         self._store._check_scope(conversation_id, user_id)
         row = self._store._connection.execute(
@@ -764,7 +758,23 @@ class SessionStore:
             "FROM session_model_state WHERE conversation_id=? AND summarized_messages>0",
             (conversation_id,),
         ).fetchone()
-        return ContextCheckpoint(**dict(row)) if row is not None else None
+        if row is None:
+            return None
+        checkpoint = ContextCheckpoint(**dict(row))
+        if history is None:
+            history, _ = self.model_history(conversation_id, user_id)
+        cut = checkpoint.summarized_messages
+        if cut <= len(history) and history_digest(history[:cut]) == checkpoint.prefix_digest:
+            return checkpoint
+        # An old summary can itself contain removed observations. Rebuild it from
+        # the visible transcript, keeping the original read cursor in audit coordinates.
+        with self._store._transaction():
+            self._store._connection.execute(
+                "UPDATE session_model_state SET summary='',summarized_messages=0,"
+                "prefix_digest='',compactions=0 WHERE conversation_id=? AND prefix_digest=?",
+                (conversation_id, checkpoint.prefix_digest),
+            )
+        return None
 
     def record_model_read(
         self,
@@ -815,7 +825,7 @@ class SessionStore:
             ) <= (previous["summarized_messages"], previous["compactions"]):
                 return
             # transform_context 可能改变 SDK 侧消息顺序和内容。只保存能在会话原文上重建的摘要。
-            history = self.history(leader.conversation_id, leader.user_id)
+            history, _ = self.model_history(leader.conversation_id, leader.user_id)
             if cut > len(history) or history_digest(history[:cut]) != checkpoint.prefix_digest:
                 return
             self._store._connection.execute(

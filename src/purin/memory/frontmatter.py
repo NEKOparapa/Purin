@@ -8,6 +8,8 @@ from datetime import date
 from pathlib import PurePosixPath
 from typing import Literal
 
+_DAILY_PUBLICATION = re.compile(r"<!-- purin-perception: [0-9a-f]{32} -->")
+
 
 @dataclass(frozen=True)
 class MemoryMetadata:
@@ -19,6 +21,7 @@ class MemoryMetadata:
     review_at: date | None = None
     expires_at: date | None = None
     sources: tuple[str, ...] = ()
+    reviewed_hash: str | None = None
 
     def expired(self, today: date) -> bool:
         return self.expires_at is not None and self.expires_at < today
@@ -32,6 +35,21 @@ def split_frontmatter(text: str) -> tuple[str | None, str]:
     if end is None:
         raise ValueError("Frontmatter has no closing delimiter")
     return normalized[4 : 4 + end.start()], normalized[4 + end.end() :].lstrip("\n")
+
+
+def daily_reference(text: str) -> str:
+    """Present diary contents without publication or review bookkeeping."""
+    text = _DAILY_PUBLICATION.sub("", text)
+    if "\nreviewed_hash:" not in text:
+        return text
+    try:
+        header, body = split_frontmatter(text)
+    except ValueError:
+        return text
+    if header is None:
+        return text
+    lines = [line for line in header.splitlines() if not line.startswith("reviewed_hash:")]
+    return "---\n" + "\n".join(lines) + "\n---\n\n" + body
 
 
 def _scalar(value: str) -> str:
@@ -70,7 +88,7 @@ def parse_frontmatter(text: str, *, path: str, modified: date) -> MemoryMetadata
     header, body = split_frontmatter(text)
     heading = re.search(r"(?m)^#\s+(.+)$", body)
     title = heading[1].strip() if heading else PurePosixPath(path).stem
-    prose = re.sub(r"(?m)^#{1,6}\s+.*(?:\n|$)", "\n", body)
+    prose = re.sub(r"(?m)^#{1,6}\s+.*(?:\n|$)", "\n", _DAILY_PUBLICATION.sub("", body))
     paragraphs = re.split(r"\n\s*\n", prose.strip())
     summary = next(
         (
@@ -91,6 +109,7 @@ def parse_frontmatter(text: str, *, path: str, modified: date) -> MemoryMetadata
             "review_at",
             "expires_at",
             "sources",
+            "reviewed_hash",
         }
         for line in header.splitlines():
             if not line.strip():
@@ -118,6 +137,7 @@ def parse_frontmatter(text: str, *, path: str, modified: date) -> MemoryMetadata
         sources=_list(values.get("sources", "[]")),
         review_at=dates.get("review_at"),
         expires_at=dates.get("expires_at"),
+        reviewed_hash=_scalar(values["reviewed_hash"]) if "reviewed_hash" in values else None,
     )
 
 
@@ -134,4 +154,6 @@ def serialize_frontmatter(metadata: MemoryMetadata, body: str) -> str:
         if value is not None:
             values.append(f"{key}: {value.isoformat()}")
     values.append(f"sources: {json.dumps(metadata.sources, ensure_ascii=False)}")
+    if metadata.reviewed_hash is not None:
+        values.append(f"reviewed_hash: {json.dumps(metadata.reviewed_hash)}")
     return "---\n" + "\n".join(values) + "\n---\n\n" + body.lstrip("\n")

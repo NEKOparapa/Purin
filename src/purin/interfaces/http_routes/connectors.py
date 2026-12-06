@@ -25,7 +25,6 @@ from .common import (
 
 if TYPE_CHECKING:
     from purin.config.models import HTTPDeviceBinding
-    from purin.interfaces.http import HTTPInterface
 
 routes = web.RouteTableDef()
 
@@ -87,14 +86,6 @@ def _serialize_connector(
     }
 
 
-def _bound_map(interface: HTTPInterface, user_id: str, conversation_id: str) -> dict[str, str]:
-    return {
-        t.device_id: t.display_name or t.device_id
-        for t in interface.devices.active()
-        if t.user_id == user_id and t.conversation_id == conversation_id
-    }
-
-
 def _selected_connector(request: web.Request, binding: HTTPDeviceBinding) -> ConnectorRecord:
     interface = request.app[HTTP_INTERFACE]
     query = request.query
@@ -108,7 +99,8 @@ def _selected_connector(request: web.Request, binding: HTTPDeviceBinding) -> Con
         except LookupError:
             pass
     device_id = query.get("device_id", binding.device_id)
-    if device_id in _bound_map(interface, binding.user_id, binding.conversation_id):
+    bound = interface.devices.conversation_devices(binding.user_id, binding.conversation_id)
+    if device_id in bound:
         devices = store.list_devices(binding.user_id, (device_id,), connector_id)
         if devices:
             return devices[0]
@@ -121,7 +113,7 @@ async def list_connectors(request: web.Request) -> web.Response:
     binding = interface.authenticate(request)
     if request.query:
         raise HTTPError(400, "invalid_query")
-    bound = _bound_map(interface, binding.user_id, binding.conversation_id)
+    bound = interface.devices.conversation_devices(binding.user_id, binding.conversation_id)
     store = interface.gateway.store.connectors
     records = store.list(binding.user_id, device_ids=bound)
     items = []
@@ -195,7 +187,7 @@ async def upsert_mcp_connector(request: web.Request) -> web.Response:
         except McpError as exc:
             verify_error = str(exc)
 
-    bound = _bound_map(interface, binding.user_id, binding.conversation_id)
+    bound = interface.devices.conversation_devices(binding.user_id, binding.conversation_id)
     connected, status = is_connector_connected(rec, interface.device_capabilities, bound)
     return web.json_response(
         {
@@ -250,7 +242,7 @@ async def save_connector_credentials(request: web.Request) -> web.Response:
             binding.user_id, rec.id, True, connection_id=data.connection_id
         )
 
-    bound = _bound_map(interface, binding.user_id, binding.conversation_id)
+    bound = interface.devices.conversation_devices(binding.user_id, binding.conversation_id)
     connected, status = is_connector_connected(rec, interface.device_capabilities, bound)
     return web.json_response(
         {
@@ -269,7 +261,7 @@ async def test_connector(request: web.Request) -> web.Response:
     rec = _selected_connector(request, binding)
 
     if rec.tool_type != "mcp":
-        bound = _bound_map(interface, binding.user_id, binding.conversation_id)
+        bound = interface.devices.conversation_devices(binding.user_id, binding.conversation_id)
         connected, status = is_connector_connected(rec, interface.device_capabilities, bound)
         return web.json_response(
             {
@@ -289,7 +281,7 @@ async def test_connector(request: web.Request) -> web.Response:
         verify_error = str(exc)
         rec = store.connectors.set_verified(binding.user_id, rec.id, False)
 
-    bound = _bound_map(interface, binding.user_id, binding.conversation_id)
+    bound = interface.devices.conversation_devices(binding.user_id, binding.conversation_id)
     connected, status = is_connector_connected(rec, interface.device_capabilities, bound)
     return web.json_response(
         {
@@ -330,6 +322,6 @@ async def sync_device_connector(request: web.Request) -> web.Response:
         )
     except ValueError:
         raise HTTPError(400, "invalid_device_connector") from None
-    bound = _bound_map(interface, binding.user_id, binding.conversation_id)
+    bound = interface.devices.conversation_devices(binding.user_id, binding.conversation_id)
     connected, status = is_connector_connected(rec, interface.device_capabilities, bound)
     return web.json_response({"item": _serialize_connector(rec, connected, status)})

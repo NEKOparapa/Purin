@@ -1,11 +1,8 @@
-"""活动投影、合并时间线和压缩工作队列。"""
+"""活动投影和会话合并时间线。"""
 
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from purin.agent.core.types import (
-    UserMessage,
-)
 from purin.events.core.activity import (
     ActivityItem,
     timeline_line,
@@ -14,8 +11,9 @@ from purin.events.core.perception_rules import (
     SHORT_DWELL_SECONDS,
     perception_line,
 )
+from purin.events.core.perception_tokens import count_tokens
 from purin.events.core.presentation import body_value, timestamp_text
-from purin.events.storage import merged_timeline, perception_buffer, timeline_batches
+from purin.events.storage import merged_timeline
 from purin.events.storage.codec import (
     encode_json,
 )
@@ -33,8 +31,8 @@ class TimelineStore:
         item: ActivityItem,
         *,
         source_seq: int | None = None,
-    ) -> None:
-        """在接收或摘要提交事务内比较每个会话最近收到的同类活动。"""
+    ) -> bool:
+        """在事务内投影活动，并返回是否新增了感知 Agent 可读的变化。"""
         content = encode_json(body_value(item.content))
         if item.valid_until is not None:
             content = encode_json([body_value(item.content), timestamp_text(item.valid_until)])
@@ -47,9 +45,9 @@ class TimelineStore:
         if head is not None and item.kind == "perception":
             if source_seq is not None and head["source_seq"] is not None:
                 if source_seq <= head["source_seq"]:
-                    return
+                    return False
             elif instant < head["occurred_at"]:
-                return
+                return False
         changed = head is None or head["content"] != content
         self._store._connection.execute(
             "INSERT INTO activity_heads(user_id,activity_key,source_seq,occurred_at,content) "
@@ -67,11 +65,10 @@ class TimelineStore:
             (item.user_id, item.conversation_id, item.conversation_id, item.activity_key, content),
         ).fetchall()
         if not changed and not targets:
-            return
+            return False
         cursor = self._store._connection.execute(
-            "INSERT INTO activity_items(activity_id,after_receipt,user_id,activity_key,occurred_at,"
-            "content,data,canonical_change) VALUES(?,(SELECT COALESCE(MAX(seq),0) FROM receipts),"
-            "?,?,?,?,?,?)",
+            "INSERT INTO activity_items(activity_id,user_id,activity_key,occurred_at,"
+            "content,data,canonical_change) VALUES(?,?,?,?,?,?,?)",
             (
                 item.activity_id,
                 item.user_id,
@@ -94,14 +91,22 @@ class TimelineStore:
             line, threshold, deduct_short = self._perception_line(item)
         else:
             line, threshold, deduct_short = timeline_line(item), SHORT_DWELL_SECONDS, True
-        perception_buffer.append(
-            self._store._connection, cursor.lastrowid, item, line, threshold, deduct_short
+        self._store._connection.execute(
+            "INSERT INTO activity_projections(activity_seq,is_slice,dwell_threshold,deduct_short,"
+            "perception_tokens,perception_line) VALUES(?,?,?,?,?,?)",
+            (
+                cursor.lastrowid,
+                item.kind == "slice",
+                threshold,
+                deduct_short,
+                count_tokens(line),
+                line if item.kind == "perception" else None,
+            ),
         )
         for target in targets:
             room = target["conversation_id"]
             merged_timeline.add(self._store._connection, room, cursor.lastrowid, item, line)
-            if line:
-                merged_timeline.prepare(self._store._connection, room, self._store.timeline_policy)
+        return changed
 
     def _perception_line(self, item: ActivityItem) -> tuple[str, int, bool]:
         source = (
@@ -114,7 +119,7 @@ class TimelineStore:
         if source:
             stored = self._store._connection.execute(
                 "SELECT m.dwell_threshold,m.deduct_short FROM activity_items i "
-                "JOIN timeline_batch_members m "
+                "JOIN activity_projections m "
                 "ON m.activity_seq=i.seq WHERE i.activity_id=?",
                 (source.event_id,),
             ).fetchone()
@@ -128,71 +133,6 @@ class TimelineStore:
             zone=ZoneInfo(self._store.timeline_policy.timezone),
         )
         return line, threshold, deduct_short
-
-    def pending_timeline(self, conversation_id: str, user_id: str) -> UserMessage | None:
-        """预览待发送时间线的变化，不确认投递或修改已有历史。"""
-        self._store._ensure_open()
-        standalone = not self._store._connection.in_transaction
-        if standalone:
-            self._store._connection.execute("BEGIN")
-        try:
-            self._store._check_scope(conversation_id, user_id)
-            return timeline_batches.pending(
-                self._store._connection, conversation_id, user_id, self._store.timeline_policy
-            )
-        finally:
-            if standalone:
-                self._store._connection.rollback()  # release the read snapshot
-
-    def next_timeline_batch(self) -> timeline_batches.TimelineBatch | None:
-        with self._store._transaction():
-            row = self._store._connection.execute(
-                "SELECT id,attempts FROM merged_batches WHERE ai IS NULL AND tokens>=? AND "
-                "retry_at<=? "
-                "ORDER BY retry_at,id LIMIT 1",
-                (self._store.timeline_policy.ai_threshold, self._store._now().timestamp()),
-            ).fetchone()
-            if row is None:
-                return None
-            lines = self._store._connection.execute(
-                "SELECT line FROM merged_entries WHERE batch=? ORDER BY at,seq", (row["id"],)
-            )
-            return timeline_batches.TimelineBatch(
-                row["id"],
-                "\n".join(r[0] for r in lines),
-                row["attempts"],
-                min(
-                    self._store.timeline_policy.summary_tokens,
-                    self._store.timeline_policy.delivery_tokens // 2,
-                ),
-            )
-
-    def finish_timeline_batch(self, batch_id: int, text: str) -> None:
-        if not text.strip():
-            raise ValueError("Timeline summary must not be empty")
-        with self._store._transaction():
-            self._store._connection.execute(
-                "UPDATE merged_batches SET ai=?,generated_at=? WHERE id=? AND ai IS NULL",
-                (
-                    merged_timeline.excerpt(
-                        text.strip(),
-                        min(
-                            self._store.timeline_policy.summary_tokens,
-                            self._store.timeline_policy.delivery_tokens // 2,
-                        ),
-                    ),
-                    round(self._store._now().timestamp() * 1_000_000),
-                    batch_id,
-                ),
-            )
-
-    def retry_timeline_batch(self, batch_id: int, *, delay_seconds: float) -> None:
-        with self._store._transaction():
-            self._store._connection.execute(
-                "UPDATE merged_batches SET attempts=attempts+1,retry_at=? WHERE id=? AND ai "
-                "IS NULL",
-                (self._store._now().timestamp() + delay_seconds, batch_id),
-            )
 
     def list_activity(
         self, *, user_id: str, conversation_id: str | None = None, limit: int = 100

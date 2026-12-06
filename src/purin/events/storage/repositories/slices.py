@@ -50,7 +50,7 @@ class SliceStore:
             is not None
         )
 
-    def commit_slice(self, item: SliceStreamItem, *, owner_id: str | None = None) -> None:
+    def commit_slice(self, item: SliceStreamItem, *, owner_id: str | None = None) -> bool:
         """原子保存摘要及来源；同一组来源的修订保留旧版及其历史。"""
         item = SliceStreamItem.model_validate(item.model_dump())
         with self._store._transaction():
@@ -62,7 +62,7 @@ class SliceStore:
             ).fetchone()
             if existing is not None:
                 if SliceStreamItem.model_validate_json(existing["data"]) == item:
-                    return
+                    return False
                 raise EventError("Slice stream item ID was reused with different content")
             source_events: list[EventRecord] = []
             previous_ids: set[str | None] = set()
@@ -96,7 +96,7 @@ class SliceStore:
             times = [event.occurred_at for event in source_events]
             if min(times) != item.started_at or max(times) != item.ended_at:
                 raise EventError("Slice stream range must match its source event timestamps")
-            self._write_slice(item, source_events, previous)
+            changed = self._write_slice(item, source_events, previous)
             if (
                 len(source_events) == 1
                 and source_events[0].type == "slice.image"
@@ -105,13 +105,14 @@ class SliceStore:
                 screenshot_groups.record_existing_item(
                     self._store._connection, source_events[0], item
                 )
+            return changed
 
     def _write_slice(
         self,
         item: SliceStreamItem,
         source_events: list[EventRecord],
         previous: str | None = None,
-    ) -> None:
+    ) -> bool:
         self._store._connection.execute(
             "INSERT INTO slice_stream(item_id,user_id,conversation_scope,day,timezone,"
             "started_at,ended_at,created_at,data) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -138,7 +139,7 @@ class SliceStore:
                 "INSERT INTO slice_revisions(previous_id,replacement_id,known_at) VALUES(?,?,?)",
                 (previous, item.item_id, known_at.timestamp()),
             )
-        self._store.timeline._project_activity(
+        return self._store.timeline._project_activity(
             slice_activity(item, source_events, known_at=known_at),
         )
 
@@ -157,8 +158,8 @@ class SliceStore:
         timezone: str,
         text: str,
         owner_id: str | None = None,
-    ) -> None:
-        """Commit a processed capture, including unchanged frames that have no timeline item."""
+    ) -> bool:
+        """Commit the frame and report whether it produced a new perception input."""
         with self._store._transaction():
             if owner_id is not None:
                 self._store.sessions._require_scheduler(owner_id)
@@ -167,13 +168,14 @@ class SliceStore:
                 raise EventError("Expected a stored periodic screenshot")
             status = self.get_slice_status(event.event_id)
             if status.status == "completed":
-                return
+                return False
             day = event.occurred_at.astimezone(ZoneInfo(timezone)).date().isoformat()
             # A lease change or second processor may have committed a preceding frame during
             # inference. Retry against the new facts instead of storing a stale comparison.
             if previous != self.preceding_screenshot(event, day):
                 raise EventError("Screenshot reference changed during recognition")
             item_id: str | None = None
+            changed = False
             if observation.facts:
                 item = SliceStreamItem(
                     item_id=f"slice_{uuid4().hex}",
@@ -190,7 +192,7 @@ class SliceStore:
                     strategy="image_description",
                     created_at=self._store._now(),
                 )
-                self._write_slice(item, [event])
+                changed = self._write_slice(item, [event])
                 item_id = item.item_id
             else:
                 self._store._connection.execute(
@@ -201,6 +203,7 @@ class SliceStore:
             screenshot_groups.save_capture(
                 self._store._connection, event, day, previous, observation, item_id
             )
+            return changed
 
     def get_audio_transcript(self, event_id: str, *, user_id: str | None = None) -> str | None:
         """返回完整转录；None 表示未转录，空字符串表示已确认静音。"""

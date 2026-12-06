@@ -12,7 +12,7 @@ from purin.events.integrations.mcp_client import McpAuthError, McpError, validat
 from purin.events.storage.repositories.connectors import ConnectorSource
 from purin.events.storage.sqlite import SQLiteStore
 
-from .common import json_result
+from .common import ConnectorScope, json_result
 
 
 class ConnectorSourceInput(BaseModel):
@@ -48,10 +48,10 @@ class ConnectorSetupRequest(BaseModel):
 
 def connector_setup_tool(
     store: SQLiteStore,
-    conversation_id: str,
+    conversation_id: str | ConnectorScope,
     manager: ConnectorManager,
 ) -> Tool[ConnectorSetupRequest]:
-    user_id = store.get_conversation_user(conversation_id)
+    user_id = ConnectorScope.resolve(store, conversation_id).user_id
 
     async def execute(request: ConnectorSetupRequest, context: ToolContext) -> ToolResult:
         try:

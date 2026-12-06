@@ -288,16 +288,12 @@ class SliceSettings(_Settings):
 
 
 class TimelineCompressionSettings(_Settings):
-    """合并线累积过滤后的感知和切片事实，再压缩较早的活动。"""
+    """兼容旧配置中的合并线摘要和主会话预览参数。"""
 
-    raw_tokens: PositiveInt = 1500
-    ai_threshold: PositiveInt = 600
-    summary_tokens: PositiveInt = 300
+    # Accept old configuration files that specified rule-summary thresholds.
+    raw_tokens: PositiveInt = Field(default=1500, exclude=True)
+    summary_tokens: PositiveInt = Field(default=300, exclude=True)
     delivery_tokens: Annotated[int, Field(ge=128)] = 800
-    idle_seconds: PositiveInt = 900
-    ai_enabled: bool = True
-    model_timeout: PositiveNumber = 60
-    summary_model: ModelSettings | None = None
 
 
 class MemoryPromptBudgetSettings(_Settings):

@@ -1,41 +1,56 @@
 """独立于主 Agent 调度队列的后台感知 Worker（按显著性积分桶唤醒）。"""
 
 import asyncio
-import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import AsyncIterator, Mapping
+from functools import partial
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from purin.agent import Model
+from purin.agent import AgentContext, Model, ModelEvent, ToolResultMessage
+from purin.agent.tools.perception import create_perception_read_tool
 from purin.events.core.salience import evaluate_bucket
-from purin.events.runtime.perception_agent import MAX_ACTIVITY_CHARS, PerceptionAgentRunner
+from purin.events.runtime.account_worker import AccountWorkerLoop
+from purin.events.runtime.agent_history import prepare_background_tools
+from purin.events.runtime.perception_agent import PerceptionAgentRunner, PerceptionPublication
+from purin.events.storage.repositories.agent_runs import AgentRun
 from purin.events.storage.repositories.perception_agent import IndexedActivity
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
 
 if TYPE_CHECKING:
+    from purin.agent.tools.registry import BackgroundToolFactory
     from purin.config.models import PerceptionAgentSettings
 
-logger = logging.getLogger(__name__)
 
+class _PerceptionRunModel:
+    """Record activities at the model boundary, including tool results on later turns."""
 
-def _inference_batches(
-    activities: tuple[IndexedActivity, ...], zone: ZoneInfo
-) -> Iterator[list[IndexedActivity]]:
-    batch: list[IndexedActivity] = []
-    size = 0
-    day = None
-    for activity in activities:
-        activity_day = activity.item.occurred_at.astimezone(zone).date()
-        if batch and (activity_day != day or size + len(activity.line) > MAX_ACTIVITY_CHARS):
-            yield batch
-            batch = []
-            size = 0
-        batch.append(activity)
-        size += len(activity.line) + 1  # Include the separator before the next activity.
-        day = activity_day
-    if batch:
-        yield batch
+    def __init__(self, model: Model, run: AgentRun, batch: tuple[IndexedActivity, ...]) -> None:
+        self.model = model
+        self.run = run
+        self.batch = batch
+        self.tool_results: dict[str, tuple[IndexedActivity, ...]] = {}
+
+    def stage_tool_result(self, call_id: str, activities: tuple[IndexedActivity, ...]) -> None:
+        self.tool_results[call_id] = activities
+
+    def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
+        if self.batch:
+            self.run.record_reads("batch", self.batch)
+            self.batch = ()
+        if self.tool_results:
+            # Tool execution may finish on the last permitted turn, or be cancelled
+            # before the next request. Only receipts in this request count as reads.
+            start = len(context.messages)
+            while start and isinstance(context.messages[start - 1], ToolResultMessage):
+                start -= 1
+            reads: list[IndexedActivity] = []
+            for message in context.messages[start:]:
+                if isinstance(message, ToolResultMessage) and not message.is_error:
+                    reads.extend(self.tool_results.get(message.tool_call_id, ()))
+            self.run.record_reads("tool", reads)
+            self.tool_results.clear()
+        return self.model.stream(context)
 
 
 class PerceptionWorker:
@@ -49,37 +64,46 @@ class PerceptionWorker:
         settings: "PerceptionAgentSettings",
         *,
         timezone: str,
+        tool_factory: "BackgroundToolFactory | None" = None,
     ) -> None:
         self.store = store
         self.vaults = dict(vaults)
         self.model = model
         self.settings = settings
         self.timezone = timezone
-        self._wakes = {user: asyncio.Event() for user in self.vaults}
+        self.tool_factory = tool_factory
+        self._loop = AccountWorkerLoop(self.vaults, "perception", max_backoff=600)
         self._locks = {user: asyncio.Lock() for user in self.vaults}
-        self._agents = {
-            user: PerceptionAgentRunner(
-                model,
-                vault,
-                timezone=timezone,
-                max_blackboard_chars=settings.max_blackboard_chars,
-                model_timeout=settings.model_timeout,
-            )
-            for user, vault in self.vaults.items()
-        }
 
-    def wakeup(self) -> None:
-        for wake in self._wakes.values():
-            wake.set()
+    def wakeup(self, user_id: str | None = None) -> None:
+        self._loop.wakeup(user_id)
 
-    async def process_user(self, user: str, *, force: bool = False) -> tuple[bool, float]:
+    async def _publish_pending(self, user: str, owner_id: str | None) -> None:
+        repository = self.store.perception_agent
+        pending = repository.pending_publication(user)
+        if pending is None:
+            return
+        run_id, document = pending
+        publication = PerceptionPublication.model_validate_json(document)
+        today = self.store.now_utc().astimezone(ZoneInfo(self.timezone)).date()
+        await publication.publish(
+            self.vaults[user], today=today,
+            is_current=partial(repository.publication_is_current, user, run_id, owner_id),
+        )
+        repository.finish_publication(user, run_id, owner_id)
+
+    async def process_user(
+        self, user: str, *, force: bool = False, owner_id: str | None = None,
+    ) -> tuple[bool, float]:
         """评估单用户积分桶并在满足条件时执行一次感知归纳，返回 (是否已执行, 建议等待秒数)。"""
-        if user not in self._agents:
+        if user not in self.vaults:
             return False, 0.0
         async with self._locks[user]:
             repository = self.store.perception_agent
+            await self._publish_pending(user, owner_id)
             state = await repository.refresh_bucket(
                 user,
+                owner_id=owner_id,
                 routine_batch_cap=self.settings.routine_batch_cap,
                 threshold=self.settings.bucket_threshold,
             )
@@ -101,70 +125,57 @@ class PerceptionWorker:
             worked = False
             through_seq = state.processed_seq
             while through_seq < state.scored_seq:
+                after_seq = through_seq
                 through_seq, activities = repository.pending_page(
                     user,
-                    after_seq=through_seq,
+                    after_seq=after_seq,
                     through_seq=state.scored_seq,
                     timezone=self.timezone,
                 )
-                for batch in _inference_batches(activities, ZoneInfo(self.timezone)):
-                    with self.store.agent_runs.track(user, "perception", "activity") as run:
-                        dialogue_seq, dialogue_tail = repository.recent_dialogue_tail(user)
-                        await self._agents[user].run(
-                            batch,
-                            dialogue_seq=dialogue_seq,
-                            dialogue_tail=dialogue_tail,
-                            now=self.store.now_utc(),
-                            record_message=run.append,
+                if activities:
+                    with repository.track_page(
+                        user, after_seq=after_seq, through_seq=through_seq, owner_id=owner_id,
+                    ) as run:
+                        rooms = {activity.item.conversation_id for activity in activities}
+                        room = next(iter(rooms)) if len(rooms) == 1 else None
+                        tools, receipts = prepare_background_tools(
+                            run, user, room, self.tool_factory
                         )
-                        repository.acknowledge(user, batch[-1].seq)
+                        model = _PerceptionRunModel(self.model, run, activities)
+                        agent = PerceptionAgentRunner(
+                            model, self.vaults[user], timezone=self.timezone,
+                            max_blackboard_chars=self.settings.max_blackboard_chars,
+                            model_timeout=self.settings.model_timeout,
+                            perception_read=create_perception_read_tool(
+                                self.store, user, self.timezone, on_result=model.stage_tool_result
+                            ),
+                        )
+                        await agent.run(
+                            activities,
+                            now=self.store.now_utc(),
+                            run_id=run.tool_run_id,
+                            tools=tools,
+                            tool_receipts=receipts,
+                            record_message=run.append,
+                            stage_publication=run.stage_perception_publication,
+                            validate_run=run.require_owner,
+                        )
+                    await self._publish_pending(user, owner_id)
                     worked = True
-                # A full page can end with filtered rows, or contain only filtered rows.
-                if not activities or through_seq > activities[-1].seq:
-                    repository.acknowledge(user, through_seq)
+                else:
+                    repository.acknowledge(user, through_seq, owner_id=owner_id)
                 await asyncio.sleep(0)
             return worked, 0.0
 
-    async def run(self) -> None:
+    async def run(self, owner_id: str | None = None) -> None:
         if not self.vaults or not self.settings.enabled:
             return
-        tasks = [
-            asyncio.create_task(self._run_user(user), name=f"purin-perception-{user}")
-            for user in self.vaults
-        ]
-        try:
-            await asyncio.gather(*tasks)
-        finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await self._loop.run(partial(self._next_check, owner_id=owner_id))
 
-    async def _run_user(self, user: str) -> None:
-        failures = 0
-        wake = self._wakes[user]
-        while True:
-            wake.clear()
-            try:
-                worked, wait_seconds = await self.process_user(user)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                failures += 1
-                delay = min(600.0, 5.0 * 2 ** min(failures - 1, 7))
-                logger.warning(
-                    "感知 Agent 归纳失败，稍后重试",
-                    extra={"user_id": user, "error_type": type(exc).__name__},
-                )
-                await asyncio.sleep(delay)
-            else:
-                failures = 0
-                if worked:
-                    await asyncio.sleep(0)
-                    continue
-                timeout = self.settings.poll_interval
-                if wait_seconds > 0:
-                    timeout = min(timeout, max(0.05, wait_seconds))
-                try:
-                    await asyncio.wait_for(wake.wait(), timeout=timeout)
-                except TimeoutError:
-                    pass
+    async def _next_check(self, user: str, owner_id: str | None) -> float:
+        worked, wait_seconds = await self.process_user(user, owner_id=owner_id)
+        if worked:
+            return 0
+        if wait_seconds > 0:
+            return min(self.settings.poll_interval, max(0.05, wait_seconds))
+        return self.settings.poll_interval

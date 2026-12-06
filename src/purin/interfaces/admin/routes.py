@@ -370,7 +370,7 @@ class AdminPanel:
                 return web.Response(
                     status=400, text="整理间隔须为 1 至 3650 天，触发时间须为有效的时分。"
                 )
-            gateway.wakeup()
+            gateway.wakeup("memory_schedule", interface.memory_user_id)
             if (
                 request.headers.get("Accept") == "text/plain"
                 or request.headers.get("HX-Request") == "true"

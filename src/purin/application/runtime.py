@@ -16,7 +16,6 @@ from purin.events.ingress import EventGateway
 from purin.events.runtime import OutputRouter, RunnerFactory, RunScheduler
 from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.perception_worker import PerceptionWorker
-from purin.events.runtime.timeline_worker import TimelineWorker
 from purin.events.slices.audio import AudioSliceProcessor
 from purin.events.slices.image import ImageSliceProcessor
 from purin.events.slices.processor import SliceProcessor
@@ -32,11 +31,7 @@ def create_store(settings: EventSettings, *, base_dir: str | Path = ".") -> SQLi
         path.parent.mkdir(parents=True, exist_ok=True)
     timeline = settings.timeline_compression
     policy = TimelinePolicy(
-        raw_tokens=timeline.raw_tokens,
-        ai_threshold=timeline.ai_threshold,
-        summary_tokens=timeline.summary_tokens,
         delivery_tokens=timeline.delivery_tokens,
-        idle_seconds=timeline.idle_seconds,
         timezone=settings.slices.timezone,
     )
     return SQLiteStore(
@@ -74,7 +69,6 @@ def create_scheduler(
     main_model: Model | None = None,
     image_model: Model | None = None,
     image_processor: ImageSliceProcessor | None = None,
-    timeline_summary_model: Model | None = None,
     memory_model: Model | None = None,
     perception_model: Model | None = None,
     api_keys: APIKeyRegistry | None = None,
@@ -112,14 +106,6 @@ def create_scheduler(
             audio_processor=audio_processor,
             image_processor=image_processor,
         )
-    timeline = settings.timeline_compression
-    if (
-        timeline.ai_enabled
-        and timeline.summary_model is not None
-        and timeline_summary_model is None
-    ):
-        raise ConfigError("Configured timeline compression model requires timeline_summary_model")
-    timeline_model = timeline_summary_model or main_model
     memory = settings.memory
     vaults: dict[str, MemoryVault] = {}
     if memory.enabled:
@@ -177,11 +163,6 @@ def create_scheduler(
         perception_worker=perception_worker,
         memory_prompt_budgets=memory.prompt_budgets,
         slice_processor=processor,
-        timeline_worker=TimelineWorker(
-            gateway.store,
-            timeline_model if timeline.ai_enabled else None,
-            model_timeout=timeline.model_timeout,
-        ),
         output_router=OutputRouter(gateway.store, delivery_timeout=settings.delivery_timeout),
         max_concurrency=settings.max_concurrency,
         poll_interval=settings.poll_interval,

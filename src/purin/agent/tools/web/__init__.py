@@ -1,4 +1,4 @@
-"""DeepSeek Search and Fetch tools for the main conversation agent."""
+"""DeepSeek Search and Fetch tools shared by the main, perception and memory agents."""
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager

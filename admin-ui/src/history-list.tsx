@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BookOpen, ChevronRight, RotateCw, Search, X } from 'lucide-react'
-import type { ActivityLayer, AgentRun, HistoryItem, HistoryView } from './types'
+import { runStatuses, type ActivityLayer, type AgentRun, type HistoryItem, type HistoryView } from './types'
 import { emptyPage, useHistoryPages, type PageState } from './history-pages'
 import { Files } from './history-files'
 import { PerceptionBrowser } from './perception-browser'
@@ -24,13 +24,6 @@ const runChannels: Record<string, string> = {
   'record:recording_list': '录音列表整理',
   'record:document': '文档整理',
 }
-const runStatuses: Record<AgentRun['status'], string> = {
-  running: '运行中',
-  completed: '已完成',
-  failed: '失败',
-  cancelled: '已取消',
-  deferred: '已推迟',
-}
 
 function matches(item: HistoryItem, term: string) {
   const run = item.run
@@ -46,6 +39,11 @@ function matches(item: HistoryItem, term: string) {
     run && runChannels[run.channel],
     run && runStatuses[run.status],
     run?.error,
+    ...(item.members ?? []).flatMap((member) => [
+      member.text, member.id, member.device_id,
+      member.layer === 'slice' ? '切片' : '感知',
+      member.via === 'tool' ? 'perception_read 回查' : '本批输入',
+    ]),
     ...item.files.map((f) => f.name),
   ].some((field) => field?.toLowerCase().includes(term))
 }
@@ -249,11 +247,9 @@ function ActivityRecords({ items }: { items: HistoryItem[] }) {
                 ? '图片'
                 : material
                   ? '文本'
-                  : item.members
-                    ? '合并摘要'
-                    : item.layer === 'slice'
-                      ? '切片'
-                      : '感知'
+                  : item.layer === 'slice'
+                    ? '切片'
+                    : '感知'
           const open = selected === item.id
           const preview = item.text.trim() || item.files[0]?.name || kind
           return (
@@ -261,7 +257,6 @@ function ActivityRecords({ items }: { items: HistoryItem[] }) {
               {dayHeading && <h3 className="trace-day">{day}</h3>}
               <button
                 className="trace-toggle"
-                data-kind="visit"
                 aria-expanded={open}
                 onClick={() => setSelected(open ? null : item.id)}
               >
@@ -271,10 +266,7 @@ function ActivityRecords({ items }: { items: HistoryItem[] }) {
                 <span className="trace-point" aria-hidden />
                 <span className="trace-title">
                   <strong className="activity-preview">{preview}</strong>
-                  <small>
-                    {item.source}
-                    {item.members && ' · ' + item.members.length + ' 条来源'}
-                  </small>
+                  <small>{item.source}</small>
                 </span>
                 <span className="trace-status">{kind}</span>
                 <ChevronRight size={14} className="trace-chevron" aria-hidden />
@@ -286,25 +278,11 @@ function ActivityRecords({ items }: { items: HistoryItem[] }) {
                     <small>{item.processing === 'retrying' ? '等待重试' : '等待处理'}</small>
                   )}
                   <Files files={item.files} />
-                  {item.members ? (
-                    <ol aria-label="摘要来源">
-                      {item.members.map((member) => (
-                        <li key={member.id}>
-                          <span>
-                            {groupTime(member.occurred_at, member.occurred_at)} ·{' '}
-                            {member.layer === 'slice' ? '切片' : '感知'} · {member.device_id}
-                          </span>
-                          <OriginalDisclosure id={member.id} layer={member.layer} activity />
-                        </li>
-                      ))}
-                    </ol>
-                  ) : (
-                    <OriginalDisclosure
-                      id={item.id}
-                      layer={item.layer === 'perception' ? 'perception' : 'slice'}
-                      activity={!material}
-                    />
-                  )}
+                  <OriginalDisclosure
+                    id={item.id}
+                    layer={item.layer === 'perception' ? 'perception' : 'slice'}
+                    activity={!material}
+                  />
                 </div>
               )}
             </li>
@@ -357,11 +335,10 @@ export function HistoryList({ view, label }: { view: HistoryView; label: string 
       </div>
       {view === 'perception' ? (
         visible.length > 0 && <PerceptionBrowser key={term} items={visible} revision={revision} />
-      ) : view === 'timeline' &&
-        page.items.some((row) => row.context_write || row.members || row.layer) ? (
-        visible.length > 0 && <MergedTimeline items={visible} groupVisits={!term} />
+      ) : view === 'timeline' ? (
+        visible.length > 0 && <MergedTimeline items={visible} />
       ) : view === 'slice' &&
-        visible.some((row) => row.material_type || row.members || row.layer) ? (
+        visible.some((row) => row.material_type || row.layer) ? (
         <ActivityRecords items={visible} />
       ) : (
         <HistoryRecords

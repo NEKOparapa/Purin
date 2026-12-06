@@ -1,4 +1,4 @@
-"""主 Agent 对当前会话日程的查询和写入。"""
+"""查询和编辑指定会话的日程。"""
 
 import json
 from datetime import datetime
@@ -66,7 +66,7 @@ class ScheduleWriteRequest(_ScheduleRequest):
         None, description="create 必填，带时区的 ISO 8601 触发时间。"
     )
     action: Literal["notify_agent"] | None = Field(
-        None, description="新建普通日程默认 notify_agent。设备通知用 device_messaging 创建。"
+        None, description="新建普通日程默认 notify_agent，到点提醒所属会话的主 Agent。"
     )
 
     @model_validator(mode="after")
@@ -136,7 +136,7 @@ def create_schedule_tools(
         except ValueError as exc:
             return ToolResult(str(exc), is_error=True)
 
-    async def write(args: ScheduleWriteRequest, _: ToolContext) -> ToolResult:
+    async def write(args: ScheduleWriteRequest, context: ToolContext) -> ToolResult:
         try:
             if args.operation == "create":
                 assert args.title is not None and args.trigger_at is not None
@@ -147,6 +147,7 @@ def create_schedule_tools(
                     content=args.content or "",
                     trigger_at=args.trigger_at,
                     action=args.action or "notify_agent",
+                    run_id=context.run_id, call_id=context.call_id,
                 )
             else:
                 assert args.id is not None

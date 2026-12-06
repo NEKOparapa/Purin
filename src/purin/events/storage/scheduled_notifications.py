@@ -56,12 +56,14 @@ def save(
     targets: Sequence[str],
     expires_at: datetime | None,
     files: Sequence[notifications.FileSnapshot],
+    tool_run_id: str | None,
+    tool_call_id: str | None,
 ) -> NotificationReceipt:
     notifications.validate_delivery(targets, files)
     id = "ntf_" + uuid4().hex
     db.execute(
         "INSERT INTO scheduled_notifications(id,schedule_id,user_id,conversation_id,request_key,"
-        "fingerprint,targets,expires_at) VALUES(?,?,?,?,?,?,?,?)",
+        "fingerprint,targets,expires_at,tool_run_id,tool_call_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
         (
             id,
             entry.id,
@@ -71,6 +73,8 @@ def save(
             fingerprint,
             json.dumps(targets),
             schedules.stamp(expires_at) if expires_at else None,
+            tool_run_id,
+            tool_call_id,
         ),
     )
     db.executemany(
@@ -156,7 +160,7 @@ def dispatch(
     conversation: str,
     now: datetime,
     current_targets: NotificationTargets,
-) -> EventInput:
+) -> tuple[EventInput, str | None, str | None]:
     plan = db.execute(
         "SELECT * FROM scheduled_notifications WHERE schedule_id=?", (entry.id,)
     ).fetchone()
@@ -209,4 +213,5 @@ def dispatch(
     status = "partial" if sent and failures else "sent" if sent else "failed"
     db.execute("UPDATE scheduled_notifications SET status=? WHERE id=?", (status, plan["id"]))
     db.execute("DELETE FROM scheduled_notification_files WHERE schedule_id=?", (entry.id,))
-    return _result_event(entry, user, conversation, now, plan["id"], status, sent, failures)
+    event = _result_event(entry, user, conversation, now, plan["id"], status, sent, failures)
+    return event, plan["tool_run_id"], plan["tool_call_id"]

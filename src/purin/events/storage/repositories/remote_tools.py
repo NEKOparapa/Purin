@@ -5,7 +5,7 @@ import hmac
 import json
 import secrets
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 from uuid import uuid4
@@ -144,6 +144,16 @@ class RemoteCallStore:
                 ) != (device_id, tool, args, timeout_seconds, reply_device_id):
                     raise RemoteCallConflict("Tool call identifier was reused with different input")
                 return _record(row)
+            resource = self._store.agent_runs.action_resource(
+                user_id, run_id, call_id,
+                ("device.call", conversation_id, device_id, tool, args, timeout_seconds,
+                 reply_device_id), request.id,
+            )
+            if resource != request.id:
+                return self.get(
+                    user_id=user_id, conversation_id=conversation_id, id=resource,
+                    reader_run_id=run_id,
+                )
             if not available:
                 raise ValueError("此设备当前未提供该工具，请用 Mcp 的 list 查看可用工具")
             self._store._register_device(_origin(user_id))
@@ -227,6 +237,7 @@ class RemoteCallStore:
         stderr: str = "",
         exit_code: int | None = None,
         truncated: bool = False,
+        on_main_notification: Callable[[], None] | None = None,
     ) -> RemoteCall:
         if status not in ("succeeded", "failed", "timed_out"):
             raise ValueError("Invalid execution status")
@@ -238,6 +249,8 @@ class RemoteCallStore:
             raise ValueError("Invalid process exit code")
         if type(truncated) is not bool:
             raise ValueError("Invalid output truncation flag")
+        call = None
+        notify_main = False
         with self._store._transaction():
             row = self._db.execute(
                 "SELECT * FROM remote_tool_calls WHERE user_id=? AND conversation_id=? "
@@ -253,9 +266,11 @@ class RemoteCallStore:
                 raise LookupError("Unknown device tool claim")
             now = self._store.now_utc()
             if row["status"] == "running" and row["deadline"] <= now.timestamp():
-                self._expire_row(row, now)
+                _, notify_main = self._expire_row(row, now)
             elif row["status"] == "running":
-                return self._finish(row, now, status, stdout, stderr, exit_code, truncated)
+                call, notify_main = self._finish(
+                    row, now, status, stdout, stderr, exit_code, truncated,
+                )
             elif (
                 row["status"],
                 row["stdout"],
@@ -264,7 +279,11 @@ class RemoteCallStore:
                 bool(row["truncated"]),
             ) == (status, stdout, stderr, exit_code, truncated):
                 return _record(row)
-        raise RemoteCallConflict("Call has expired or a different result was already recorded")
+        if notify_main and on_main_notification is not None:
+            on_main_notification()
+        if call is None:
+            raise RemoteCallConflict("Call has expired or a different result was already recorded")
+        return call
 
     def _finish(
         self,
@@ -275,7 +294,7 @@ class RemoteCallStore:
         stderr: str,
         exit_code: int | None,
         truncated: bool,
-    ) -> RemoteCall:
+    ) -> tuple[RemoteCall, bool]:
         row = self._db.execute(
             "UPDATE remote_tool_calls SET status=?,stdout=?,stderr=?,exit_code=?,truncated=?,"
             "completed_at=?,deadline=NULL WHERE seq=? RETURNING *",
@@ -295,18 +314,20 @@ class RemoteCallStore:
             # The full receipt remains inspectable when the deployment limits event size.
             event = _notice(row, now)
             self._store._check_event_size(event)
-        self._store._append_event(event)
-        return call
+        notify_main = self._store.agent_runs.deliver_tool_receipt(
+            row["user_id"], row["run_id"], row["call_id"], event
+        )
+        return call, notify_main
 
-    def _expire_row(self, row: sqlite3.Row, now: datetime) -> None:
+    def _expire_row(self, row: sqlite3.Row, now: datetime) -> tuple[RemoteCall, bool]:
         reason = (
             "设备未及时领取，命令未执行。"
             if row["status"] == "queued"
             else "设备已领取，未及时回传结果，执行结果未知。"
         )
-        self._finish(row, now, "expired", "", reason, None, False)
+        return self._finish(row, now, "expired", "", reason, None, False)
 
-    def expire(self) -> int:
+    def expire(self, *, on_main_notification: Callable[[], None] | None = None) -> int:
         now = self._store.now_utc()
         if not self._db.execute(
             "SELECT 1 FROM remote_tool_calls WHERE deadline<=? LIMIT 1", (now.timestamp(),)
@@ -317,15 +338,25 @@ class RemoteCallStore:
                 "SELECT * FROM remote_tool_calls WHERE deadline<=? ORDER BY deadline LIMIT 100",
                 (now.timestamp(),),
             ).fetchall()
+            notify_main = False
             for row in rows:
-                self._expire_row(row, now)
-            return len(rows)
+                _, queued = self._expire_row(row, now)
+                notify_main |= queued
+        if notify_main and on_main_notification is not None:
+            on_main_notification()
+        return len(rows)
 
-    def get(self, *, user_id: str, conversation_id: str, id: str) -> RemoteCall:
+    def get(
+        self, *, user_id: str, conversation_id: str, id: str, reader_run_id: str | None = None
+    ) -> RemoteCall:
         row = self._db.execute(
             "SELECT * FROM remote_tool_calls WHERE user_id=? AND conversation_id=? AND id=?",
             (user_id, conversation_id, id),
         ).fetchone()
         if row is None:
+            raise LookupError("Unknown remote tool call")
+        owner = self._store.agent_runs.tool_origin(user_id, row["run_id"])
+        reader = self._store.agent_runs.tool_origin(user_id, reader_run_id)
+        if (owner["agent"] if owner else "main") != (reader["agent"] if reader else "main"):
             raise LookupError("Unknown remote tool call")
         return _record(row)

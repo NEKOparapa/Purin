@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 from purin.agent import Tool, ToolContext, ToolResult
 from purin.config.models import HTTPDeviceBinding
-from purin.events.integrations.devices import DeviceCapabilities
+from purin.events.integrations.devices import DeviceCapabilities, bound_device_names
 from purin.events.storage.sqlite import SQLiteStore
 
 
@@ -18,15 +18,16 @@ class DeviceStatusesRequest(BaseModel):
 def device_statuses_tool(
     store: SQLiteStore,
     user: str,
+    conversation: str | None,
     bindings: Callable[[], Sequence[HTTPDeviceBinding]],
     capabilities: DeviceCapabilities,
-    notification_targets: Callable[[], frozenset[str]],
 ) -> Tool[DeviceStatusesRequest]:
     async def execute(_: DeviceStatusesRequest, context: ToolContext) -> ToolResult:
-        names = {
-            b.device_id: b.display_name or b.device_id for b in bindings() if b.user_id == user
-        }
-        targets = notification_targets()
+        current = bindings()
+        names = bound_device_names(current, user)
+        targets = (
+            bound_device_names(current, user, conversation) if conversation is not None else {}
+        )
         observed = store.devices.profiles(user)
         devices = []
         for device_id, default_name in sorted(names.items()):
@@ -48,7 +49,7 @@ def device_statuses_tool(
     return Tool(
         "device_statuses",
         "列出当前账号已连接过的设备及本会话可通知的设备，返回名称、device_id、平台和在线状态。"
-        "can_notify 为 true 的设备可作为 device_messaging 的 notify 目标，即使当前离线。",
+        "can_notify 为 true 表示该设备可接收本会话的通知，包括当前离线的设备。",
         DeviceStatusesRequest,
         execute,
     )

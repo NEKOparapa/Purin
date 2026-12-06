@@ -1,9 +1,9 @@
-"""Durable async user questions that inject answers into the notification layer."""
+"""Durable async user questions whose answers return to the agent that asked."""
 
 import hashlib
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -164,6 +164,7 @@ class QuestionStore:
 
         with self._store._transaction():
             self._store._check_scope(conversation_id, user_id)
+            self._store.agent_runs.tool_origin(user_id, run_id)
             if (
                 reply_device_id is not None
                 and self._store.get_device(reply_device_id).user_id != user_id
@@ -266,6 +267,7 @@ class QuestionStore:
         id: str,
         selected_options: Sequence[str] = (),
         answer_text: str = "",
+        on_main_notification: Callable[[], None] | None = None,
     ) -> QuestionItem:
         clean_selected = [opt.strip() for opt in selected_options if isinstance(opt, str)]
         clean_text = answer_text.strip()
@@ -314,14 +316,10 @@ class QuestionStore:
                 (now.timestamp(), device_id, selected_json, clean_text, row["seq"]),
             ).fetchone()
             text = _format_answer_text(updated, clean_selected, clean_text, device_id)
-            event = _notice(updated, now, "answered", text)
-            try:
-                self._store._check_event_size(event)
-            except EventError:
-                event = _notice(updated, now, "answered")
-                self._store._check_event_size(event)
-            self._store._append_event(event)
-            return _record(updated)
+            notify_main = self._deliver_resolution(updated, now, "answered", text)
+        if notify_main and on_main_notification is not None:
+            on_main_notification()
+        return _record(updated)
 
     def dismiss(
         self,
@@ -330,6 +328,7 @@ class QuestionStore:
         conversation_id: str,
         device_id: str,
         id: str,
+        on_main_notification: Callable[[], None] | None = None,
     ) -> QuestionItem:
         with self._store._transaction():
             if self._store.get_device(device_id).user_id != user_id:
@@ -357,11 +356,20 @@ class QuestionStore:
                 f"原问题：{updated['question']}\n"
                 f"操作设备：{device_id}"
             )
-            event = _notice(updated, now, "dismissed", text)
-            try:
-                self._store._check_event_size(event)
-            except EventError:
-                event = _notice(updated, now, "dismissed")
-                self._store._check_event_size(event)
-            self._store._append_event(event)
-            return _record(updated)
+            notify_main = self._deliver_resolution(updated, now, "dismissed", text)
+        if notify_main and on_main_notification is not None:
+            on_main_notification()
+        return _record(updated)
+
+    def _deliver_resolution(
+        self, row: sqlite3.Row, now: datetime, status: Literal["answered", "dismissed"], text: str
+    ) -> bool:
+        event = _notice(row, now, status, text)
+        try:
+            self._store._check_event_size(event)
+        except EventError:
+            event = _notice(row, now, status)
+            self._store._check_event_size(event)
+        return self._store.agent_runs.deliver_tool_receipt(
+            row["user_id"], row["run_id"], row["call_id"], event
+        )

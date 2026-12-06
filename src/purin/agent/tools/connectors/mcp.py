@@ -18,7 +18,7 @@ from purin.events.integrations.mcp_client import (
 from purin.events.storage.repositories.connectors import ConnectorRecord
 from purin.events.storage.sqlite import SQLiteStore
 
-from .common import json_result
+from .common import ConnectorScope, json_result
 from .device_arguments import device_tool_info, validate_device_arguments
 from .device_calls import DeviceConnectorCalls
 from .providers import RECEIPTS, BuiltinConnector, Provider, device_providers, provider_key
@@ -59,12 +59,12 @@ class McpRequest(BaseModel):
 
 def mcp_tool(
     store: SQLiteStore,
-    conversation_id: str,
+    conversation_id: str | ConnectorScope,
     manager: ConnectorManager,
     device_calls: DeviceConnectorCalls | None,
 ) -> Tool[McpRequest]:
-    user_id = store.get_conversation_user(conversation_id)
-    bound_devices = device_calls.targets if device_calls else set()
+    scope = ConnectorScope.resolve(store, conversation_id)
+    user_id = scope.user_id
 
     async def available_tools(rec: Provider, connection_id: str | None) -> list[McpToolInfo]:
         if isinstance(rec, BuiltinConnector):
@@ -98,9 +98,10 @@ def mcp_tool(
         records: list[Provider] = list(store.connectors.list_account(user_id))
         if device_calls is not None:
             records.extend(
-                device_providers(store, user_id, bound_devices, device_calls.capabilities)
+                device_providers(store, user_id, device_calls.targets, device_calls.capabilities)
             )
-        records.append(RECEIPTS)
+        if scope.conversation_id is not None:
+            records.append(RECEIPTS)
         targets = [rec for rec in records if request.provider in (None, rec.id, provider_key(rec))]
         if request.action == "search":
             assert request.query is not None
@@ -223,11 +224,13 @@ def mcp_tool(
             )
 
         if isinstance(rec, BuiltinConnector):
+            assert scope.conversation_id is not None
             call_id = request.args["id"]
             assert isinstance(call_id, str)  # validated against the receipt tool's schema
             try:
                 call = store.remote_tools.get(
-                    user_id=user_id, conversation_id=conversation_id, id=call_id
+                    user_id=user_id, conversation_id=scope.conversation_id, id=call_id,
+                    reader_run_id=context.run_id,
                 )
             except LookupError:
                 return json_result({"error": "本会话找不到该调用"}, is_error=True)
@@ -249,7 +252,7 @@ def mcp_tool(
             err_msg = f"MCP 工具调用失败 (code={exc.code}): {exc.rpc_message}"
             store.connectors.record_call(
                 user_id=user_id,
-                conversation_id=conversation_id,
+                conversation_id=scope.conversation_id,
                 connector_id=rec.id,
                 connector_name=rec.name,
                 tool_type="mcp",
@@ -271,7 +274,7 @@ def mcp_tool(
         except McpError as exc:
             store.connectors.record_call(
                 user_id=user_id,
-                conversation_id=conversation_id,
+                conversation_id=scope.conversation_id,
                 connector_id=rec.id,
                 connector_name=rec.name,
                 tool_type="mcp",
@@ -288,7 +291,7 @@ def mcp_tool(
         result_text = json.dumps(result, ensure_ascii=False)
         store.connectors.record_call(
             user_id=user_id,
-            conversation_id=conversation_id,
+            conversation_id=scope.conversation_id,
             connector_id=rec.id,
             connector_name=rec.name,
             tool_type="mcp",
@@ -316,7 +319,7 @@ def mcp_tool(
         "list（列出指定 provider 的工具）、describe（查看单个工具的参数 schema）、"
         "call（执行指定工具，无参数时 args 也必须传 {}）。"
         "多账号用 connectionId 选择。设备使用 search 或 ConnectorList 返回的完整 provider。"
-        "设备调用会先返回排队回执，执行结果随后送达本会话。"
+        "设备调用会先返回排队回执，执行结果随后送达发起调用的 Agent。"
         "需要查询已有回执时，用 call 调用 purin:receipts 的 get_call_result，args 传入 id。"
         "参数传错时会返回 inputSchema，照着修改后重试一次。",
         McpRequest,

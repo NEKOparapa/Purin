@@ -9,7 +9,7 @@ from purin.events.integrations.connectors import ConnectorManager
 from purin.events.integrations.mcp_client import McpError
 from purin.events.storage.sqlite import SQLiteStore
 
-from .common import NonEmptyStr, json_result
+from .common import ConnectorScope, NonEmptyStr, json_result
 
 
 class ConnectorCredentialSaveRequest(BaseModel):
@@ -26,10 +26,10 @@ class ConnectorCredentialSaveRequest(BaseModel):
 
 def connector_credential_save_tool(
     store: SQLiteStore,
-    conversation_id: str,
+    conversation_id: str | ConnectorScope,
     manager: ConnectorManager,
 ) -> Tool[ConnectorCredentialSaveRequest]:
-    user_id = store.get_conversation_user(conversation_id)
+    user_id = ConnectorScope.resolve(store, conversation_id).user_id
 
     async def execute(request: ConnectorCredentialSaveRequest, context: ToolContext) -> ToolResult:
         try:

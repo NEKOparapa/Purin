@@ -1,13 +1,27 @@
 """Track the presence and capabilities advertised by authenticated devices."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from time import monotonic
 from typing import Annotated
 
 from pydantic import Field
 
+from purin.config.models import HTTPDeviceBinding
+
 type ToolName = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$")]
 DEVICE_FRESH_SECONDS = 15
+
+
+def bound_device_names(
+    bindings: Iterable[HTTPDeviceBinding], user_id: str, conversation_id: str | None = None
+) -> dict[str, str]:
+    """Select an account's device bindings, optionally limited to one conversation."""
+    return {
+        binding.device_id: binding.display_name or binding.device_id
+        for binding in bindings
+        if binding.user_id == user_id
+        and (conversation_id is None or binding.conversation_id == conversation_id)
+    }
 
 
 class DeviceCapabilities:

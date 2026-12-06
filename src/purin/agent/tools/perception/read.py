@@ -1,10 +1,12 @@
 """按相对时间窗或关键词检索已落盘的多端感知与切片记录。"""
 
 import json
+from collections.abc import Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from purin.agent import Tool, ToolContext, ToolResult
+from purin.events.storage.repositories.perception_agent import IndexedActivity
 from purin.events.storage.sqlite import SQLiteStore
 
 
@@ -35,8 +37,10 @@ def create_perception_read_tool(
     store: SQLiteStore,
     user_id: str,
     timezone: str,
+    *,
+    on_result: Callable[[str, tuple[IndexedActivity, ...]], None] | None = None,
 ) -> Tool[PerceptionReadRequest]:
-    async def execute(args: PerceptionReadRequest, _context: ToolContext) -> ToolResult:
+    async def execute(args: PerceptionReadRequest, context: ToolContext) -> ToolResult:
         items = await store.perception_agent.search_activities(
             user_id,
             timezone=timezone,
@@ -48,12 +52,15 @@ def create_perception_read_tool(
             "count": len(items),
             "items": [entry.line for entry in items],
         }
-        return ToolResult(json.dumps(payload, ensure_ascii=False))
+        result = ToolResult(json.dumps(payload, ensure_ascii=False))
+        if on_result is not None:
+            on_result(context.call_id, items)
+        return result
 
     return Tool(
         "perception_read",
         "按时间窗或关键词只读检索用户多端原始感知与切片细节（窗口停留、输入片段、手机使用、语音/截图切片）。"
-        "共享黑板（shared_blackboard）已足以回答时无需调用；需要核实具体细节时按需调用。",
+        "整理资料时按需核实时间、来源或观察细节。查询范围为当前账号。",
         PerceptionReadRequest,
         execute,
     )

@@ -2,6 +2,7 @@ import asyncio
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,12 +14,16 @@ from purin.agent import (
     AssistantMessage,
     ToolCall,
     ToolResultMessage,
+    UserMessage,
 )
+from purin.agent.context.types import history_digest
 from purin.agent.tools.conversation.replies import QuickReplyRequest, conversation_reply_tools
 from purin.events.core.types import Device, EventError, EventInput, OutputRecord
 from purin.events.ingress import EventGateway
+from purin.events.runtime.context import ContextAssembler
 from purin.events.runtime.scheduler import RunScheduler
 from purin.events.storage.sqlite import SQLiteStore
+from purin.memory import MemoryVault
 
 
 def gateway_for(store: SQLiteStore) -> EventGateway:
@@ -26,6 +31,81 @@ def gateway_for(store: SQLiteStore) -> EventGateway:
     gateway.register_device(Device(user_id="user", device_id="phone"))
     gateway.register_conversation("room", "user")
     return gateway
+
+
+def test_session_renders_an_attached_document_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def exercise() -> None:
+        requests = []
+
+        class Model:
+            async def stream(self, context: AgentContext) -> AsyncIterator[AssistantMessage]:
+                requests.append(context)
+                yield AssistantMessage("已收到")
+
+        with SQLiteStore() as store:
+            gateway = gateway_for(store)
+            scope = ("user", "room", "doc-" + "1" * 64)
+            store.chat_files.claim(scope, "fixture")
+            store.chat_files.finish(scope, "fixture", b"document", "附件正文")
+            doc = store.chat_files.reference(scope, "notes.txt")
+            reads = []
+            markdown = store.chat_files.markdown
+
+            def load(key: tuple[str, str, str]) -> str:
+                reads.append(key)
+                return markdown(key)
+
+            monkeypatch.setattr(store.chat_files, "markdown", load)
+            chat = gateway.conversation.connect("phone", "room")
+            leader = await chat.send("请读", documents=[doc])
+            await gateway.notification.connect("phone", "room").publish(
+                "background.info", {"text": "已同步"}, wake_policy="piggyback",
+            )
+            async with RunScheduler(gateway, lambda _: AgentRunner(Model())) as scheduler:
+                assert leader.job_id and (await scheduler.wait(leader.job_id)).status == "completed"
+            assert reads == [scope]
+            assert len(requests) == 1
+            assert sum("附件正文" in msg.text for msg in requests[0].messages) == 1
+            saved = store.sessions.get_run_messages(leader.job_id)
+            saved_inputs = [msg.text for msg in saved if isinstance(msg, UserMessage)]
+            assert sum("附件正文" in text for text in saved_inputs) == 1
+
+    asyncio.run(exercise())
+
+
+def test_custom_assembler_references_survive_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def exercise() -> None:
+        requests = []
+
+        class Model:
+            async def stream(self, context: AgentContext) -> AsyncIterator[AssistantMessage]:
+                requests.append(context)
+                yield AssistantMessage("收到")
+
+        with SQLiteStore() as store:
+            gateway = gateway_for(store)
+            assembler = ContextAssembler(store)
+            assemble = assembler.assemble
+
+            def with_reference(*args, **kwargs):
+                assert kwargs["exclude_run_id"] and kwargs["use_blackboard"] is False
+                return replace(
+                    assemble(*args, **kwargs), references=(UserMessage("定制参考资料"),),
+                    prompt=UserMessage("仅供预览"),
+                )
+
+            monkeypatch.setattr(assembler, "assemble", with_reference)
+            async with RunScheduler(
+                gateway, lambda _: AgentRunner(Model()), assembler=assembler
+            ) as scheduler:
+                leader = await gateway.conversation.connect("phone", "room").send("原始消息")
+                assert leader.job_id and (await scheduler.wait(leader.job_id)).status == "completed"
+            texts = [msg.text for msg in requests[0].messages]
+            assert any("定制参考资料" in text for text in texts)
+            assert any("原始消息" in text for text in texts)
+            assert all("仅供预览" not in text for text in texts)
+
+    asyncio.run(exercise())
 
 
 def test_quick_replies_are_delivered_while_running() -> None:
@@ -158,6 +238,81 @@ def test_quick_reply_rejects_empty_paragraphs() -> None:
     for messages in ([], ["有内容", "  "]):
         with pytest.raises(ValidationError):
             QuickReplyRequest(messages=messages)
+
+
+def test_main_restores_chat_without_replaying_perception(tmp_path: Path) -> None:
+    async def exercise() -> None:
+        path = tmp_path / "events.sqlite"
+        with SQLiteStore(path) as store:
+            gateway = gateway_for(store)
+            old = await gateway.conversation.connect("phone", "room").send("旧问题")
+            store.sessions.acquire_scheduler("old")
+            job = store.sessions.claim_next()
+            assert job and job.job_id == old.job_id
+            prefix = (
+                store.sessions.input_message(old.event),
+                UserMessage("旧合并线", "timeline", "2026-04-01", "活动"),
+                AssistantMessage(tool_calls=(
+                    ToolCall("a", "perception_read", {"query": "旧活动"}),
+                    ToolCall("b", "time_query", {}),
+                ), provider_data={"replay": "旧活动"}),
+                ToolResultMessage("a", "perception_read", "旧观察"),
+                ToolResultMessage("b", "time_query", "十点"),
+            )
+            assert store.sessions.finish_reply_attempt(
+                job.job_id, messages=(*prefix, AssistantMessage("旧答复")), response="旧答复"
+            )
+            store._connection.execute(
+                "INSERT INTO session_model_state VALUES(?,?,?,?,?,?)",
+                ("room", len(prefix), "旧观察摘要", len(prefix), history_digest(prefix), 1),
+            )
+            store.sessions.release_scheduler("old")
+
+        with SQLiteStore(path) as store:
+            gateway = EventGateway(store)
+            activity = gateway.perception.connect("phone", conversation_id="room")
+            await activity.observe("activity", "模型开始前的活动")
+            receipt = await gateway.conversation.connect("phone", "room").send("新问题")
+            assembler = ContextAssembler(store)
+            preview = assembler.assemble(receipt.event)
+            vault = MemoryVault(tmp_path / "vault")
+            vault.initialize()
+            assert not assembler.assemble(receipt.event, vault=vault).tail_references
+            await vault.write_perception_markdown(
+                "blackboard/shared.md", "黑板归纳", create_only=True
+            )
+            (board,) = assembler.assemble(receipt.event, vault=vault).tail_references
+            assert "黑板归纳" in board.text and "最近的设备观测" not in board.text
+            visible = (
+                prefix[0],
+                AssistantMessage(tool_calls=(ToolCall("b", "time_query", {}),),
+                                 finish_reason="tool_calls"),
+                prefix[-1],
+                AssistantMessage("旧答复"),
+            )
+            assert preview.history == visible and preview.history[1].provider_data == {}
+            requests = []
+
+            class Model:
+                async def stream(self, context: AgentContext) -> AsyncIterator[AssistantMessage]:
+                    requests.append(context.messages)
+                    if len(requests) == 1:
+                        await activity.observe("activity", "生成回复期间的活动")
+                    yield AssistantMessage("新答复")
+
+            async with RunScheduler(gateway, lambda _: AgentRunner(Model())) as sched:
+                assert receipt.job_id and (await sched.wait(receipt.job_id)).status == "completed"
+            expected = AgentContext("", (*visible, store.sessions.input_message(receipt.event)), ())
+            assert requests == [expected.for_model().messages]
+            audit = store.sessions.get_run_messages(job.job_id)
+            assert audit == (*prefix, AssistantMessage("旧答复"))
+            assert store.sessions.load_model_read_count("room", "user") == len(prefix) + 2
+            assert store.sessions.load_context_checkpoint("room", "user") is None
+            assert not store._connection.execute(
+                "SELECT 1 FROM activity_deliveries WHERE applied=1"
+            ).fetchone()
+
+    asyncio.run(exercise())
 
 
 def test_output_and_dialogue_survive_restart(tmp_path: Path) -> None:

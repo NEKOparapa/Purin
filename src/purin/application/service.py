@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import AsyncExitStack
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
@@ -10,10 +11,11 @@ from purin.agent import AgentRunner, Tool
 from purin.agent.tools import BackgroundSubagentManager, BackgroundTaskState
 from purin.agent.tools.calendar.holidays import HolidayCalendar
 from purin.agent.tools.devices import DeviceToolBindings
-from purin.agent.tools.registry import create_conversation_tools
+from purin.agent.tools.registry import create_background_tools, create_conversation_tools
 from purin.agent.tools.web import open_web_tools
-from purin.application.agents import create_background_manager, create_runner
+from purin.application.agents import create_background_manager, create_runner, create_tools
 from purin.application.models import ConversationModel, ModelSet
+from purin.application.paths import _path
 from purin.application.runtime import create_image_processor, create_scheduler
 from purin.config import AppConfig, ConfigError
 from purin.events.core import Device, EventError
@@ -59,13 +61,14 @@ class ConversationService:
             self._make_runner,
             main_model=models.main,
             image_processor=self.vision,
-            timeline_summary_model=models.timeline_summary,
             memory_model=models.memory_model,
             perception_model=models.perception_model,
             api_keys=self.api_keys,
             base_dir=self.base_dir,
         )
         self.http: HTTPInterface | None = None
+        self._devices: DeviceToolBindings | None = None
+        self._tool_workspace = _path(self.config.tools.cwd, self.base_dir)
         self._holidays = HolidayCalendar(store.holiday_years)
         self._web_tools: tuple[Tool[Any], ...] = ()
         self._backgrounds: dict[str, BackgroundSubagentManager] = {}
@@ -120,15 +123,11 @@ class ConversationService:
                 self.gateway.store,
                 conversation_id,
                 timezone=self.config.events.slices.timezone,
-                workspace=self.base_dir / Path(self.config.tools.cwd).expanduser(),
+                workspace=self._tool_workspace,
                 vault=self.scheduler.memory_vaults.get(user_id),
                 allow_character_write=lambda: self.scheduler.memory_character_write_allowed,
                 reply_device_id=lambda: self.scheduler.reply_device_id,
-                devices=DeviceToolBindings(
-                    self.http.devices.active,
-                    self.http.device_capabilities,
-                    self.http.history_files.resolve,
-                ),
+                devices=self._devices,
                 connectors=self.http.connectors,
                 web_tools=self._web_tools,
                 holidays=self._holidays,
@@ -168,11 +167,28 @@ class ConversationService:
                         update={"enabled": slices.enabled and slices.image.enabled}
                     ),
                     desktop_vision=self.vision,
-                    timeline_ai_enabled=self.scheduler.timeline_worker.model is not None,
                     memory_vaults=self.scheduler.memory_vaults,
                     base_dir=self.base_dir,
                 )
                 self.scheduler.notification_targets = self.http.devices.notification_targets
+                self._devices = DeviceToolBindings(
+                    self.http.devices.active,
+                    self.http.device_capabilities,
+                    self.http.history_files.resolve,
+                )
+                for worker in (self.scheduler.perception_worker, self.scheduler.memory_worker):
+                    if worker is not None:
+                        worker.tool_factory = partial(
+                            create_background_tools,
+                            self.gateway.store,
+                            timezone=slices.timezone,
+                            workspace=self._tool_workspace,
+                            devices=self._devices,
+                            connectors=self.http.connectors,
+                            holidays=self._holidays,
+                            web_tools=self._web_tools,
+                            builtin_tools=create_tools(self.config.tools, base_dir=self.base_dir),
+                        )
                 # 关闭顺序：网络入口、调度器、后台任务；最后由外层关闭模型和数据库。
                 stack.push_async_callback(self._close_backgrounds)
                 await stack.enter_async_context(self.scheduler)

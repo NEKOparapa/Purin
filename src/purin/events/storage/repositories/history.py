@@ -1,13 +1,14 @@
-"""面向设备的历史、来源和压缩过程查询。"""
+"""面向设备的历史记录、来源和感知处理过程查询。"""
 
 from typing import TYPE_CHECKING, Any
 
-from purin.events.storage import compression_history, compression_sources, perception_trace
+from purin.events.storage import compression_sources, perception_trace
 from purin.events.storage.history import (
     HistoryItem,
     browse,
     screenshot_frames,
 )
+from purin.events.storage.perception_stages import perception_stages
 from purin.events.storage.read_snapshot import read_snapshot
 
 if TYPE_CHECKING:
@@ -56,16 +57,15 @@ class HistoryStore:
         )
 
     def perception_stages(
-        self, user_id: str, conversation_id: str, event_id: str, *, ai_enabled: bool
+        self, user_id: str, conversation_id: str, event_id: str
     ) -> dict[str, Any]:
         self._store._check_scope(conversation_id, user_id)
-        return compression_history.perception_stages(
+        return perception_stages(
             self._store._connection,
             user_id,
             conversation_id,
             event_id,
             self._store.timeline_policy,
-            ai_enabled,
         )
 
     def trace_members(

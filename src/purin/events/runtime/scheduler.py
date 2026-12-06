@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Self
 from uuid import uuid4
@@ -15,13 +16,12 @@ from zoneinfo import ZoneInfo
 
 from purin.agent import AgentEvent, AgentRunner, Message
 from purin.events.core.types import EventError, JobRecord
-from purin.events.ingress.gateway import EventGateway
+from purin.events.ingress.gateway import EventGateway, WakeSource
 from purin.events.runtime.context import ContextAssembler
 from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.output import OutputRouter
 from purin.events.runtime.perception_worker import PerceptionWorker
 from purin.events.runtime.session import SessionRun
-from purin.events.runtime.timeline_worker import TimelineWorker
 from purin.events.slices.processor import SliceProcessor
 from purin.logging import log_context
 from purin.memory import MemoryVault, build_memory_prompt
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
     from purin.events.storage.scheduled_notifications import NotificationTargets
 
 logger = logging.getLogger(__name__)
+
+_WORKER_RESTART_DELAY = 5.0
 
 type RunnerFactory = Callable[[str], AgentRunner]
 
@@ -69,7 +71,6 @@ class RunScheduler:
         memory_prompt_budgets: "MemoryPromptBudgetSettings | None" = None,
         output_router: OutputRouter | None = None,
         slice_processor: SliceProcessor | Literal[False] | None = None,
-        timeline_worker: TimelineWorker | None = None,
         max_concurrency: int = 4,
         poll_interval: float = 0.1,
         lease_seconds: float = 30.0,
@@ -105,10 +106,10 @@ class RunScheduler:
         )
         if self.slice_processor is not None and self.slice_processor.store is not self.store:
             raise ValueError("Slice processor must share the scheduler store instance")
-        self.timeline_worker = timeline_worker or TimelineWorker(self.store)
-        if self.timeline_worker.store is not self.store:
-            raise ValueError("Timeline worker must share the scheduler store instance")
         self.assembler = assembler if assembler is not None else ContextAssembler(self.store)
+        self._context_for_run = (
+            assembler.assemble if assembler is not None else self.assembler.prepare_run
+        )
         self.output_router = (
             output_router if output_router is not None else OutputRouter(self.store)
         )
@@ -167,10 +168,16 @@ class RunScheduler:
     def wakeup(self) -> None:
         self._wake.set()
         self._changed.set()
-        if self.memory_worker is not None:
-            self.memory_worker.wakeup()
-        if self.perception_worker is not None:
-            self.perception_worker.wakeup()
+
+    def _wake_consumer(self, source: WakeSource, user_id: str | None) -> None:
+        if source == "perception":
+            if self.perception_worker is not None and user_id is not None:
+                self.perception_worker.wakeup(user_id)
+        elif source == "memory_schedule":
+            if self.memory_worker is not None and user_id is not None:
+                self.memory_worker.wakeup(user_id)
+        elif source in ("conversation", "notification", "slice"):
+            self.wakeup()
 
     def _check_loop(self) -> asyncio.AbstractEventLoop:
         loop = asyncio.get_running_loop()
@@ -193,7 +200,7 @@ class RunScheduler:
                 raise RuntimeError("Scheduler has stopped") from self._error
             return
         self.store.sessions.acquire_scheduler(self._owner_id, lease_seconds=self.lease_seconds)
-        self._unsubscribe = self.gateway.subscribe(self.wakeup)
+        self._unsubscribe = self.gateway.subscribe_wakeups(self._wake_consumer)
         self._dispatcher = asyncio.create_task(self._dispatch(), name="purin-event-scheduler")
 
     async def __aenter__(self) -> Self:
@@ -206,21 +213,23 @@ class RunScheduler:
     async def _dispatch(self) -> None:
         loop = asyncio.get_running_loop()
         next_heartbeat = loop.time() + self.lease_seconds / 3
-        timeline_task = asyncio.create_task(
-            self._process_timeline(), name="purin-timeline-compression"
-        )
-        memory_task = (
-            asyncio.create_task(
-                self.memory_worker.run(self._owner_id), name="purin-memory-worker"
-            )
-            if self.memory_worker is not None
-            else None
-        )
-        perception_task = (
-            asyncio.create_task(self._process_perception(), name="purin-perception-worker")
-            if self.perception_worker is not None
-            else None
-        )
+        background: list[asyncio.Task[None]] = []
+        if self.memory_worker is not None and self.memory_worker.vaults:
+            background.append(asyncio.create_task(
+                self._supervise_worker("memory", partial(self.memory_worker.run, self._owner_id)),
+                name="purin-memory-worker",
+            ))
+        if (
+            self.perception_worker is not None
+            and self.perception_worker.vaults
+            and self.perception_worker.settings.enabled
+        ):
+            background.append(asyncio.create_task(
+                self._supervise_worker(
+                    "perception", partial(self.perception_worker.run, self._owner_id)
+                ),
+                name="purin-perception-worker",
+            ))
         try:
             while not self._stopping:
                 self._wake.clear()
@@ -240,8 +249,10 @@ class RunScheduler:
                     if not signal.is_set() and self.store.sessions.has_pending_inputs(run_id):
                         signal.set()
                 if self._slice_task is not None and self._slice_task.done():
-                    # 压缩器已处理可重试的策略错误；数据库等运行故障交给调度器收尾。
-                    self._slice_task.result()
+                    # A cancelled slice task leaves its input pending. Only cancelling
+                    # the dispatcher itself should initiate service shutdown.
+                    if not self._slice_task.cancelled():
+                        self._slice_task.result()
                     self._slice_task = None
                 if (
                     self.slice_processor is not None
@@ -256,6 +267,7 @@ class RunScheduler:
                         excluded_conversations=tuple(self._active_conversations),
                         owner_id=self._owner_id,
                         defer_input=True,
+                        expire_unread=False,
                     )
                     if job is None:
                         break
@@ -296,20 +308,14 @@ class RunScheduler:
                 worker.cancel()
             for delivery in deliveries:
                 delivery.cancel()
-            timeline_task.cancel()
-            if memory_task is not None:
-                memory_task.cancel()
-            if perception_task is not None:
-                perception_task.cancel()
+            for task in background:
+                task.cancel()
             if self._slice_task is not None:
                 self._slice_task.cancel()
                 await asyncio.gather(self._slice_task, return_exceptions=True)
                 self._slice_task = None
-            await asyncio.gather(timeline_task, *workers, return_exceptions=True)
-            if memory_task is not None:
-                await asyncio.gather(memory_task, return_exceptions=True)
-            if perception_task is not None:
-                await asyncio.gather(perception_task, return_exceptions=True)
+            await asyncio.gather(*workers, return_exceptions=True)
+            await asyncio.gather(*background, return_exceptions=True)
             # 尚未进入协程的任务被取消时不会执行自身 finally，显式收尾其记录。
             for job_id in owned_job_ids:
                 if self.store.sessions.get_job(job_id).status == "running":
@@ -334,18 +340,24 @@ class RunScheduler:
             self.store.sessions.release_scheduler(self._owner_id)
             self._changed.set()
 
-    async def _process_timeline(self) -> None:
+    async def _supervise_worker(self, agent: str, run: Callable[[], Awaitable[None]]) -> None:
         token = self._managed.set(True)
         try:
-            await self.timeline_worker.run()
-        finally:
-            self._managed.reset(token)
-
-    async def _process_perception(self) -> None:
-        assert self.perception_worker is not None
-        token = self._managed.set(True)
-        try:
-            await self.perception_worker.run()
+            while not self._stopping:
+                try:
+                    await run()
+                except (Exception, asyncio.CancelledError) as exc:
+                    if isinstance(exc, asyncio.CancelledError):
+                        task = asyncio.current_task()
+                        if task is not None and task.cancelling():
+                            raise
+                    logger.error(
+                        "后台 Agent 调度异常退出",
+                        extra={"agent": agent, "error_type": type(exc).__name__},
+                    )
+                else:
+                    logger.error("后台 Agent 调度提前结束", extra={"agent": agent})
+                await asyncio.sleep(_WORKER_RESTART_DELAY)
         finally:
             self._managed.reset(token)
 
@@ -354,7 +366,10 @@ class RunScheduler:
         assert self.slice_processor is not None
         token = self._managed.set(True)
         try:
-            count = await self.slice_processor.process_pending(owner_id=self._owner_id)
+            count = await self.slice_processor.process_pending(
+                owner_id=self._owner_id,
+                on_projected=partial(self.gateway.wakeup, "perception"),
+            )
             if count:
                 self.wakeup()
             return count
@@ -440,7 +455,7 @@ class RunScheduler:
                 and self.perception_worker.settings.enabled
                 and event.user_id in self.perception_worker.vaults
             )
-            bundle = self.assembler.assemble(
+            bundle = self._context_for_run(
                 event, exclude_run_id=job.job_id, vault=vault, use_blackboard=use_blackboard
             )
             history_start = len(bundle.history)
@@ -452,7 +467,7 @@ class RunScheduler:
                 if any(existing is runner for existing in self._runners.values()):
                     raise ValueError("Each conversation requires a separate AgentRunner")
                 checkpoint = self.store.sessions.load_context_checkpoint(
-                    job.conversation_id, job.user_id
+                    job.conversation_id, job.user_id, history=bundle.history
                 )
                 if checkpoint is not None:
                     runner.restore_context_checkpoint(checkpoint)
@@ -460,10 +475,10 @@ class RunScheduler:
             runner.restore_messages(bundle.history)
             unsubscribe = runner.subscribe(observe, has_observers=lambda: bool(self._listeners))
             session = SessionRun(
-                job.job_id, event, self.store, self._owner_id, bundle.references,
+                job.job_id, event, self.store, self._owner_id,
                 can_adopt_inputs=runner.can_adopt_inputs,
                 history_start=history_start,
-                include_timeline=not use_blackboard,
+                omitted_history_slots=bundle.omitted_history_slots,
             )
             self._input_signals[job.job_id] = session.control.wake
             suffix = ""

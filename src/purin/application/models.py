@@ -80,12 +80,11 @@ async def open_model(
 
 @dataclass(frozen=True, slots=True)
 class ModelSet:
-    """主模型、各子 Agent 模型，以及可选的媒体和时间线模型。"""
+    """主模型、各子 Agent 模型，以及可选的媒体、记忆和感知模型。"""
 
     main: Model
     subagents: Mapping[str, Model]
     image_model: Model | None = None
-    timeline_summary: Model | None = None
     api_keys: APIKeyRegistry | None = None
     memory_model: Model | None = None
     perception_model: Model | None = None
@@ -114,10 +113,6 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
         image_model = None
         if image_settings.enabled and image_settings.model is not None:
             image_model = await model_for(image_settings.model, "vision")
-        timeline = config.events.timeline_compression
-        timeline_summary = None
-        if timeline.ai_enabled and timeline.summary_model is not None:
-            timeline_summary = await model_for(timeline.summary_model, "timeline")
         memory_model = None
         perception_model = None
         memory = config.events.memory
@@ -135,7 +130,6 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
             main=main,
             subagents=subagents,
             image_model=image_model,
-            timeline_summary=timeline_summary,
             api_keys=keys,
             memory_model=memory_model,
             perception_model=perception_model,

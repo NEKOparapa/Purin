@@ -305,6 +305,7 @@ class Receipt(_Record):
     event: EventRecord
     duplicate: bool
     job_id: str | None = None
+    perception_changed: bool = Field(default=False, exclude=True)
 
 
 class JobRecord(_Record):

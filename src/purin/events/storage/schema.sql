@@ -255,28 +255,6 @@ CREATE TABLE memory_schedules (
     timezone TEXT
 );
 
-CREATE TABLE merged_batches (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    room TEXT NOT NULL,
-    start INTEGER NOT NULL,
-    first_seq INTEGER NOT NULL,
-    end INTEGER NOT NULL,
-    last_seq INTEGER NOT NULL,
-    size INTEGER NOT NULL,
-    tokens INTEGER NOT NULL,
-    synopsis TEXT NOT NULL,
-    ai TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    retry_at REAL NOT NULL DEFAULT 0,
-    generated_at INTEGER
-);
-
-CREATE INDEX merged_history_order ON merged_batches(room,COALESCE(generated_at,end),last_seq);
-
-CREATE INDEX merged_intervals ON merged_batches(room,end,last_seq);
-
-CREATE INDEX merged_jobs ON merged_batches(retry_at,id) WHERE ai IS NULL;
-
 CREATE TABLE merged_context_writes (
     room TEXT NOT NULL,
     history_seq INTEGER NOT NULL REFERENCES session_history(seq),
@@ -298,17 +276,12 @@ CREATE TABLE merged_entries (
     slice_key TEXT,
     line TEXT NOT NULL,
     tokens INTEGER NOT NULL,
-    batch INTEGER REFERENCES merged_batches(id) ON DELETE SET NULL,
     PRIMARY KEY(room,seq)
 );
-
-CREATE INDEX merged_members ON merged_entries(batch,at,seq);
 
 CREATE INDEX merged_order ON merged_entries(room,at,seq);
 
 CREATE UNIQUE INDEX merged_slice ON merged_entries(room,slice_key) WHERE slice_key IS NOT NULL;
-
-CREATE INDEX merged_unbatched ON merged_entries(room,at,seq) WHERE batch IS NULL;
 
 CREATE TABLE mobile_location_queue (
     seq INTEGER PRIMARY KEY,
@@ -383,14 +356,6 @@ CREATE TABLE perception_agent_state (
     last_run_at REAL
 );
 
-CREATE TABLE perception_buffers (
-    conversation_id TEXT PRIMARY KEY,
-    covered INTEGER NOT NULL,
-    tail_cost INTEGER NOT NULL,
-    previous_id INTEGER,
-    job_id INTEGER
-);
-
 CREATE TABLE perception_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id TEXT UNIQUE NOT NULL REFERENCES receipts(event_id),
@@ -406,20 +371,6 @@ CREATE INDEX perception_events_scope ON perception_events(user_id,conversation_i
 
 CREATE INDEX perception_history_time ON perception_events(user_id,conversation_id,CAST(ROUND((julianday(json_extract(data,'$.occurred_at'))-2440587.5)*86400000) AS INTEGER),seq);
 
-CREATE TABLE perception_rounds (
-    batch_id INTEGER PRIMARY KEY REFERENCES timeline_batches(batch_id),
-    conversation_id TEXT NOT NULL,
-    after_seq INTEGER NOT NULL,
-    through_seq INTEGER NOT NULL,
-    consumed INTEGER NOT NULL,
-    previous_batch_id INTEGER REFERENCES perception_rounds(batch_id),
-    devices TEXT NOT NULL DEFAULT '[]',
-    duration_seconds REAL,
-    original_summary TEXT
-);
-
-CREATE INDEX perception_round_scope ON perception_rounds(conversation_id,through_seq);
-
 CREATE TABLE perception_state (
     user_id TEXT NOT NULL,
     conversation_scope TEXT NOT NULL,
@@ -431,15 +382,6 @@ CREATE TABLE perception_state (
     valid_until REAL,
     PRIMARY KEY(user_id,conversation_scope,device_id,source_id,subject,state_key)
 );
-
-CREATE TABLE perception_summary_history (
-    batch_id INTEGER PRIMARY KEY REFERENCES perception_rounds(batch_id),
-    conversation_id TEXT NOT NULL,
-    position_ms INTEGER NOT NULL,
-    generated_at TEXT
-);
-
-CREATE INDEX perception_summary_order ON perception_summary_history(conversation_id,position_ms,batch_id);
 
 CREATE TABLE profile_progress (
     user_id TEXT PRIMARY KEY,
@@ -689,46 +631,6 @@ CREATE INDEX slice_stream_scope ON slice_stream(user_id,day,timezone,conversatio
 
 CREATE INDEX slice_summary_history ON slice_stream(user_id,conversation_scope,CAST(ROUND(created_at*1000) AS INTEGER),seq);
 
-CREATE TABLE timeline_batch_members (
-    activity_seq INTEGER PRIMARY KEY REFERENCES activity_items(seq),
-    batch_id INTEGER NOT NULL REFERENCES timeline_batches(batch_id),
-    is_slice INTEGER NOT NULL,
-    raw_tokens INTEGER NOT NULL,
-    dwell_threshold INTEGER DEFAULT 3,
-    deduct_short INTEGER NOT NULL DEFAULT 0,
-    perception_tokens INTEGER,
-    perception_line TEXT
-);
-
-CREATE INDEX timeline_batch_contents ON timeline_batch_members(batch_id);
-
-CREATE TABLE timeline_batches (
-    batch_id INTEGER PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    scope TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    day TEXT NOT NULL,
-    first_at REAL NOT NULL,
-    last_at REAL NOT NULL,
-    last_known REAL NOT NULL,
-    item_count INTEGER NOT NULL DEFAULT 0,
-    raw_tokens INTEGER NOT NULL DEFAULT 0,
-    rule_text TEXT NOT NULL DEFAULT '',
-    stats_text TEXT NOT NULL DEFAULT '',
-    rule_tokens INTEGER NOT NULL DEFAULT 0,
-    sealed INTEGER NOT NULL DEFAULT 0,
-    ai_text TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    retry_at REAL NOT NULL DEFAULT 0,
-    screenshot_fact_bytes INTEGER
-);
-
-CREATE INDEX timeline_ai_pending ON timeline_batches(rule_tokens,retry_at) WHERE sealed=1 AND ai_text IS NULL;
-
-CREATE INDEX timeline_idle ON timeline_batches(last_known) WHERE sealed=0;
-
-CREATE UNIQUE INDEX timeline_open_scope ON timeline_batches(user_id,scope,device_id) WHERE sealed=0;
-
 CREATE TABLE timeline_delivery_heads (
     conversation_id TEXT PRIMARY KEY,
     max_at REAL NOT NULL
@@ -740,31 +642,6 @@ CREATE TABLE timeline_input_times (
     written_at TEXT NOT NULL,
     PRIMARY KEY(run_id,input_index)
 );
-
-CREATE TABLE timeline_rollup_members (
-    batch_id INTEGER PRIMARY KEY REFERENCES timeline_batches(batch_id),
-    rollup_id INTEGER NOT NULL REFERENCES timeline_rollups(rollup_id)
-);
-
-CREATE INDEX timeline_rollup_contents ON timeline_rollup_members(rollup_id);
-
-CREATE TABLE timeline_rollups (
-    rollup_id INTEGER PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    scope TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    day TEXT NOT NULL,
-    sealed INTEGER NOT NULL DEFAULT 0,
-    rule_text TEXT NOT NULL DEFAULT '',
-    rule_tokens INTEGER NOT NULL DEFAULT 0,
-    ai_text TEXT,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    retry_at REAL NOT NULL DEFAULT 0
-);
-
-CREATE UNIQUE INDEX timeline_rollup_open ON timeline_rollups(user_id,scope,device_id,day) WHERE sealed=0;
-
-CREATE INDEX timeline_rollup_pending ON timeline_rollups(rule_tokens,retry_at) WHERE sealed=1 AND ai_text IS NULL;
 
 CREATE TABLE tool_batch_calls (
     run_id TEXT NOT NULL REFERENCES tool_batches(run_id) ON DELETE CASCADE,

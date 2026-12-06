@@ -1,7 +1,7 @@
 """将设备观测和已完成的切片投影成可比较、有来源的会话消息。"""
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from datetime import datetime, timedelta, tzinfo
 from typing import Literal
 
@@ -283,7 +283,7 @@ def activity_message(item: ActivityItem) -> UserMessage:
         timestamp += "（来源报告的时间晚于接收时间，待确认）"
     content = item.content
     if item.kind == "slice" and isinstance(content, dict):
-        # 单条规则摘要中首行已有与时间字段完全相同的前缀。
+        # 单条切片的正文可能已经带有与时间字段相同的前缀。
         prefix = item.occurred_at.isoformat(timespec="seconds") + " "
         text = body_text(content["text"])
         if item.ended_at == item.occurred_at and len(item.source_event_ids) == 1:
@@ -317,26 +317,6 @@ def activity_message(item: ActivityItem) -> UserMessage:
         else:
             text = f"{item.event_type}：{body_text(content)}"
     return UserMessage(text, "timeline", timestamp, origin)
-
-
-def timeline_changes(
-    records: Iterable[tuple[ActivityItem, bool]],
-) -> tuple[list[ActivityItem], bool]:
-    """对比可见活动与已送达版本，保留迟到和修订发生后的有序后缀。"""
-    previous: dict[str, UserMessage] = {}
-    current: dict[str, ActivityItem] = {}
-    for item, applied in records:
-        key = item.activity_key if item.kind == "slice" else item.activity_id
-        current[key] = item
-        if applied:
-            previous[key] = activity_message(item)
-    old = list(previous.values())
-    new = list(current.values())
-    start = next(
-        (i for i, (a, b) in enumerate(zip(old, new, strict=False)) if a != activity_message(b)),
-        len(old),
-    )
-    return new[start:], start < len(old)
 
 
 def timeline_line(item: ActivityItem, *, zone: tzinfo | None = None) -> str:
@@ -385,22 +365,3 @@ def timeline_line(item: ActivityItem, *, zone: tzinfo | None = None) -> str:
     source = str(entry.origin).removeprefix("活动更新 · ")
     body = entry.text.replace("\n", "\n    ")
     return f"{entry.timestamp} | {source} | {body}"
-
-
-def timeline_lines(items: Iterable[ActivityItem]) -> Iterable[str]:
-    return map(timeline_line, items)
-
-
-REVISION_NOTE = "从以下第一项起，按这段更新后的顺序读取。"
-
-
-def timeline_delta(records: Iterable[tuple[ActivityItem, bool]]) -> UserMessage | None:
-    changed, revision = timeline_changes(records)
-    if not changed:
-        return None
-    lines = list(timeline_lines(changed))
-    if revision:
-        lines.insert(0, REVISION_NOTE)
-    return UserMessage(
-        "\n".join(lines), "timeline", activity_message(changed[-1]).timestamp, "活动时间线"
-    )

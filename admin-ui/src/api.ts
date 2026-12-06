@@ -8,7 +8,6 @@ import type {
   RecordContent,
   RecordType,
   ResultsPage,
-  TracePage,
 } from './types'
 
 const conversation = document.getElementById('record-browser')?.dataset.conversation ?? ''
@@ -42,15 +41,8 @@ export function fileUrl(id: string) {
   return base + '/history/files/' + encodeURIComponent(id)
 }
 
-export function perceptionStages(id: string, includeRecord: boolean) {
-  return read<PerceptionStages>(
-    '/history/perceptions/' + encodeURIComponent(id) + '/stages',
-    includeRecord ? { record: '1' } : {},
-  )
-}
-
-export function traceMembers(id: string, cursor?: string) {
-  return read<TracePage>('/history/traces/' + encodeURIComponent(id), pageParams(cursor))
+export function perceptionStages(id: string) {
+  return read<PerceptionStages>('/history/perceptions/' + encodeURIComponent(id) + '/stages')
 }
 
 export function originalSource(id: string, activity?: boolean, cursor?: string) {

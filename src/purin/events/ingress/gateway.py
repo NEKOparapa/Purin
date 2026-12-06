@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import JsonValue
@@ -13,6 +13,8 @@ from purin.events.storage.repositories.records import RecordBatch, RecordBatchIn
 from purin.events.storage.sqlite import SQLiteStore
 
 logger = logging.getLogger(__name__)
+
+type WakeSource = Layer | Literal["memory_schedule"]
 
 
 class EventGateway:
@@ -24,7 +26,7 @@ class EventGateway:
 
     def __init__(self, store: SQLiteStore) -> None:
         self.store = store
-        self._listeners: list[Callable[[], None]] = []
+        self._listeners: list[Callable[[WakeSource, str | None], None]] = []
         self.conversation = ConversationIngress(self)
         self.notification = NotificationIngress(self)
         self.perception = PerceptionIngress(self)
@@ -38,6 +40,11 @@ class EventGateway:
         self.store.register_conversation(conversation_id, user_id)
 
     def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:
+        return self.subscribe_wakeups(lambda source, user_id: callback())
+
+    def subscribe_wakeups(
+        self, callback: Callable[[WakeSource, str | None], None]
+    ) -> Callable[[], None]:
         """注册轻量同步唤醒回调；失败不影响已经提交的接收回执。"""
         self._listeners.append(callback)
 
@@ -61,14 +68,15 @@ class EventGateway:
                 "duplicate": receipt.duplicate,
             },
         )
-        self.wakeup()
+        if not receipt.duplicate and (event.layer != "perception" or receipt.perception_changed):
+            self.wakeup(receipt.event.layer, receipt.event.user_id)
         return receipt
 
-    def wakeup(self) -> None:
-        """Wake consumers after a committed event or historical record batch."""
+    def wakeup(self, source: WakeSource = "notification", user_id: str | None = None) -> None:
+        """Signal the consumer of newly available work after it has been committed."""
         for callback in tuple(self._listeners):
             try:
-                callback()
+                callback(source, user_id)
             except Exception as exc:
                 logger.error(
                     "事件已保存，但唤醒回调失败",
@@ -76,9 +84,8 @@ class EventGateway:
                 )
 
     async def submit_records(self, device_id: str, batch: RecordBatchInput) -> RecordBatch:
-        result = self.store.records.submit(device_id, batch)
-        self.wakeup()
-        return result
+        # Historical records are picked up by the account's next scheduled memory run.
+        return self.store.records.submit(device_id, batch)
 
 
 class RecordEndpoint:

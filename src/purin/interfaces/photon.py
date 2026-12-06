@@ -1,7 +1,7 @@
 """Resolve committed phone fixes through the public Photon reverse geocoder."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
@@ -45,8 +45,11 @@ async def resolve_location(session: ClientSession, fix: LocationFix) -> str | No
 
 
 class MobileGeocoder:
-    def __init__(self, store: SQLiteStore) -> None:
+    def __init__(
+        self, store: SQLiteStore, on_projected: Callable[[str], None] | None = None,
+    ) -> None:
         self.store = store
+        self.on_projected = on_projected
 
     async def run(self, session: ClientSession) -> None:
         delay = 0
@@ -65,7 +68,8 @@ class MobileGeocoder:
                 )
                 await asyncio.sleep(delay)
             else:
-                self.store.finish_mobile_location(event.event_id, address)
+                if self.store.finish_mobile_location(event.event_id, address) and self.on_projected:
+                    self.on_projected(event.user_id)
                 delay = 0
                 await asyncio.sleep(2)  # Also pace a burst of offline samples on reconnect.
 

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from purin.config.models import HTTPDeviceBinding, HTTPDeviceSettings
 from purin.events.core import Device, EventError, Layer
+from purin.events.integrations.devices import bound_device_names
 from purin.events.storage.sqlite import SQLiteStore
 
 if TYPE_CHECKING:
@@ -112,12 +113,11 @@ class HTTPDevices:
         names.update({id: name for id, name in self._store.devices.names(user_id).items() if name})
         return names
 
+    def conversation_devices(self, user: str, conversation: str) -> dict[str, str]:
+        return bound_device_names(self.active(), user, conversation)
+
     def notification_targets(self, user: str, conversation: str) -> frozenset[str]:
-        return frozenset(
-            binding.device_id
-            for binding in self.active()
-            if binding.user_id == user and binding.conversation_id == conversation
-        )
+        return frozenset(self.conversation_devices(user, conversation))
 
     def authenticate(self, device_id: str, token: str) -> HTTPDeviceBinding | None:
         saved = self._store.devices.http_credentials(device_id).get(device_id)

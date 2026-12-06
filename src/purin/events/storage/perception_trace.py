@@ -11,14 +11,13 @@ from purin.agent import UserMessage
 from purin.events.core.perception_tokens import count_tokens
 from purin.events.core.presentation import timestamp_text
 from purin.events.core.timeline_compression import TimelinePolicy
-from purin.events.storage.perception_buffer import output_budget, source_totals
 from purin.events.storage.read_snapshot import read_snapshot
 
 
 class TimelineUsage(TypedDict):
     tokens: int
     tokenizer: Literal["deepseek-v4"]
-    budget: int
+    budget: NotRequired[int]
     devices: list[str]
     duration_seconds: float | None
 
@@ -27,7 +26,6 @@ class TimelineUsage(TypedDict):
 class Projection:
     threshold: int | None = None
     deduct_short: bool = False
-    pending: bool = False
     tokens: int = 0
 
 
@@ -35,28 +33,26 @@ def projections(
     db: sqlite3.Connection, user: str, conversation: str, ids: list[str]
 ) -> dict[str, Projection]:
     result: dict[str, Projection] = {}
-    for event, threshold, deduct_short, pending, tokens in db.execute(
+    for event, threshold, deduct_short, tokens in db.execute(
         "SELECT json_extract(i.data,'$.source_event_ids[0]'),m.dwell_threshold,m.deduct_short,"
-        "(d.applied=0 AND m.perception_line!=''),m.perception_tokens "
+        "m.perception_tokens "
         "FROM json_each(?) ids CROSS JOIN activity_items i ON i.activity_id=ids.value "
         "CROSS JOIN activity_deliveries d ON d.activity_seq=i.seq AND d.conversation_id=? "
-        "JOIN timeline_batch_members m ON m.activity_seq=i.seq "
+        "JOIN activity_projections m ON m.activity_seq=i.seq "
         "WHERE i.user_id=? AND m.perception_line IS NOT NULL",
         (json.dumps(ids + [id_ + ":visual" for id_ in ids]), conversation, user),
     ):
         part = result.setdefault(event, Projection())
         part.threshold = threshold
         part.deduct_short = bool(deduct_short)
-        part.pending |= bool(pending)
         part.tokens += tokens
     return result
 
 
-def visit_usage(tokens: int, budget: int, device_id: str, seconds: object) -> TimelineUsage:
+def visit_usage(tokens: int, device_id: str, seconds: object) -> TimelineUsage:
     return TimelineUsage(
         tokens=tokens,
         tokenizer="deepseek-v4",
-        budget=budget,
         devices=[device_id],
         duration_seconds=(
             seconds
@@ -71,29 +67,6 @@ class MessageRef(TypedDict):
     written_at: str | None
     parts: list[Literal["observation", "visual"]]
     usage: NotRequired[TimelineUsage]
-
-
-class SummaryRef(TypedDict):
-    id: str
-    occurred_at: str
-    generated_at: str | None
-    usage: TimelineUsage
-
-
-def summary_ref(row: sqlite3.Row, policy: TimelinePolicy) -> SummaryRef:
-    return {
-        "id": f"round-{row['batch_id']}",
-        "occurred_at": row["generated_at"]
-        or timestamp_text(datetime.fromtimestamp(row["position_ms"] / 1000, UTC)),
-        "generated_at": row["generated_at"],
-        "usage": TimelineUsage(
-            tokens=count_tokens(row["ai_text"]),
-            tokenizer="deepseek-v4",
-            budget=output_budget(policy),
-            devices=json.loads(row["devices"]),
-            duration_seconds=row["duration_seconds"],
-        ),
-    }
 
 
 def message_refs(
@@ -112,7 +85,7 @@ def message_refs(
         "d.input_index,t.written_at FROM json_each(?) ids "
         "CROSS JOIN activity_items i ON i.activity_id=ids.value "
         "CROSS JOIN activity_deliveries d ON d.activity_seq=i.seq AND d.conversation_id=? "
-        "JOIN timeline_batch_members m ON m.activity_seq=i.seq AND m.perception_line!='' "
+        "JOIN activity_projections m ON m.activity_seq=i.seq AND m.perception_line!='' "
         "JOIN session_history h ON h.conversation_id=d.conversation_id AND "
         "h.run_id=d.input_run_id AND d.input_index IS NOT NULL "
         "JOIN timeline_input_times t ON t.run_id=h.run_id AND t.input_index=d.input_index "
@@ -128,11 +101,11 @@ def message_refs(
         ref["parts"].append("observation" if activity == event else "visual")
         if key not in usage:
             try:
-                original, _, where, params = _slot(db, seq, index, user, conversation)
+                original, _, run_id = _slot(db, seq, index, user, conversation)
             except LookupError:
                 usage[key] = None
             else:
-                devices, seconds = source_totals(db, conversation, user, where, params)
+                devices, seconds = _source_totals(db, conversation, user, run_id, index)
                 usage[key] = TimelineUsage(
                     tokens=count_tokens(original),
                     tokenizer="deepseek-v4",
@@ -145,9 +118,28 @@ def message_refs(
     return {event: list(refs.values()) for event, refs in by_event.items()}
 
 
+def _source_totals(
+    db: sqlite3.Connection, conversation: str, user: str, run_id: str, index: int
+) -> tuple[list[str], float | None]:
+    duration = "json_extract(i.data,'$.content.value.duration_seconds')"
+    rows = db.execute(
+        "SELECT json_extract(i.data,'$.device_id') AS device, SUM(CASE WHEN "
+        "json_type(i.data,'$.content.value.duration_seconds') IN ('integer','real') "
+        f"AND {duration}>=0 THEN {duration} END) "
+        "FROM activity_deliveries d JOIN activity_items i ON i.seq=d.activity_seq "
+        "JOIN activity_projections m ON m.activity_seq=d.activity_seq "
+        "WHERE d.conversation_id=? AND i.user_id=? AND m.perception_line IS NOT '' "
+        "AND d.input_run_id=? AND d.input_index=? "
+        "GROUP BY device ORDER BY device",
+        (conversation, user, run_id, index),
+    ).fetchall()
+    durations = [row[1] for row in rows if row[1] is not None]
+    return [row[0] for row in rows], sum(durations) if durations else None
+
+
 def _slot(
     db: sqlite3.Connection, seq: int, index: int, user: str, conversation: str
-) -> tuple[str, str | None, str, tuple[object, ...]]:
+) -> tuple[str, str | None, str]:
     row = db.execute(
         "SELECT h.run_id,json_extract(j.messages,?),t.written_at "
         "FROM session_history h JOIN dispatch_jobs j ON j.job_id=h.run_id AND j.user_id=? "
@@ -159,7 +151,7 @@ def _slot(
         saved = json.loads(row[1])
         if saved.get("role") == "user" and saved.get("source") == "timeline":
             msg = UserMessage(saved["text"], "timeline", saved["timestamp"], saved["origin"])
-            return msg.model_text(), row[2], "d.input_run_id=? AND d.input_index=?", (row[0], index)
+            return msg.model_text(), row[2], row[0]
     raise LookupError("Unknown timeline message")
 
 
@@ -172,9 +164,7 @@ def members(
     limit: int,
     policy: TimelinePolicy,
 ) -> dict[str, Any]:
-    match = re.fullmatch(
-        r"(?:round-([1-9][0-9]{0,18})|history-([1-9][0-9]{0,18})-([0-9]{1,10}))", target
-    )
+    match = re.fullmatch(r"history-([1-9][0-9]{0,18})-([0-9]{1,10})", target)
     if not match or not 1 <= limit <= 100:
         raise ValueError("Invalid trace target or limit")
     after = 0
@@ -185,42 +175,11 @@ def members(
         ):
             raise ValueError("Invalid trace cursor")
         after = int(cursor[len(prefix) :])
-    if max(after, int(match[1] or match[2])) > 2**63 - 1:
+    seq, index = int(match[1]), int(match[2])
+    if max(after, seq) > 2**63 - 1:
         raise ValueError("Invalid trace position")
     with read_snapshot(db):
-        text = written = None
-        previous = None
-        if match[1]:
-            bounds = db.execute(
-                "SELECT r.after_seq,r.through_seq,b.rule_text,"
-                "r.original_summary AS ai_text,"
-                "r.previous_batch_id "
-                "FROM perception_rounds r "
-                "JOIN timeline_batches b USING(batch_id) "
-                "WHERE r.batch_id=? AND r.conversation_id=? AND b.user_id=?",
-                (int(match[1]), conversation, user),
-            ).fetchone()
-            if bounds is None:
-                raise LookupError("Unknown perception round")
-            if bounds["previous_batch_id"] is not None:
-                prior = db.execute(
-                    "SELECT s.*,r.original_summary AS ai_text,"
-                    "r.devices,r.duration_seconds "
-                    "FROM perception_summary_history s JOIN timeline_batches b USING(batch_id) "
-                    "JOIN perception_rounds r USING(batch_id) "
-                    "WHERE s.batch_id=? AND s.conversation_id=? AND b.user_id=?",
-                    (bounds["previous_batch_id"], conversation, user),
-                ).fetchone()
-                if prior is not None:
-                    previous = summary_ref(prior, policy)
-            where, params = (
-                "d.activity_seq>? AND d.activity_seq<=? AND m.is_slice=0",
-                tuple(bounds[:2]),
-            )
-        else:
-            text, written, where, params = _slot(
-                db, int(match[2]), int(match[3]), user, conversation
-            )
+        text, written, run_id = _slot(db, seq, index, user, conversation)
         rows = db.execute(
             "SELECT i.seq,i.activity_id,m.is_slice,json_extract(i.data,'$.source_event_ids[0]'),"
             "i.occurred_at,json_extract(i.data,'$.device_id'),"
@@ -230,29 +189,18 @@ def members(
             "CASE WHEN json_type(e.data,'$.payload.value.duration_seconds') IN ('integer','real') "
             "THEN json_extract(e.data,'$.payload.value.duration_seconds') END "
             "FROM activity_deliveries d JOIN activity_items i ON i.seq=d.activity_seq "
-            "JOIN timeline_batch_members m ON m.activity_seq=i.seq "
+            "JOIN activity_projections m ON m.activity_seq=i.seq "
             "LEFT JOIN perception_events e ON m.is_slice=0 AND "
             "e.event_id=json_extract(i.data,'$.source_event_ids[0]') "
             "WHERE d.conversation_id=? AND i.user_id=? AND m.perception_line IS NOT '' AND "
-            + where
-            + " AND d.activity_seq>? ORDER BY d.activity_seq LIMIT ?",
-            (conversation, user, *params, after, limit + 1),
+            "d.input_run_id=? AND d.input_index=? AND d.activity_seq>? "
+            "ORDER BY d.activity_seq LIMIT ?",
+            (conversation, user, run_id, index, after, limit + 1),
         ).fetchall()
         costs = projections(db, user, conversation, list({r[3] for r in rows[:limit] if not r[2]}))
         return {
             "text": text,
             "written_at": written,
-            **(
-                {
-                    "round": {
-                        "input": bounds["rule_text"],
-                        "summary": bounds["ai_text"],
-                        "previous_summary": previous,
-                    }
-                }
-                if match[1]
-                else {}
-            ),
             "items": [
                 {
                     "id": activity,
@@ -265,9 +213,10 @@ def members(
                     "device_id": device_id,
                     **(
                         {
-                            "usage": visit_usage(
-                                costs[event].tokens, policy.delivery_tokens, device_id, seconds
-                            )
+                            "usage": {
+                                **visit_usage(costs[event].tokens, device_id, seconds),
+                                "budget": policy.delivery_tokens,
+                            }
                         }
                         if event in costs
                         else {}

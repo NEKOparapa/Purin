@@ -21,11 +21,9 @@ from purin.events.storage import merged_timeline
 from purin.events.storage.perception_trace import (
     MessageRef,
     Projection,
-    SummaryRef,
     TimelineUsage,
     message_refs,
     projections,
-    summary_ref,
     visit_usage,
 )
 
@@ -40,7 +38,6 @@ _VIEWS = {
     "conversation",
     "notification",
     "perception",
-    "perceptiontimeline",
     "merged",
     "slice",
     "chat",
@@ -64,22 +61,12 @@ class ScreenshotGroupInfo(TypedDict):
 
 
 class ActivityRef(TypedDict):
+    via: str
+    text: str
     id: str
     layer: str
     device_id: str
     occurred_at: str
-
-
-class MergedSummary(TypedDict):
-    kind: str
-    generated_at: str | None
-    covered_from: str
-    covered_until: str
-
-
-class ContextWrite(TypedDict):
-    covered_from: str | None
-    covered_until: str | None
 
 
 class AgentRunInfo(TypedDict):
@@ -107,13 +94,10 @@ class HistoryItem:
     filter_result: str | None = None
     context_messages: tuple[MessageRef, ...] = ()
     pending_context: bool = False
-    summary_round: SummaryRef | None = None
     usage: TimelineUsage | None = None
     members: tuple[ActivityRef, ...] = ()
     material_type: str | None = None
     processing: str | None = None
-    merged_summary: MergedSummary | None = None
-    context_write: ContextWrite | None = None
     run: AgentRunInfo | None = None
 
 
@@ -166,7 +150,7 @@ def browse(
     if view == "dialogue":
         records = _dialogue(db, user, conversation, position, limit + 1)
     elif view == "merged":
-        records = _merged(db, conversation, position, limit + 1)
+        records = _merged(db, user, conversation, position, limit + 1)
     elif view == "chat":
         records = _session(db, conversation, position)
     elif view in _AGENT_VIEWS:
@@ -183,67 +167,40 @@ def browse(
 
 
 def _merged(
-    db: sqlite3.Connection, room: str, before: Position, count: int
+    db: sqlite3.Connection, user: str, room: str, before: Position, count: int
 ) -> Iterator[tuple[Position, HistoryItem]]:
-    for row in merged_timeline.history_rows(db, room, before, count):
+    for row in merged_timeline.history_rows(db, user, room, before, count):
         at = merged_timeline.stamp(row["at"])
-        if row["part"] >= 2:
-            entry = HistoryItem(
-                f"history-{row['seq']}-{row['part'] - 2}",
-                "context_write",
-                "写入上下文",
-                at,
-                row["text"],
-                context_write=ContextWrite(
-                    covered_from=row["covered_from"],
-                    covered_until=row["covered_until"],
-                ),
-            )
-        elif row["batch"] is None:
+        if row["part"] == 0:
             source = "感知层" if row["layer"] == "perception" else "切片层"
             entry = HistoryItem(
-                row["activity_id"],
-                "event",
-                source + " · " + row["device_id"],
-                at,
-                row["text"],
-                layer=row["layer"],
+                row["activity_id"], "event", source + " · " + row["device_id"], at, row["text"],
+                layer=row["layer"], device_id=row["device_id"],
             )
         else:
-            members = []
-            starts, ends = [], []
-            for m in db.execute(
-                "SELECT e.at,e.layer,i.activity_id,json_extract(i.data,'$.device_id') device_id,"
-                + merged_timeline.SPAN_COLUMNS
-                + " FROM merged_entries e JOIN activity_items i ON i.seq=e.seq "
-                "WHERE e.room=? AND e.batch=? ORDER BY e.at,e.seq",
-                (room, row["batch"]),
-            ):
-                event_time = datetime.fromtimestamp(m["at"] / 1_000_000, UTC)
-                start, end = merged_timeline.activity_span(m)
-                starts.append(start)
-                ends.append(end)
-                members.append(
-                    ActivityRef(
-                        id=m["activity_id"],
-                        layer=m["layer"],
-                        device_id=m["device_id"],
-                        occurred_at=timestamp_text(event_time),
-                    )
+            reads = db.execute(
+                "SELECT i.activity_id,i.occurred_at,json_extract(i.data,'$.kind') layer,"
+                "json_extract(i.data,'$.device_id') device_id,rr.via,rr.text "
+                "FROM perception_run_reads rr JOIN activity_items i ON i.seq=rr.activity_seq "
+                "JOIN activity_deliveries d ON d.activity_seq=i.seq AND d.conversation_id=? "
+                "WHERE rr.run_id=? AND i.user_id=? ORDER BY rr.position",
+                (room, row["seq"], user),
+            )
+            members = tuple(
+                ActivityRef(
+                    id=r["activity_id"], layer=r["layer"], device_id=r["device_id"],
+                    occurred_at=timestamp_text(datetime.fromtimestamp(r["occurred_at"], UTC)),
+                    via=r["via"], text=r["text"],
                 )
+                for r in reads
+            )
+            run = AgentRunInfo(
+                id=row["seq"], channel=row["channel"], status=row["status"],
+                started_at=row["started_at"], finished_at=row["finished_at"], error=row["error"],
+            )
             entry = HistoryItem(
-                f"merged-{row['batch']}",
-                "summary",
-                "合并摘要",
-                at,
-                row["text"],
-                members=tuple(members),
-                merged_summary=MergedSummary(
-                    kind="ai" if row["is_ai"] else "rules",
-                    generated_at=at if row["generated_at"] is not None else None,
-                    covered_from=timestamp_text(min(starts)),
-                    covered_until=timestamp_text(max(ends)),
-                ),
+                f"perception-run-{run['id']}", "event", "感知 Agent", at, "",
+                run=run, members=members,
             )
         yield (row["at"], row["seq"], row["part"]), entry
 
@@ -355,9 +312,6 @@ def _journal(
     policy: TimelinePolicy,
 ) -> Iterator[tuple[Position, HistoryItem]]:
     # Sequence and part break timestamp ties, including multiple records from one slice.
-    include_summaries = view == "perceptiontimeline"
-    if include_summaries:
-        view = "perception"
     table = f"{view}_events"  # view was checked against _VIEWS.
     candidates: list[str] = []
     group_time = "CAST(ROUND(s.started_at*1000) AS INTEGER)"
@@ -385,15 +339,6 @@ def _journal(
             f"ORDER BY {time} DESC,{seq} DESC LIMIT :count)"
         )
 
-    if include_summaries:
-        take(
-            "s.position_ms",
-            "s.batch_id",
-            5,
-            "s.batch_id",
-            "perception_summary_history s CROSS JOIN timeline_batches b USING(batch_id)",
-            "s.conversation_id=:c AND b.user_id=:u",
-        )
     scopes = ["e.conversation_id=:c"]
     if view in {"slice", "perception"}:
         scopes.append("e.conversation_id IS NULL")
@@ -449,25 +394,7 @@ def _journal(
         contexts = message_refs(db, user, conversation, ids, policy)
         projected = projections(db, user, conversation, ids)
     for moment, number, part, ref in page:
-        if part == 5:
-            summary_row = db.execute(
-                "SELECT s.*,r.original_summary AS ai_text,"
-                "r.devices,r.duration_seconds "
-                "FROM perception_summary_history s "
-                "JOIN timeline_batches b USING(batch_id) JOIN perception_rounds r USING(batch_id) "
-                "WHERE s.batch_id=?",
-                (ref,),
-            ).fetchone()
-            link = summary_ref(summary_row, policy)
-            entry = HistoryItem(
-                link["id"],
-                "event",
-                "AI 摘要",
-                link["occurred_at"],
-                summary_row["ai_text"],
-                summary_round=link,
-            )
-        elif part == 4:
+        if part == 4:
             row = db.execute("SELECT * FROM screenshot_groups WHERE group_id=?", (ref,)).fetchone()
             info = ScreenshotGroupInfo(
                 id=ref,
@@ -552,10 +479,8 @@ def _journal(
                         entry,
                         filter_result="filtered" if data["filter_reason"] else entry.filter_result,
                         context_messages=tuple(contexts.get(ref, [])),
-                        pending_context=part_info.pending,
                         usage=visit_usage(
                             part_info.tokens,
-                            policy.delivery_tokens,
                             event.device_id,
                             value.get("duration_seconds") if isinstance(value, dict) else None,
                         ),

@@ -6,7 +6,6 @@ import pytest
 from purin.events.core.activity import perception_activity, timeline_line
 from purin.events.core.mobile_usage_rules import mobile_usage_filter_reason
 from purin.events.core.perception_rules import perception_line
-from purin.events.core.timeline_compression import TimelinePolicy, batch_text
 from purin.events.core.types import Device, EventInput
 from purin.events.storage.sqlite import SQLiteStore
 
@@ -44,7 +43,6 @@ def test_mobile_usage_compression_uses_capture_identity_and_local_interval() -> 
         zone = ZoneInfo("Asia/Shanghai")
         expected = "QQ（89s）\n08:31:51 → 08:33:20\nandroid phone-1"
         assert perception_line(item, zone=zone) == timeline_line(item, zone=zone) == expected
-        assert expected in batch_text([item], TimelinePolicy(timezone=zone.key)).rule_text
 
         # The phone may upload an old interval after both the phone and its profile were renamed.
         event.payload["value"]["device_name"] = "当时的名字"
@@ -56,9 +54,7 @@ def test_mobile_usage_compression_uses_capture_identity_and_local_interval() -> 
         home.payload["value"].update(foreground_app="Home", is_home_app=True)
         ignored = store.append(home)
         assert store.append(home).duplicate
-        stages = store.history.perception_stages(
-            "owner", "main", ignored.event.event_id, ai_enabled=False
-        )
+        stages = store.history.perception_stages("owner", "main", ignored.event.event_id)
         assert stages["filter_reason"] == "mobile_home"
         assert not stages["parts"]
         assert (
@@ -103,7 +99,7 @@ def test_short_mobile_usage_is_raw_only() -> None:
             receipt = store.append(event)
             assert store.append(event).duplicate
             event_id = receipt.event.event_id
-            stages = store.history.perception_stages("owner", "main", event_id, ai_enabled=False)
+            stages = store.history.perception_stages("owner", "main", event_id)
             assert stages["filter_reason"] == reason
             if reason is None:
                 assert stages["parts"]
@@ -113,7 +109,7 @@ def test_short_mobile_usage_is_raw_only() -> None:
                 expected_results[event_id] = "filtered"
                 assert store.get_event(event_id).payload == receipt.event.payload
                 assert stages["retained"] is None
-                assert not (stages["parts"] or stages["rounds"] or stages["context_messages"])
+                assert not (stages["parts"] or stages["context_messages"])
                 assert (
                     store.list_states(user_id="owner", conversation_id="main")[0].event_id
                     == kept_id
