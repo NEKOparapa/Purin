@@ -3,12 +3,14 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, date, datetime
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from pydantic import ValidationError
 
+from purin.agent import AssistantMessage, UserMessage
 from purin.config.api_keys import APIKeyRegistry
 from purin.config.models import AppConfig, HTTPDeviceBinding, HTTPSettings
 from purin.events.ingress import EventGateway
@@ -82,7 +84,40 @@ async def check_history_scopes(tmp_path: Path) -> None:
             other = {"Authorization": "Bearer bob", "X-Device-ID": "bob"}
             assert (await client.get(f"/v1/history/files/{doc_id}", headers=other)).status == 404
             assert (await client.get("/admin/records/c-missing/items", headers=admin)).status == 404
-            for view in ("conversation", "notification", "perception", "slice", "merged"):
+            store.register_conversation("also-first", "alice")
+            with store.agent_runs.track("alice", "memory", "maintenance") as run:
+                run.append(UserMessage("处理第一条资料"))
+                run.append(AssistantMessage("整理完成"))
+            with store.agent_runs.track("bob", "memory", "conversation") as run:
+                run.append(UserMessage("另一账号的资料"))
+            with store.agent_runs.track("alice", "perception", "activity") as run:
+                run.append(UserMessage("观察"))
+            base = "/admin/records/c-also-first/history"
+            page = await client.get(base, params={"view": "memoryagent", "limit": 1}, headers=admin)
+            data = await page.json()
+            assert [row["text"] for row in data["items"]] == ["整理完成"]
+            info = data["items"][0]["run"]
+            assert info["status"] == "completed" and info["channel"] == "maintenance"
+            cursor = data["next_cursor"]
+            more = await client.get(
+                base, params={"view": "memoryagent", "cursor": cursor}, headers=admin
+            )
+            data = await more.json()
+            assert data["next_cursor"] is None
+            assert [row["text"] for row in data["items"]] == ["处理第一条资料"]
+            assert data["items"][0]["run"] == info
+            perception = await client.get(base, params={"view": "perceptionagent"}, headers=admin)
+            assert [row["text"] for row in (await perception.json())["items"]] == ["观察"]
+            wrong = await client.get(
+                base, params={"view": "perceptionagent", "cursor": cursor}, headers=admin
+            )
+            assert wrong.status == 400
+            public = await client.get(public_path, headers=device)
+            assert [row["text"] for row in (await public.json())["items"]] == ["alice"]
+            for view in (
+                "conversation", "notification", "perception", "slice", "merged",
+                "perceptionagent", "memoryagent",
+            ):
                 assert (await client.get(f"/v1/history?view={view}", headers=device)).status == 400
             for path in (
                 "/v1/history/compression",
@@ -94,6 +129,56 @@ async def check_history_scopes(tmp_path: Path) -> None:
                 "/v1/terminal-tools/history",
             ):
                 assert (await client.get(path, headers=device)).status in (404, 405), path
+
+
+def test_agent_history_upgrade_and_restart(tmp_path: Path) -> None:
+    path = tmp_path / "events.sqlite"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(files("purin.events.storage").joinpath("schema.sql").read_text("utf-8"))
+        db.execute("INSERT INTO conversations(conversation_id,user_id) VALUES('first','alice')")
+        db.execute("PRAGMA user_version=43")
+
+    scope = {"user_id": "alice", "conversation_id": "first", "view": "memoryagent"}
+    with SQLiteStore(path) as store:
+        assert store.history.browse_history(**scope) == ([], None)
+        with store.agent_runs.track("alice", "memory", "maintenance") as run:
+            run.append(UserMessage("保留这一行\n密码：sample-credential"))
+            run.append(AssistantMessage("完成", provider_data={"reasoning": "private detail"}))
+        with pytest.raises(asyncio.CancelledError), store.agent_runs.track(
+            "alice", "memory", "daily_behavior"
+        ):
+            raise asyncio.CancelledError
+
+    with SQLiteStore(path) as store:
+        rows, cursor = store.history.browse_history(**scope, limit=1)
+        assert len(rows) == 1 and rows[0].run["status"] == "cancelled"
+        assert cursor
+        rows, cursor = store.history.browse_history(**scope, cursor=cursor)
+        assert cursor is None
+        assert [row.text for row in rows] == ["完成", "保留这一行\n[敏感信息已隐藏]"]
+        assert all(row.run["status"] == "completed" for row in rows)
+        payloads = "".join(row[0] for row in store._connection.execute(
+            "SELECT message FROM agent_run_messages"
+        ))
+        assert "sample-credential" not in payloads and "private detail" not in payloads
+
+
+def test_new_scheduler_recovers_interrupted_agent_run(tmp_path: Path) -> None:
+    path = tmp_path / "events.sqlite"
+    scope = {"user_id": "alice", "conversation_id": "first", "view": "perceptionagent"}
+    with SQLiteStore(path) as old, SQLiteStore(path) as new:
+        old.register_conversation("first", "alice")
+        old.sessions.acquire_scheduler("old")
+        with old.agent_runs.track("alice", "perception", "activity") as run:
+            run.append(UserMessage("待归纳"))
+            assert new.history.browse_history(**scope)[0][0].run["status"] == "running"
+            old.sessions.release_scheduler("old")
+            new.sessions.acquire_scheduler("new")
+            with pytest.raises(RuntimeError, match="already finished"):
+                run.append(AssistantMessage("过期回复"))
+        rows, _ = new.history.browse_history(**scope)
+        assert [row.text for row in rows] == ["待归纳"]
+        assert rows[0].run["status"] == "cancelled" and rows[0].run["finished_at"]
 
 
 def test_settings_are_managed_through_admin(tmp_path: Path) -> None:

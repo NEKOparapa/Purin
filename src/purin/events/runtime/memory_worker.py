@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from purin.agent import Model
+from purin.agent import Model, UserMessage
 from purin.events.records.preprocess import aggregate, preprocess
 from purin.events.runtime.memory_agent import MemoryAgentRunner, MemoryDeferred
 from purin.events.storage.profiles import ProfileInput, ProfileStatus
@@ -64,10 +64,13 @@ class MemoryWorker:
         return not self.store.memory.profile_status(user).busy
 
     async def _run(self, user: str, channel: str, text: str, now: datetime) -> None:
-        await self._agents[user].run(
-            channel, text, today=now.astimezone(self.zone).date(),
-            can_continue=lambda: self._available(user),
-        )
+        with self.store.agent_runs.track(user, "memory", channel, deferred=MemoryDeferred) as run:
+            run.append(UserMessage(text, origin="整理资料"))
+            await self._agents[user].run(
+                channel, text, today=now.astimezone(self.zone).date(),
+                can_continue=lambda: self._available(user),
+                record_message=run.append,
+            )
 
     def _record_pieces(self, item: RecordItem, owner_id: str | None) -> tuple[str, ...] | None:
         header = json.dumps({

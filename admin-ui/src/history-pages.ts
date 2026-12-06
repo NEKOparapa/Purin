@@ -18,7 +18,21 @@ export const emptyPage: PageState = {
   error: '',
 }
 
+function refreshRunMetadata(rows: HistoryItem[], page: HistoryItem[]) {
+  if (!page[0]?.run) return rows
+  const latest = new Map(page.map((item) => [item.run?.id, item]))
+  const updated: HistoryItem[] = []
+  for (const row of rows) {
+    const current = latest.get(row.run?.id)
+    // The event row stands in for a run only until its first message is recorded.
+    if (row.role === 'event' && current && current.role !== 'event') continue
+    updated.push(current?.run ? { ...row, run: current.run } : row)
+  }
+  return updated
+}
+
 export function useHistoryPages(view: HistoryView) {
+  const agentHistory = view === 'perceptionagent' || view === 'memoryagent'
   const [pages, setPages] = useState(
     () => new Map<string | null, PageState>([[null, { ...emptyPage, loading: true }]]),
   )
@@ -35,22 +49,28 @@ export function useHistoryPages(view: HistoryView) {
       return historyPage(view, groupId, cursor)
         .then(async (page) => {
           if (pending.current.get(groupId) !== token) return
-          if ((view === 'perception' || view === 'slice' || view === 'timeline') && background) {
-            // Recognition can complete on an older page while the user has it open.
+          if (background && (agentHistory || ['perception', 'slice', 'timeline'].includes(view))) {
+            // Background work can complete on an older page while the user has it open.
             const prior = loaded.current
             const unfinished = new Set(
               prior
                 .filter((item) => {
+                  if (agentHistory) return item.run?.status === 'running'
                   const payload = item.raw?.payload as { image_recognition?: string } | undefined
                   if (view === 'timeline' || view === 'slice') return true
                   return payload?.image_recognition && payload.image_recognition !== 'ready'
                 })
-                .map((item) => item.id),
+                .map((item) => item.run?.id ?? item.id),
             )
             let chunk = page
             while (unfinished.size) {
-              for (const item of chunk.items) unfinished.delete(item.id)
-              if (!unfinished.size || !chunk.next_cursor || page.items.length >= prior.length) break
+              for (const item of chunk.items) unfinished.delete(item.run?.id ?? item.id)
+              if (!unfinished.size || !chunk.next_cursor) break
+              if (page.items.length >= prior.length) {
+                // An overlapping page keeps its cached tail. Reach running attempts in that tail.
+                const last = chunk.items.at(-1)
+                if (!agentHistory || !prior.some((item) => item.id === last?.id)) break
+              }
               chunk = await historyPage(view, null, chunk.next_cursor)
               if (pending.current.get(groupId) !== token) return
               page = { items: [...page.items, ...chunk.items], next_cursor: chunk.next_cursor }
@@ -88,13 +108,13 @@ export function useHistoryPages(view: HistoryView) {
               if (prior && overlap !== undefined && overlap >= 0)
                 return next.set(groupId, {
                   ...prior,
-                  items: [...items, ...prior.items.slice(overlap + 1)],
+                  items: refreshRunMetadata([...items, ...prior.items.slice(overlap + 1)], items),
                   error: '',
                   loading: false,
                 })
             }
             return next.set(groupId, {
-              items: [...rows.values()],
+              items: refreshRunMetadata([...rows.values()], items),
               next: page.next_cursor,
               requested: cursor,
               error: '',
@@ -120,7 +140,7 @@ export function useHistoryPages(view: HistoryView) {
           if (pending.current.get(groupId) === token) pending.current.delete(groupId)
         })
     },
-    [view],
+    [view, agentHistory],
   )
   useEffect(() => {
     void fetchPage(null, null)
@@ -128,7 +148,8 @@ export function useHistoryPages(view: HistoryView) {
     function refreshVisible() {
       if (document.visibilityState === 'visible') void fetchPage(null, null, true)
     }
-    if (!['chat', 'perception', 'slice', 'timeline'].includes(view)) return () => requests.clear()
+    if (!agentHistory && !['chat', 'perception', 'slice', 'timeline'].includes(view))
+      return () => requests.clear()
     const timer = window.setInterval(refreshVisible, 5000)
     window.addEventListener('focus', refreshVisible)
     document.addEventListener('visibilitychange', refreshVisible)
@@ -138,7 +159,7 @@ export function useHistoryPages(view: HistoryView) {
       window.removeEventListener('focus', refreshVisible)
       document.removeEventListener('visibilitychange', refreshVisible)
     }
-  }, [fetchPage, view])
+  }, [fetchPage, view, agentHistory])
   const read = useCallback(
     (groupId: string | null, cursor: string | null) => {
       if (pending.current.has(groupId)) return

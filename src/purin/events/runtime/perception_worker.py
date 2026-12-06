@@ -108,14 +108,16 @@ class PerceptionWorker:
                     timezone=self.timezone,
                 )
                 for batch in _inference_batches(activities, ZoneInfo(self.timezone)):
-                    dialogue_seq, dialogue_tail = repository.recent_dialogue_tail(user)
-                    await self._agents[user].run(
-                        batch,
-                        dialogue_seq=dialogue_seq,
-                        dialogue_tail=dialogue_tail,
-                        now=self.store.now_utc(),
-                    )
-                    repository.acknowledge(user, batch[-1].seq)
+                    with self.store.agent_runs.track(user, "perception", "activity") as run:
+                        dialogue_seq, dialogue_tail = repository.recent_dialogue_tail(user)
+                        await self._agents[user].run(
+                            batch,
+                            dialogue_seq=dialogue_seq,
+                            dialogue_tail=dialogue_tail,
+                            now=self.store.now_utc(),
+                            record_message=run.append,
+                        )
+                        repository.acknowledge(user, batch[-1].seq)
                     worked = True
                 # A full page can end with filtered rows, or contain only filtered rows.
                 if not activities or through_seq > activities[-1].seq:

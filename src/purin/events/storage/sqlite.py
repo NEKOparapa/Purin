@@ -42,6 +42,7 @@ from purin.events.storage.codec import (
     event_fingerprint,
 )
 from purin.events.storage.repositories import connectors, questions, records, remote_tools
+from purin.events.storage.repositories.agent_runs import AgentRunStore
 from purin.events.storage.repositories.chat_files import ChatFileStore
 from purin.events.storage.repositories.desktop import DesktopStore
 from purin.events.storage.repositories.devices import DeviceStore
@@ -94,6 +95,7 @@ class SQLiteStore:
             self._database_path = Path(db_file) if db_file else None
             self._connection.execute("PRAGMA foreign_keys=ON")
             self.memory = MemoryStore(self)
+            self.agent_runs = AgentRunStore(self)
             self.notifications = NotificationStore(self)
             self.schedules = ScheduleStore(self)
             self.holiday_years = HolidayYearStore(self._connection)

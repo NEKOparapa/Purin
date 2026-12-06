@@ -127,6 +127,11 @@
   border-bottom: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
+.history-run-heading { margin-top: 16px; padding: 9px 12px; border-radius: 6px; background: var(--grouped); }
+.history-run-heading header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; color: var(--quiet); font-size: 12px; }
+.history-run-heading h3 { margin: 0; color: var(--ink); font-size: 14px; }
+.history-run-heading time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.history-run-heading p { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .history-entry header {
   display: flex;
   flex-wrap: wrap;
@@ -508,7 +513,7 @@
 .record-heading select { background: var(--grouped); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
 .record-state { color: var(--muted); font-size: 11px; padding: 3px 7px; background: var(--grouped); border-radius: 5px; white-space: nowrap; }
 .record-state[data-status='failed'] { color: var(--error); }
-.record-state[data-status='processed'] { color: var(--online); }
+.record-state:is([data-status='processed'], [data-status='completed']) { color: var(--online); }
 .record-details dl { display: grid; gap: 5px; }
 .record-details dl > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; }
 .record-details dt { color: var(--muted); }

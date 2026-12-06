@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { BookOpen, ChevronRight, RotateCw, Search, X } from 'lucide-react'
-import type { ActivityLayer, HistoryItem, HistoryView } from './types'
+import type { ActivityLayer, AgentRun, HistoryItem, HistoryView } from './types'
 import { emptyPage, useHistoryPages, type PageState } from './history-pages'
 import { Files } from './history-files'
 import { PerceptionBrowser } from './perception-browser'
@@ -12,7 +12,28 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   hour12: false,
 })
 
+const runChannels: Record<string, string> = {
+  activity: '活动感知',
+  conversation: '对话记忆整理',
+  maintenance: '记忆维护',
+  daily_behavior: '每日行为整理',
+  'record:sms': '短信整理',
+  'record:call_log': '通话记录整理',
+  'record:contacts': '通讯录整理',
+  'record:notion': 'Notion 笔记整理',
+  'record:recording_list': '录音列表整理',
+  'record:document': '文档整理',
+}
+const runStatuses: Record<AgentRun['status'], string> = {
+  running: '运行中',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  deferred: '已推迟',
+}
+
 function matches(item: HistoryItem, term: string) {
+  const run = item.run
   return [
     item.text,
     item.source,
@@ -20,6 +41,11 @@ function matches(item: HistoryItem, term: string) {
     item.raw && JSON.stringify(item.raw),
     item.group?.app,
     item.group?.subject,
+    run && `运行 #${run.id}`,
+    run?.channel,
+    run && runChannels[run.channel],
+    run && runStatuses[run.status],
+    run?.error,
     ...item.files.map((f) => f.name),
   ].some((field) => field?.toLowerCase().includes(term))
 }
@@ -62,6 +88,22 @@ function groupTime(start: string, end: string) {
   if (dateFormat.format(from) !== dateFormat.format(to))
     return dateFormat.format(from) + ' ' + first + ' – ' + dateFormat.format(to) + ' ' + last
   return first === last ? first : first + ' – ' + last
+}
+
+function RunHeading({ run }: { run: AgentRun }) {
+  return (
+    <div className="history-run-heading">
+      <header>
+        <h3>{runChannels[run.channel] ?? run.channel}</h3>
+        <span>运行 #{run.id}</span>
+        <span className="record-state" data-status={run.status}>{runStatuses[run.status]}</span>
+        <time dateTime={run.started_at}>
+          {groupTime(run.started_at, run.finished_at ?? run.started_at)}
+        </time>
+      </header>
+      {run.error && <p className="history-error">{run.error}</p>}
+    </div>
+  )
 }
 
 function GroupRecord({
@@ -144,18 +186,21 @@ function HistoryRecords({
 } & ReturnType<typeof useHistoryPages>) {
   const rows = []
   let previousDay: string | null = null
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const stamp = item.occurred_at && new Date(item.occurred_at)
     const date = stamp && Number.isFinite(stamp.getTime()) ? stamp : null
-    const day = date ? dateFormat.format(date) : null
-    rows.push({ item, date, heading: day !== previousDay ? day : null })
+    const groupDate = item.run ? new Date(item.run.started_at) : date
+    const day = groupDate && Number.isFinite(+groupDate) ? dateFormat.format(groupDate) : null
+    const run = item.run?.id !== items[index - 1]?.run?.id ? item.run : undefined
+    rows.push({ item, date, run, heading: day !== previousDay ? day : null })
     if (day) previousDay = day
   }
   return (
     <ol className="history-records">
-      {rows.map(({ item, date, heading }) => (
+      {rows.map(({ item, date, run, heading }) => (
         <li key={item.id}>
           {heading && <h2>{heading}</h2>}
+          {run && <RunHeading run={run} />}
           {item.group ? (
             <GroupRecord item={item} pages={pages} read={read} term={term} />
           ) : (
@@ -167,7 +212,7 @@ function HistoryRecords({
                 </span>
                 {date ? (
                   <time dateTime={item.occurred_at ?? undefined}>{timeFormat.format(date)}</time>
-                ) : (
+                ) : !item.run && (
                   <span className="history-unknown-time">时间未记录</span>
                 )}
               </header>

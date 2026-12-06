@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 
 
 class SchemaManager:
@@ -24,29 +24,35 @@ class SchemaManager:
             if version == SCHEMA_VERSION:
                 self._ensure_perception_indexes(db)
                 return
-            if version in (41, 42):
+            if version in (41, 42, 43):
                 if version == 41:
                     self._migrate_41_to_42(db)
-                self._migrate_42_to_43(db)
+                if version <= 42:
+                    self._migrate_42_to_43(db)
                 self._ensure_perception_indexes(db)
-                db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-                return
-            if version or db.execute(
+            elif version or db.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1"
             ).fetchone():
                 raise EventError(
                     f"Unsupported database version {version}, expected {SCHEMA_VERSION}"
                 )
-            schema = files(__package__).joinpath("schema.sql").read_text(encoding="utf-8")
-            statement = ""
-            for line in schema.splitlines(keepends=True):
-                statement += line
-                if line.rstrip().endswith(";") and sqlite3.complete_statement(statement):
-                    db.execute(statement)
-                    statement = ""
-            if statement.strip():
-                raise EventError("Incomplete database schema")
+            else:
+                self._apply_schema(db, "schema.sql")
+            self._apply_schema(db, "agent_runs.sql")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    @staticmethod
+    def _apply_schema(db: sqlite3.Connection, filename: str) -> None:
+        # executescript would commit the enclosing migration before executing the DDL.
+        schema = files(__package__).joinpath(filename).read_text(encoding="utf-8")
+        statement = ""
+        for line in schema.splitlines(keepends=True):
+            statement += line
+            if line.rstrip().endswith(";") and sqlite3.complete_statement(statement):
+                db.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise EventError("Incomplete database schema")
 
     @staticmethod
     def _ensure_perception_indexes(db: sqlite3.Connection) -> None:

@@ -1,5 +1,6 @@
 export type HistoryView =
-  'conversation' | 'notification' | 'perception' | 'slice' | 'chat' | 'timeline'
+  | 'conversation' | 'notification' | 'perception' | 'slice' | 'chat' | 'timeline'
+  | 'perceptionagent' | 'memoryagent'
 
 export type RecordType = 'sms' | 'call_log' | 'contacts' | 'notion' | 'recording_list' | 'document'
 export interface ImportedRecord {
@@ -42,6 +43,14 @@ export interface ScreenshotGroup {
   frame_count: number
   change_count: number
 }
+export interface AgentRun {
+  id: number
+  channel: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'deferred'
+  started_at: string
+  finished_at: string | null
+  error: string | null
+}
 export interface HistoryItem {
   id: string
   occurred_at: string | null
@@ -49,6 +58,7 @@ export interface HistoryItem {
   source: string
   text: string
   files: HistoryFile[]
+  run?: AgentRun
   raw?: Record<string, unknown>
   filter_result?: 'filtered' | 'partial' | 'kept' | 'unprojected'
   context_messages?: ContextMessageRef[]

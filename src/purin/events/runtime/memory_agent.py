@@ -8,6 +8,7 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from purin.agent import (
+    AgentEvent,
     AgentRunner,
     Message,
     Model,
@@ -82,6 +83,7 @@ class MemoryAgentRunner:
         today: date,
         can_continue: Callable[[], bool] | None = None,
         allow_character_write: bool = False,
+        record_message: Callable[[Message], None] | None = None,
     ) -> RunResult:
         if channel not in {"conversation", "maintenance", "daily_behavior"} and channel not in {
             "record:sms", "record:call_log", "record:contacts", "record:notion",
@@ -151,13 +153,38 @@ class MemoryAgentRunner:
             tool_timeout=30,
             transform_context=before_model,
         )
-        result = await runner.run(
-            "整理本批资料；若没有可长期保留的新事实，可以不写入。",
-            references=(
-                UserMessage(memory.text), UserMessage("近期审计日志：\n" + audit),
-                UserMessage(evidence),
-            ),
-        )
+        recorded = 0
+        retry_recording = False
+
+        def observe(event: AgentEvent) -> None:
+            nonlocal recorded, retry_recording
+            if event.type != "message_end" or event.message is None or retry_recording:
+                return
+            assert record_message is not None
+            try:
+                record_message(event.message)
+            except Exception:
+                # Runner isolates listener errors. Retry the missing tail in order at exit.
+                retry_recording = True
+                raise
+            recorded += 1
+
+        if record_message is not None:
+            runner.subscribe(observe)
+        try:
+            result = await runner.run(
+                UserMessage(
+                    "整理本批资料；若没有可长期保留的新事实，可以不写入。", origin="整理指令"
+                ),
+                references=(
+                    UserMessage(memory.text), UserMessage("近期审计日志：\n" + audit),
+                    UserMessage(evidence),
+                ),
+            )
+        finally:
+            if retry_recording and record_message is not None:
+                for message in runner.state.messages[recorded:]:
+                    record_message(message)
         check()
         if blocked:
             raise MemoryDeferred("Foreground conversation interrupted memory work")

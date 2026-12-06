@@ -141,6 +141,13 @@ class SessionStore:
                 if row["owner_id"] != owner_id or self._owner != owner_id:
                     raise SchedulerBusyError("Another scheduler owns this database")
             else:
+                # Both background workers belong to this scheduler. A new lease recovers
+                # attempts left open by a process that stopped between transcript writes.
+                self._store._connection.execute(
+                    "UPDATE agent_runs SET status='cancelled',finished_at=?,error=? "
+                    "WHERE status='running'",
+                    (timestamp_text(self._store.now_utc()), "上一次调度中断"),
+                )
                 # 运行到一半的工具可能已产生外部效果，不自动重放遗留任务。
                 leaders = self._store._connection.execute(
                     "SELECT job_id FROM dispatch_jobs WHERE status='running' AND run_id=job_id"

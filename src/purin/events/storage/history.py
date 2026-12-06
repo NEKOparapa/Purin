@@ -31,7 +31,12 @@ from purin.events.storage.perception_trace import (
 
 type Position = tuple[int, int, int]
 _MAX = 2**63 - 1
+_AGENT_VIEWS = {
+    "perceptionagent": ("perception", "感知 Agent"),
+    "memoryagent": ("memory", "记忆 Agent"),
+}
 _VIEWS = {
+    *_AGENT_VIEWS,
     "conversation",
     "notification",
     "perception",
@@ -77,6 +82,15 @@ class ContextWrite(TypedDict):
     covered_until: str | None
 
 
+class AgentRunInfo(TypedDict):
+    id: int
+    channel: str
+    status: str
+    started_at: str
+    finished_at: str | None
+    error: str | None
+
+
 @dataclass(frozen=True)
 class HistoryItem:
     id: str
@@ -100,6 +114,7 @@ class HistoryItem:
     processing: str | None = None
     merged_summary: MergedSummary | None = None
     context_write: ContextWrite | None = None
+    run: AgentRunInfo | None = None
 
 
 def _dialogue(
@@ -154,6 +169,8 @@ def browse(
         records = _merged(db, conversation, position, limit + 1)
     elif view == "chat":
         records = _session(db, conversation, position)
+    elif view in _AGENT_VIEWS:
+        records = _agent_history(db, user, view, position)
     else:
         records = _journal(db, user, conversation, view, position, limit + 1, grouped, policy)
     items: list[HistoryItem] = []
@@ -268,7 +285,44 @@ def _session(
             yield (seq, index, 0), row
 
 
-def _message(id_: str, msg: dict[str, Any]) -> HistoryItem:
+def _agent_history(
+    db: sqlite3.Connection, user: str, view: str, before: Position
+) -> Iterator[tuple[Position, HistoryItem]]:
+    agent, label = _AGENT_VIEWS[view]
+    runs = db.execute(
+        "SELECT id,channel,status,started_at,finished_at,error FROM agent_runs "
+        "WHERE user_id=? AND agent=? AND id<=? ORDER BY id DESC",
+        (user, agent, before[0]),
+    )
+    for run_id, channel, status, started, finished, error in runs:
+        run = AgentRunInfo(
+            id=run_id, channel=channel, status=status, started_at=started,
+            finished_at=finished, error=error,
+        )
+        messages = db.execute(
+            "SELECT seq,occurred_at,message FROM agent_run_messages "
+            "WHERE run_id=? AND seq<? ORDER BY seq DESC",
+            (run_id, before[1] if run_id == before[0] else _MAX),
+        )
+        empty = True
+        for seq, at, payload in messages:
+            empty = False
+            msg = json.loads(payload)
+            item = _message(f"agent-run-{run_id}-{seq}", msg, assistant=label, user="任务输入")
+            if msg.get("is_error"):
+                item = replace(item, source=item.source + "（失败）")
+            yield (run_id, seq, 0), replace(item, occurred_at=at, run=run)
+        # Expose attempts that finished or failed before producing their first message.
+        # When resuming within a run, its earlier messages may simply be exhausted.
+        if empty and run_id != before[0]:
+            yield (run_id, 0, 0), HistoryItem(
+                f"agent-run-{run_id}-0", "event", label, started, "", run=run,
+            )
+
+
+def _message(
+    id_: str, msg: dict[str, Any], *, assistant: str = "主 Agent", user: str = "用户原话"
+) -> HistoryItem:
     role = msg["role"]
     if role == "tool":
         return HistoryItem(id_, role, f"工具 · {msg['name']}", None, msg["content"])
@@ -278,7 +332,7 @@ def _message(id_: str, msg: dict[str, Any]) -> HistoryItem:
         for call in msg.get("tool_calls", []):
             args = json.dumps(call["arguments"], ensure_ascii=False)
             parts.append(f"{call['name']}({args})")
-        return HistoryItem(id_, role, "主 Agent", None, "\n".join(parts))
+        return HistoryItem(id_, role, assistant, None, "\n".join(parts))
     timestamp = msg.get("timestamp")
     # Some timeline envelopes include the end of a range and validity notes after the ISO instant.
     when = re.split(r" 至 |（", timestamp, maxsplit=1)[0] if timestamp else None
@@ -287,7 +341,7 @@ def _message(id_: str, msg: dict[str, Any]) -> HistoryItem:
             when = timestamp_text(datetime.fromisoformat(when))
         except ValueError:
             when = None
-    return HistoryItem(id_, role, msg.get("origin") or "用户原话", when, text)
+    return HistoryItem(id_, role, msg.get("origin") or user, when, text)
 
 
 def _journal(
