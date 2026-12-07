@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import logging
 import math
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
 from copy import deepcopy
@@ -37,6 +38,11 @@ _WORKER_RESTART_DELAY = 5.0
 type RunnerFactory = Callable[[str], AgentRunner]
 
 
+def _sqlite_busy(error: sqlite3.OperationalError) -> bool:
+    code = getattr(error, "sqlite_errorcode", 0)
+    return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimeEvent:
     """为 Runner 的流式事件补充持久化任务及会话标识。"""
@@ -49,6 +55,15 @@ class RuntimeEvent:
 
 
 type RuntimeListener = Callable[[RuntimeEvent], Awaitable[None] | None]
+
+
+@dataclass(slots=True)
+class _PendingFailure:
+    error: str
+    messages: tuple[Message, ...] = ()
+    interrupted: bool = False
+    retry_at: float = 0.0
+    retry_delay: float = 0.1
 
 
 class RunScheduler:
@@ -122,6 +137,7 @@ class RunScheduler:
         self._owner_id = f"scheduler_{uuid4().hex}"
         self._runners: dict[str, AgentRunner] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
+        self._pending_failures: dict[str, _PendingFailure] = {}
         self._input_signals: dict[str, asyncio.Event] = {}
         self._active_conversations: set[str] = set()
         self._listeners: list[RuntimeListener] = []
@@ -212,7 +228,7 @@ class RunScheduler:
 
     async def _dispatch(self) -> None:
         loop = asyncio.get_running_loop()
-        next_heartbeat = loop.time() + self.lease_seconds / 3
+        last_heartbeat = loop.time()
         background: list[asyncio.Task[None]] = []
         if self.memory_worker is not None and self.memory_worker.vaults:
             background.append(asyncio.create_task(
@@ -233,62 +249,20 @@ class RunScheduler:
         try:
             while not self._stopping:
                 self._wake.clear()
-                if loop.time() >= next_heartbeat:
-                    self.store.sessions.heartbeat_scheduler(
-                        self._owner_id, lease_seconds=self.lease_seconds
-                    )
-                    next_heartbeat = loop.time() + self.lease_seconds / 3
-                self.store.schedules.dispatch_due_schedules(
-                    limit=32,
-                    owner_id=self._owner_id,
-                    notification_targets=self.notification_targets,
-                )
-                if self.store.sessions.expire_unread_jobs(owner_id=self._owner_id):
-                    self._changed.set()
-                for run_id, signal in self._input_signals.items():
-                    if not signal.is_set() and self.store.sessions.has_pending_inputs(run_id):
-                        signal.set()
-                if self._slice_task is not None and self._slice_task.done():
-                    # A cancelled slice task leaves its input pending. Only cancelling
-                    # the dispatcher itself should initiate service shutdown.
-                    if not self._slice_task.cancelled():
-                        self._slice_task.result()
-                    self._slice_task = None
-                if (
-                    self.slice_processor is not None
-                    and self._slice_task is None
-                    and self.store.slices.pending_slices(limit=1)
-                ):
-                    self._slice_task = asyncio.create_task(
-                        self._process_slices(), name="purin-slice-processing"
-                    )
-                while len(self._workers) < self.max_concurrency:
-                    job = self.store.sessions.claim_next(
-                        excluded_conversations=tuple(self._active_conversations),
-                        owner_id=self._owner_id,
-                        defer_input=True,
-                        expire_unread=False,
-                    )
-                    if job is None:
-                        break
-                    self._active_conversations.add(job.conversation_id)
-                    self._workers[job.job_id] = asyncio.create_task(
-                        self._execute(job), name=f"purin-event-{job.job_id}"
-                    )
-                if self._delivery is not None and self._delivery.done():
-                    try:
-                        self._delivery.result()
-                    except asyncio.CancelledError:
-                        pass
-                    except Exception as exc:
-                        logger.error(
-                            "设备投递失败，持久化输出仍可重试",
-                            extra={"error_type": type(exc).__name__},
+                try:
+                    if loop.time() - last_heartbeat >= self.lease_seconds / 3:
+                        self.store.sessions.heartbeat_scheduler(
+                            self._owner_id, lease_seconds=self.lease_seconds
                         )
-                    self._delivery = None
-                if self._delivery is None and loop.time() >= self._next_delivery_at:
-                    self._delivery = self._spawn_delivery()
-                    self._next_delivery_at = loop.time() + self.delivery_retry_interval
+                        last_heartbeat = loop.time()
+                    self._dispatch_ready(loop)
+                except sqlite3.OperationalError as exc:
+                    # A separate writer can hold SQLite across multiple polls, including
+                    # the next heartbeat. Only wait while our last lease can still be valid.
+                    if not _sqlite_busy(exc) or loop.time() - last_heartbeat >= self.lease_seconds:
+                        raise
+                    await asyncio.sleep(min(0.1, self.poll_interval))
+                    continue
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=self.poll_interval)
                 except TimeoutError:
@@ -318,27 +292,87 @@ class RunScheduler:
             await asyncio.gather(*background, return_exceptions=True)
             # 尚未进入协程的任务被取消时不会执行自身 finally，显式收尾其记录。
             for job_id in owned_job_ids:
-                if self.store.sessions.get_job(job_id).status == "running":
-                    try:
-                        self.store.sessions.fail_job(
-                            job_id,
-                            "Scheduler stopped before execution completed",
-                            interrupted=True,
-                            owner_id=self._owner_id,
-                        )
-                    except Exception as exc:
-                        logger.error(
-                            "中断记录等待租约接管恢复",
-                            extra={"job_id": job_id, "error_type": type(exc).__name__},
-                        )
+                self._pending_failures.setdefault(job_id, _PendingFailure(
+                    "Scheduler stopped before execution completed", interrupted=True,
+                ))
+            for job_id, failure in self._pending_failures.items():
+                try:
+                    self._commit_failure(job_id, failure)
+                except Exception as exc:
+                    logger.error(
+                        "中断记录等待租约接管恢复",
+                        extra={"job_id": job_id, "error_type": type(exc).__name__},
+                    )
+            self._pending_failures.clear()
             self._workers.clear()
             self._active_conversations.clear()
             await asyncio.gather(*deliveries, return_exceptions=True)
             self._deliveries.clear()
             if self._unsubscribe is not None:
                 self._unsubscribe()
-            self.store.sessions.release_scheduler(self._owner_id)
+            try:
+                self.store.sessions.release_scheduler(self._owner_id)
+            except sqlite3.OperationalError as exc:
+                if not _sqlite_busy(exc):
+                    raise
+                logger.warning("无法释放调度租约，等待其过期")
+            finally:
+                self._changed.set()
+
+    def _dispatch_ready(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._settle_pending_failures()
+        self.store.schedules.dispatch_due_schedules(
+            limit=32,
+            owner_id=self._owner_id,
+            notification_targets=self.notification_targets,
+        )
+        if self.store.sessions.expire_unread_jobs(owner_id=self._owner_id):
             self._changed.set()
+        for run_id, signal in self._input_signals.items():
+            if not signal.is_set() and self.store.sessions.has_pending_inputs(run_id):
+                signal.set()
+        if self._slice_task is not None and self._slice_task.done():
+            # A cancelled slice task leaves its input pending. Only cancelling
+            # the dispatcher itself should initiate service shutdown.
+            finished = self._slice_task
+            self._slice_task = None
+            if not finished.cancelled():
+                finished.result()
+        if (
+            self.slice_processor is not None
+            and self._slice_task is None
+            and self.store.slices.pending_slices(limit=1)
+        ):
+            self._slice_task = asyncio.create_task(
+                self._process_slices(), name="purin-slice-processing"
+            )
+        while len(self._workers) < self.max_concurrency:
+            job = self.store.sessions.claim_next(
+                excluded_conversations=tuple(self._active_conversations),
+                owner_id=self._owner_id,
+                defer_input=True,
+                expire_unread=False,
+            )
+            if job is None:
+                break
+            self._active_conversations.add(job.conversation_id)
+            self._workers[job.job_id] = asyncio.create_task(
+                self._execute(job), name=f"purin-event-{job.job_id}"
+            )
+        if self._delivery is not None and self._delivery.done():
+            try:
+                self._delivery.result()
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                logger.error(
+                    "设备投递失败，持久化输出仍可重试",
+                    extra={"error_type": type(exc).__name__},
+                )
+            self._delivery = None
+        if self._delivery is None and loop.time() >= self._next_delivery_at:
+            self._delivery = self._spawn_delivery()
+            self._next_delivery_at = loop.time() + self.delivery_retry_interval
 
     async def _supervise_worker(self, agent: str, run: Callable[[], Awaitable[None]]) -> None:
         token = self._managed.set(True)
@@ -503,8 +537,7 @@ class RunScheduler:
             logger.info("事件任务完成")
         except asyncio.CancelledError:
             logger.info("事件任务已取消")
-            self._record_failure(
-                job,
+            self._pending_failures[job.job_id] = _PendingFailure(
                 "Execution cancelled; inspect side effects before retrying",
                 tuple(captured),
                 interrupted=True,
@@ -512,7 +545,9 @@ class RunScheduler:
             raise
         except Exception as exc:
             logger.warning("事件任务失败", extra={"error_type": type(exc).__name__})
-            self._record_failure(job, f"{type(exc).__name__}: {exc}", tuple(captured))
+            self._pending_failures[job.job_id] = _PendingFailure(
+                f"{type(exc).__name__}: {exc}", tuple(captured)
+            )
         finally:
             if unsubscribe is not None:
                 unsubscribe()
@@ -523,38 +558,47 @@ class RunScheduler:
             self._memory_character_write.set(False)
             self.wakeup()
 
-    def _record_failure(
-        self,
-        job: JobRecord,
-        error: str,
-        messages: tuple[Message, ...],
-        *,
-        interrupted: bool = False,
-    ) -> None:
+    def _commit_failure(self, job_id: str, failure: _PendingFailure) -> None:
+        if self.store.sessions.get_job(job_id).status != "running":
+            return
         try:
-            if self.store.sessions.get_job(job.job_id).status != "running":
-                return
-            try:
-                self.store.sessions.fail_job(
-                    job.job_id,
-                    error,
-                    messages=messages,
-                    interrupted=interrupted,
-                    owner_id=self._owner_id,
-                )
-            except (EventError, TypeError, ValueError) as exc:
-                # 非法服务商元数据或被回调打断的转录不能让会话永久停在 running。
-                self.store.sessions.fail_job(
-                    job.job_id,
-                    f"{error}; execution transcript could not be saved: {exc}",
-                    interrupted=interrupted,
-                    owner_id=self._owner_id,
-                )
-        except Exception as exc:
-            logger.error(
-                "任务失败状态无法提交，等待租约接管恢复",
-                extra={"job_id": job.job_id, "error_type": type(exc).__name__},
+            self.store.sessions.fail_job(
+                job_id, failure.error, messages=failure.messages,
+                interrupted=failure.interrupted, owner_id=self._owner_id,
             )
+        except (EventError, TypeError, ValueError) as exc:
+            # 非法服务商元数据或被回调打断的转录不能让会话永久停在 running。
+            self.store.sessions.fail_job(
+                job_id, f"{failure.error}; execution transcript could not be saved: {exc}",
+                interrupted=failure.interrupted, owner_id=self._owner_id,
+            )
+
+    def _settle_pending_failures(self) -> None:
+        """Retry only the terminal write; the database blocks new runs for this conversation."""
+        loop = asyncio.get_running_loop()
+        for job_id, failure in tuple(self._pending_failures.items()):
+            if loop.time() < failure.retry_at:
+                continue
+            try:
+                self._commit_failure(job_id, failure)
+            except sqlite3.OperationalError as exc:
+                if _sqlite_busy(exc):
+                    # Pause the whole dispatch pass while SQLite has another writer.
+                    raise
+                code = getattr(exc, "sqlite_errorcode", None)
+                if code is not None and (code & 0xFF) not in (
+                    sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
+                ):
+                    raise
+                failure.retry_at = loop.time() + failure.retry_delay
+                failure.retry_delay = min(5.0, failure.retry_delay * 2)
+                logger.warning(
+                    "任务终态写入失败，稍后重试",
+                    extra={"job_id": job_id, "error_type": type(exc).__name__},
+                )
+            else:
+                del self._pending_failures[job_id]
+                self._changed.set()
 
     def _ensure_running(self) -> None:
         if self._dispatcher is None or self._dispatcher.done() or self._stopping:
@@ -594,6 +638,7 @@ class RunScheduler:
     def _is_idle(self) -> bool:
         return (
             not self._workers
+            and not self._pending_failures
             and not self.store.sessions.has_runnable_jobs()
             and not self.store.schedules.has_due_schedules()
         )
