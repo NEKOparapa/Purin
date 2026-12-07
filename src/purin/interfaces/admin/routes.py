@@ -27,7 +27,7 @@ _MEMORY = "/admin/memory"
 _RECORDS = "/admin/records"
 _SETTINGS = "/admin/settings"
 _RECORD_VIEWS = {
-    "chat": "对话历史",
+    "chat": "主agent运行",
     "perceptionagent": "感知 Agent 运行",
     "memoryagent": "记忆 Agent 运行",
     "conversation": "交流层",

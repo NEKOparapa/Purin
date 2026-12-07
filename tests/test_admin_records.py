@@ -72,6 +72,10 @@ async def check_history_scopes(tmp_path: Path) -> None:
             assert login.status == 303
             # TestServer uses HTTP behind the simulated TLS proxy, so forward the Secure cookie.
             admin = {**proxy, "Cookie": login.cookies.output(header="", attrs=[]).strip()}
+            records = await client.get("/admin/records?conversation=second", headers=admin)
+            assert records.status == 200
+            navigation = await records.text()
+            assert 'data-view="chat"' in navigation and "主agent运行" in navigation
             selected = await client.get(admin_path, headers=admin)
             assert selected.status == 200
             assert [row["text"] for row in (await selected.json())["items"]] == ["bob"]
