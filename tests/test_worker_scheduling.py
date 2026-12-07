@@ -153,7 +153,10 @@ def test_ingress_wakes_only_the_matching_worker_and_account(tmp_path: Path) -> N
                 )
                 accepted = await records.submit(batch)
                 assert accepted.accepted_items == 1
-                assert await records.submit(batch) == accepted
+                # The worker can advance processing while a retry is being prepared.
+                retry = await records.submit(batch)
+                assert retry.batch_id == accepted.batch_id
+                assert retry == store.records.get("alpha", accepted.batch_id)
                 duplicate = await records.submit(batch.model_copy(update={"batch_id": "repeat"}))
                 assert duplicate.deduplicated_items == 1
                 signals.assert_called_once_with("record", "alpha")

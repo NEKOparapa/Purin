@@ -1,13 +1,16 @@
 """User-scoped historical records, independent of the live event timeline."""
 
+import asyncio
 import hashlib
 import json
 import os
 import re
 import sqlite3
-import tempfile
 from collections.abc import Callable, Sequence
+from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched, chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, get_args
 from uuid import uuid4
@@ -23,8 +26,9 @@ from pydantic import (
     model_validator,
 )
 
-from purin.events.core.types import EventError
+from purin.events.core.types import Device, EventError
 from purin.events.storage.codec import encode_json
+from purin.events.storage.record_payloads import PayloadAttempt, payload_path
 
 if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
@@ -133,24 +137,62 @@ def _item(row: sqlite3.Row) -> RecordItem:
     return RecordItem.model_validate({key: row[key] for key in RecordItem.model_fields})
 
 
-def _safe_component(value: str) -> str:
-    # Identifiers are opaque, never paths. Encoding every unsafe identifier also avoids
-    # Windows device names, ADS, traversal and collisions introduced by sanitization.
-    if (
-        re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value)
-        and value.upper()
-        not in {
-            "CON",
-            "PRN",
-            "AUX",
-            "NUL",
-            *(f"COM{i}" for i in range(10)),
-            *(f"LPT{i}" for i in range(10)),
-        }
-        and not value.startswith("hash_")
-    ):
-        return value
-    return "hash_" + hashlib.sha256(value.encode()).hexdigest()
+@dataclass(frozen=True, slots=True)
+class _PreparedBatch:
+    id: str
+    record_type: RecordType
+    source: str
+    digest: str
+    rows: list[tuple[str | None, ...]]
+    payloads: dict[str, bytes]
+
+
+def _prepare(batch: RecordBatchInput, prefix: str) -> _PreparedBatch:
+    # Validate a snapshot: frozen Pydantic models may contain mutable nested JSON.
+    batch = RecordBatchInput.model_validate(batch.model_dump())
+    request = encode_json(batch.model_dump(mode="json", exclude={"batch_id"})).encode()
+    if len(request) > MAX_BATCH_BYTES:
+        raise ValueError("Record batch exceeds 16 MiB")
+    batch_id = batch.batch_id or "rec_batch_" + uuid4().hex
+    rows: list[tuple[str | None, ...]] = []
+    payloads: dict[str, bytes] = {}
+    for item in batch.items:
+        content = encode_json(item.content)
+        raw = content.encode()
+        # The version includes time and title; identical texts can describe different events.
+        version = encode_json(item.model_dump(mode="json", exclude={"external_id"})).encode()
+        external = item.external_id
+        relative = None
+        if len(raw) > INLINE_BYTES:
+            name = hashlib.sha256(raw).hexdigest() + ".json"
+            relative = f"{prefix}/{name}"
+            payloads[name] = raw
+        rows.append((
+            "rec_" + uuid4().hex, external, hashlib.sha256(version).hexdigest(),
+            "external:" + external if external else "content", item.occurred_at.isoformat(),
+            item.title, None if relative else content, relative,
+        ))
+    return _PreparedBatch(
+        batch_id, batch.record_type, batch.source_name,
+        hashlib.sha256(request).hexdigest(), rows, payloads,
+    )
+
+
+async def _file_io[T](
+    operation: Callable[..., T], *args: object,
+) -> T:
+    # On cancellation, wait for the file handle to settle before cleaning the attempt.
+    task = asyncio.create_task(asyncio.to_thread(operation, *args))
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    result = task.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 class RecordStore:
@@ -158,144 +200,179 @@ class RecordStore:
         self._store = store
         self._db = store._connection
         self.directory = directory.absolute()
+        database = store._database_path
+        identity = os.path.normcase(str(database.resolve())) if database else uuid4().hex
+        self._namespace = "imports_" + hashlib.sha256(identity.encode()).hexdigest()
 
-    def _path(self, relative: str, *, create_parent: bool = False) -> Path:
-        parts = relative.split("/")
-        if len(parts) != 3 or any(not re.fullmatch(r"[A-Za-z0-9_.-]+", p) for p in parts):
-            raise EventError("Invalid record payload path")
-        if any(p.startswith(".") for p in parts):
-            raise EventError("Invalid record payload path")
-        # Reject links in both the configured root and all descendants before any mkdir/read.
-        for ancestor in (*reversed(self.directory.parents), self.directory):
-            if ancestor.is_symlink() or ancestor.is_junction():
-                raise EventError("Record storage cannot contain symbolic links")
-        target = self.directory.joinpath(*parts)
-        for parent in (target.parent.parent, target.parent, target):
-            if parent.is_symlink() or parent.is_junction():
-                raise EventError("Record storage cannot contain symbolic links")
-        if not target.resolve().is_relative_to(self.directory.resolve()):
-            raise EventError("Record payload escaped storage")
-        if create_parent:
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        return target
+    def _attempt(self) -> PayloadAttempt:
+        return PayloadAttempt(self.directory, f"{self._namespace}/{uuid4().hex}")
 
-    def _write_payload(self, relative: str, raw: bytes) -> None:
-        target = self._path(relative, create_parent=True)
-        fd, name = tempfile.mkstemp(prefix=".record-", dir=target.parent)
+    @staticmethod
+    def _existing(
+        db: sqlite3.Connection, device_id: str, batch: _PreparedBatch,
+    ) -> tuple[str, RecordBatch | None]:
+        row = db.execute("SELECT data FROM devices WHERE device_id=?", (device_id,)).fetchone()
+        if row is None:
+            raise EventError(f"Unknown device: {device_id}")
+        device = Device.model_validate_json(row[0])
+        if "record" not in device.allowed_layers:
+            raise EventError("Device is not allowed to import records")
+        row = db.execute("SELECT * FROM record_batches WHERE batch_id=?", (batch.id,)).fetchone()
+        if row is None:
+            return device.user_id, None
+        if (row["user_id"], row["device_id"], row["request_sha256"]) != (
+            device.user_id, device_id, batch.digest,
+        ):
+            raise RecordConflict("Record batch id conflicts with a previous import")
+        return device.user_id, _batch(row)
+
+    @staticmethod
+    def _references(db: sqlite3.Connection, attempt: PayloadAttempt) -> set[str]:
+        return {row[0] for row in db.execute(
+            "SELECT DISTINCT payload_path FROM record_items WHERE payload_path GLOB ?",
+            (f"{attempt.prefix}/*",),
+        )}
+
+    def _commit(
+        self, db: sqlite3.Connection, device_id: str, batch: _PreparedBatch, now: str,
+    ) -> tuple[RecordBatch, set[str], bool]:
+        # Only SQL runs inside the write transaction. The unique index resolves
+        # both duplicates inside this upload and races with another importer.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            user, existing = self._existing(db, device_id, batch)
+            if existing is not None:
+                return existing, set(), False
+            db.execute(
+                "INSERT INTO record_batches(batch_id,user_id,device_id,record_type,source_name,"
+                "request_sha256,status,total_items,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,'queued',?,?,?)",
+                (batch.id, user, device_id, batch.record_type, batch.source, batch.digest,
+                 len(batch.rows), now, now),
+            )
+            inserted = 0
+            paths: set[str] = set()
+            for rows in batched(batch.rows, 100):
+                # Stay below SQLite's historical 999-parameter limit. RETURNING gives
+                # this attempt's exact referenced files, including partially deduplicated batches.
+                values = ",".join(["(?,?,?,?,?,?,?,?)"] * len(rows))
+                added = db.execute(
+                    "WITH incoming(item_id,external_id,content_sha256,dedup_key,occurred_at,"
+                    f"title,payload_json,payload_path) AS (VALUES {values}) "
+                    "INSERT INTO record_items(batch_id,user_id,record_type,source_name,received_at,"
+                    "item_id,external_id,content_sha256,dedup_key,occurred_at,title,payload_json,"
+                    "payload_path,status) SELECT ?,?,?,?,?,incoming.*,'pending' "
+                    "FROM incoming WHERE true ON CONFLICT(user_id,record_type,source_name,"
+                    "dedup_key,content_sha256) DO NOTHING RETURNING payload_path",
+                    (*chain.from_iterable(rows), batch.id, user, batch.record_type, batch.source,
+                     now),
+                ).fetchall()
+                inserted += len(added)
+                paths.update(row[0] for row in added if row[0] is not None)
+            row = db.execute(
+                "UPDATE record_batches SET accepted_items=?,deduplicated_items=?,status=? "
+                "WHERE batch_id=? RETURNING *",
+                (inserted, len(batch.rows) - inserted, "queued" if inserted else "completed",
+                 batch.id),
+            ).fetchone()
+            return _batch(row), paths, bool(inserted)
+
+    def _import(
+        self, db: sqlite3.Connection, device_id: str, batch: RecordBatchInput, now: str,
+        on_new_records: Callable[[str], None] | None,
+    ) -> RecordBatch:
+        attempt = self._attempt()
+        prepared = _prepare(batch, attempt.prefix)
+        _, result = self._existing(db, device_id, prepared)
+        if result is not None:
+            return result
+        kept: set[str] | None = None
         try:
-            with os.fdopen(fd, "wb") as output:
-                output.write(raw)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(name, self._path(relative))
+            if prepared.payloads:
+                attempt.stage(prepared.payloads)
+            result, kept, inserted = self._commit(db, device_id, prepared, now)
+            if inserted and on_new_records is not None:
+                on_new_records(result.user_id)
+            return result
         finally:
-            Path(name).unlink(missing_ok=True)
+            if attempt.lock is not None:
+                try:
+                    # An interrupted or ambiguous commit must consult SQLite. If that
+                    # query also fails, retain the manifest for startup recovery.
+                    attempt.finish(self._references(db, attempt) if kept is None else kept)
+                finally:
+                    attempt.release()
 
     def submit(
         self, device_id: str, batch: RecordBatchInput,
         *, on_new_records: Callable[[str], None] | None = None,
     ) -> RecordBatch:
-        batch = RecordBatchInput.model_validate(batch.model_dump())
-        request = encode_json(batch.model_dump(mode="json", exclude={"batch_id"}))
-        if len(request.encode("utf-8")) > MAX_BATCH_BYTES:
-            raise ValueError("Record batch exceeds 16 MiB")
-        digest = hashlib.sha256(request.encode("utf-8")).hexdigest()
-        batch_id = batch.batch_id or "rec_batch_" + uuid4().hex
-        with self._store._transaction():
-            device = self._store.get_device(device_id)
-            if "record" not in device.allowed_layers:
-                raise EventError("Device is not allowed to import records")
-            existing = self._db.execute(
-                "SELECT * FROM record_batches WHERE batch_id=?", (batch_id,)
-            ).fetchone()
-            if existing is not None:
-                if (existing["user_id"], existing["device_id"], existing["request_sha256"]) != (
-                    device.user_id,
-                    device_id,
-                    digest,
-                ):
-                    raise RecordConflict("Record batch id conflicts with a previous import")
-                return _batch(existing)
-            now = self._store.now_utc().isoformat()
-            self._db.execute(
-                "INSERT INTO record_batches(batch_id,user_id,device_id,record_type,source_name,"
-                "request_sha256,status,total_items,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,'queued',?,?,?)",
-                (
-                    batch_id,
-                    device.user_id,
-                    device_id,
-                    batch.record_type,
-                    batch.source_name,
-                    digest,
-                    len(batch.items),
-                    now,
-                    now,
-                ),
-            )
-            accepted = 0
-            for item in batch.items:
-                raw = encode_json(item.content).encode("utf-8")
-                # Include provenance time/title in the version hash, otherwise identical SMS
-                # bodies at different times or retitled documents would disappear silently.
-                content_hash = hashlib.sha256(
-                    encode_json(item.model_dump(mode="json", exclude={"external_id"})).encode(
-                        "utf-8"
-                    )
-                ).hexdigest()
-                key = "external:" + item.external_id if item.external_id else "content"
-                old = self._db.execute(
-                    "SELECT 1 FROM record_items WHERE user_id=? AND record_type=? "
-                    "AND source_name=? AND dedup_key=? AND content_sha256=?",
-                    (device.user_id, batch.record_type, batch.source_name, key, content_hash),
-                ).fetchone()
-                if old is not None:
-                    continue
-                relative = None
-                if len(raw) > INLINE_BYTES:
-                    relative = "/".join(
-                        (
-                            _safe_component(device.user_id),
-                            _safe_component(batch_id),
-                            hashlib.sha256(raw).hexdigest() + ".json",
-                        )
-                    )
-                    self._write_payload(relative, raw)
-                self._db.execute(
-                    "INSERT INTO record_items(item_id,batch_id,user_id,record_type,source_name,"
-                    "external_id,content_sha256,dedup_key,occurred_at,received_at,title,payload_json,"
-                    "payload_path,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')",
-                    (
-                        "rec_" + uuid4().hex,
-                        batch_id,
-                        device.user_id,
-                        batch.record_type,
-                        batch.source_name,
-                        item.external_id,
-                        content_hash,
-                        key,
-                        item.occurred_at.isoformat(),
-                        now,
-                        item.title,
-                        raw.decode("utf-8") if relative is None else None,
-                        relative,
-                    ),
-                )
-                accepted += 1
-            self._db.execute(
-                "UPDATE record_batches SET accepted_items=?,deduplicated_items=?,status=? "
-                "WHERE batch_id=?",
-                (
-                    accepted,
-                    len(batch.items) - accepted,
-                    "queued" if accepted else "completed",
-                    batch_id,
-                ),
-            )
-            result = self.get(device.user_id, batch_id)
-        if accepted and on_new_records is not None:
-            on_new_records(result.user_id)
-        return result
+        """Synchronous entry for callers outside the HTTP event loop."""
+        self._store._ensure_open()
+        return self._import(self._db, device_id, batch, self._store.now_utc().isoformat(),
+                            on_new_records)
+
+    async def submit_async(
+        self, device_id: str, batch: RecordBatchInput,
+        *, on_new_records: Callable[[str], None] | None = None,
+    ) -> RecordBatch:
+        self._store._ensure_open()
+        database = self._store._database_path
+        now = self._store.now_utc().isoformat()
+        if database is not None:
+            loop = asyncio.get_running_loop()
+
+            def notify(user: str) -> None:
+                if on_new_records is not None:
+                    loop.call_soon_threadsafe(on_new_records, user)
+
+            def write() -> RecordBatch:
+                with closing(sqlite3.connect(
+                    database.as_uri() + "?mode=rw", uri=True, isolation_level=None,
+                )) as db:
+                    db.row_factory = sqlite3.Row
+                    db.execute("PRAGMA foreign_keys=ON")
+                    return self._import(db, device_id, batch, now, notify)
+
+            # Once the worker has started, let it settle its transaction and files
+            # even if the requesting client disconnects.
+            return await _file_io(write)
+
+        # Anonymous in-memory databases cannot be reopened by worker connections.
+        # Only the metadata transaction here needs the event loop's owning thread.
+        attempt = self._attempt()
+        prepared = await asyncio.to_thread(_prepare, batch, attempt.prefix)
+        _, result = self._existing(self._db, device_id, prepared)
+        if result is not None:
+            return result
+        kept: set[str] | None = None
+        try:
+            if prepared.payloads:
+                await _file_io(attempt.stage, prepared.payloads)
+            result, kept, inserted = self._commit(self._db, device_id, prepared, now)
+            if inserted and on_new_records is not None:
+                on_new_records(result.user_id)
+            return result
+        finally:
+            if attempt.lock is not None:
+                try:
+                    if kept is None:
+                        kept = self._references(self._db, attempt)
+                    await _file_io(attempt.finish, kept)
+                finally:
+                    attempt.release()
+
+    async def recover_payloads(self) -> None:
+        """Reconcile files left before, during, or just after an SQL commit."""
+        attempts = await asyncio.to_thread(
+            lambda: list(PayloadAttempt.pending(self.directory, self._namespace))
+        )
+        for attempt in attempts:
+            try:
+                if await _file_io(attempt.recover):
+                    await _file_io(attempt.finish, self._references(self._db, attempt))
+            finally:
+                attempt.release()
 
     def get(self, user_id: str, batch_id: str) -> RecordBatch:
         self._store._ensure_open()
@@ -395,7 +472,7 @@ class RecordStore:
         if row["payload_path"] is None:
             raw = row["payload_json"]
         else:
-            path = self._path(row["payload_path"])
+            path = payload_path(self.directory, row["payload_path"])
             with path.open("rb") as source:
                 data = source.read(MAX_BATCH_BYTES + 1)
             if (

@@ -85,7 +85,7 @@ class EventGateway:
                 )
 
     async def submit_records(self, device_id: str, batch: RecordBatchInput) -> RecordBatch:
-        return self.store.records.submit(
+        return await self.store.records.submit_async(
             device_id, batch, on_new_records=partial(self.wakeup, "record")
         )
 

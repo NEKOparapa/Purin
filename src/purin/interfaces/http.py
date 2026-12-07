@@ -282,6 +282,7 @@ class HTTPInterface:
         )
         app[HTTP_INTERFACE] = self
         app.on_startup.append(self.desktop_windows.recover)
+        app.on_startup.append(records.recover_payloads)
         app.cleanup_ctx.append(self.desktop_windows.lifetime)
         app.cleanup_ctx.append(self.geocoder.lifetime)
         app.cleanup_ctx.append(terminal_tools.lifetime)

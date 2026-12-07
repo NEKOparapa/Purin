@@ -1,5 +1,6 @@
 """Authenticated batch ingestion; historical records never enter the live timeline."""
 
+import asyncio
 import json
 
 from aiohttp import web
@@ -13,6 +14,15 @@ from purin.events.storage.repositories.records import (
 from .common import HTTP_INTERFACE, HTTPError, _json_pairs, _reject_constant
 
 routes = web.RouteTableDef()
+
+
+async def recover_payloads(app: web.Application) -> None:
+    await app[HTTP_INTERFACE].gateway.store.records.recover_payloads()
+
+
+def _parse(body: bytearray) -> RecordBatchInput:
+    content = json.loads(body, object_pairs_hook=_json_pairs, parse_constant=_reject_constant)
+    return RecordBatchInput.model_validate(content)
 
 
 @routes.post("/v1/records/batches")
@@ -35,8 +45,7 @@ async def submit_batch(request: web.Request) -> web.Response:
         if len(body) > MAX_BATCH_BYTES:
             raise HTTPError(413, "payload_too_large")
     try:
-        content = json.loads(body, object_pairs_hook=_json_pairs, parse_constant=_reject_constant)
-        batch = RecordBatchInput.model_validate(content)
+        batch = await asyncio.to_thread(_parse, body)
     except (ValueError, RecursionError):
         raise HTTPError(400, "invalid_record_batch") from None
     try:
