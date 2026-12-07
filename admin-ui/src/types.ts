@@ -87,25 +87,6 @@ export interface HistoryPage {
   next_cursor: string | null
 }
 
-export interface ConnectorCall {
-  id: string
-  connector_id: string
-  connector_name: string
-  tool_type: 'mcp' | 'device' | 'cli'
-  target: string
-  tool: string
-  arguments: Record<string, unknown>
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'timed_out' | 'expired'
-  output: string
-  error: string
-  exit_code: number | null
-  truncated: boolean
-  timeout_seconds: number | null
-  created_at: string
-  started_at: string | null
-  completed_at: string | null
-}
-
 export type ActivityLayer = 'perception' | 'slice'
 
 export interface ResultsPage<T> {

@@ -74,7 +74,7 @@ def _origin(user_id: str) -> Device:
 
 def _notice(row: sqlite3.Row, now: datetime, text: str | None = None) -> EventInput:
     if text is None:
-        text = f"远程调用 {row['id']} 已结束，详情见设备工具调用记录。"
+        text = f"远程调用 {row['id']} 已结束，可按 ID 查询回执。"
     return EventInput(
         device_id=_origin(row["user_id"]).device_id,
         conversation_id=row["conversation_id"],

@@ -12,10 +12,47 @@ from purin.agent.tools.connectors.device_arguments import validate_device_argume
 from purin.agent.tools.connectors.device_calls import DeviceConnectorCalls
 from purin.agent.tools.connectors.mcp import McpRequest, mcp_tool
 from purin.config.models import HTTPSettings
+from purin.events.core.types import Device
 from purin.events.ingress import EventGateway
 from purin.events.storage.repositories.remote_tools import RemoteClaim
 from purin.events.storage.sqlite import SQLiteStore
 from purin.interfaces.http import HTTPInterface
+
+
+def test_v51_upgrade_retires_connector_history_and_keeps_pending_device_call(tmp_path):
+    path = tmp_path / "state.sqlite"
+    scope = {"user_id": "owner", "conversation_id": "chat"}
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    history_objects = {"connector_calls", "connector_calls_history", "remote_tool_history"}
+    with SQLiteStore(path, clock=lambda: now) as store:
+        db = store._connection
+        names = {row[0] for row in db.execute("SELECT name FROM sqlite_schema")}
+        assert names.isdisjoint(history_objects | {"legacy_connector_calls"})
+        store.register_device(Device(device_id="desk", user_id="owner"))
+        store.register_conversation("chat", "owner")
+        queued = store.remote_tools.create(
+            **scope, device_id="desk", tool="device_status", arguments={}, timeout_seconds=30,
+            run_id="run-1", call_id="call-1",
+        )
+        db.executescript("""
+            CREATE TABLE connector_calls(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, output TEXT);
+            CREATE INDEX connector_calls_history ON connector_calls(seq);
+            INSERT INTO connector_calls(id,output) VALUES('old-call','old result');
+            CREATE INDEX remote_tool_history ON remote_tool_calls(user_id,conversation_id,seq DESC);
+            PRAGMA user_version=51;
+        """)
+
+    with SQLiteStore(path, clock=lambda: now) as store:
+        db = store._connection
+        names = {row[0] for row in db.execute("SELECT name FROM sqlite_schema")}
+        assert names.isdisjoint(history_objects)
+        assert tuple(db.execute("SELECT id,output FROM legacy_connector_calls").fetchone()) == (
+            "old-call", "old result",
+        )
+        assert store.remote_tools.get(**scope, id=queued.id) == queued
+        claim = store.remote_tools.claim(**scope, device_id="desk", tools=["device_status"])
+        assert claim is not None and claim.id == queued.id
 
 
 @pytest.mark.parametrize(

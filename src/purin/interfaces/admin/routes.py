@@ -36,7 +36,6 @@ _RECORD_VIEWS = {
     "slice": "切片层",
     "record": "记录层",
     "timeline": "合并线",
-    "connectors": "连接器",
 }
 _MEMORY_AREAS = {
     "agent-character": "角色",
@@ -108,7 +107,6 @@ class AdminPanel:
             ("/history/files/{id}", record_data.attachment),
             ("/items", record_data.list_items),
             ("/items/{item_id}", record_data.get_item_content),
-            ("/connectors", record_data.connector_history),
         ):
             router.add_get(scoped + path, handler)
         router.add_static("/admin/static", Path(__file__).parent / "static")

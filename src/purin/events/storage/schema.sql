@@ -76,27 +76,6 @@ CREATE TABLE client_devices (
     platform TEXT
 );
 
-CREATE TABLE connector_calls (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    id TEXT NOT NULL UNIQUE,
-    user_id TEXT NOT NULL,
-    conversation_id TEXT NOT NULL,
-    connector_id TEXT NOT NULL,
-    connector_name TEXT NOT NULL,
-    tool_type TEXT NOT NULL CHECK(tool_type IN ('mcp','device','cli')),
-    target TEXT NOT NULL DEFAULT 'default',
-    tool TEXT NOT NULL,
-    arguments TEXT NOT NULL DEFAULT '{}',
-    status TEXT NOT NULL,
-    output TEXT NOT NULL DEFAULT '',
-    error TEXT NOT NULL DEFAULT '',
-    truncated INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL,
-    completed_at REAL
-);
-
-CREATE INDEX connector_calls_history ON connector_calls(user_id, conversation_id, created_at DESC, seq DESC);
-
 CREATE TABLE connector_credentials (
     user_id TEXT NOT NULL,
     connector_id TEXT NOT NULL,
@@ -477,8 +456,6 @@ CREATE TABLE remote_tool_calls (
 );
 
 CREATE INDEX remote_tool_deadlines ON remote_tool_calls(deadline) WHERE deadline IS NOT NULL;
-
-CREATE INDEX remote_tool_history ON remote_tool_calls (user_id,conversation_id,seq DESC);
 
 CREATE INDEX remote_tool_queue ON remote_tool_calls (device_id,user_id,conversation_id,seq) WHERE status='queued';
 

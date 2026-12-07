@@ -76,6 +76,10 @@ async def check_history_scopes(tmp_path: Path) -> None:
             assert records.status == 200
             navigation = await records.text()
             assert 'data-view="chat"' in navigation and "主agent运行" in navigation
+            assert "view=connectors" not in navigation
+            assert (await client.get("/admin/records?view=connectors", headers=admin)).status == 400
+            old_history = await client.get("/admin/records/c-second/connectors", headers=admin)
+            assert old_history.status == 404
             selected = await client.get(admin_path, headers=admin)
             assert selected.status == 200
             assert [row["text"] for row in (await selected.json())["items"]] == ["bob"]

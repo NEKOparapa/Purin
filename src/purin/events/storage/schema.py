@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 51
+SCHEMA_VERSION = 52
 
 
 def _receipt_identity(content: str) -> tuple[object, ...] | None:
@@ -73,7 +73,15 @@ class SchemaManager:
                 self._apply_schema(db, "background_recovery.sql")
             if version == 49:
                 self._recover_memory_receipts(db)
-            self._apply_schema(db, "session_context_failures.sql")
+            if version < 51:
+                self._apply_schema(db, "session_context_failures.sql")
+            if 0 < version < 52:
+                db.execute("DROP INDEX IF EXISTS remote_tool_history")
+                db.execute("DROP INDEX IF EXISTS connector_calls_history")
+                if db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='connector_calls'"
+                ).fetchone():
+                    db.execute("ALTER TABLE connector_calls RENAME TO legacy_connector_calls")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod

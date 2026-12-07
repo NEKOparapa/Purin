@@ -1,5 +1,4 @@
 import type {
-  ConnectorCall,
   HistoryPage,
   HistoryView,
   ImportedRecord,
@@ -66,8 +65,4 @@ export async function recordItems(
 
 export function recordContent(id: string, offset: number) {
   return read<RecordContent>('/items/' + encodeURIComponent(id), { offset: String(offset) })
-}
-
-export function connectorHistory(cursor?: string) {
-  return read<ResultsPage<ConnectorCall>>('/connectors', cursor ? { cursor } : {})
 }

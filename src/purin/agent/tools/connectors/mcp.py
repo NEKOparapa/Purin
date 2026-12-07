@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -243,26 +242,11 @@ def mcp_tool(
             )
 
         cred_pair = store.connectors.get_credentials(user_id, rec.id, request.connectionId)
-        resolved_target = cred_pair[0] if cred_pair else (request.connectionId or "default")
         creds = cred_pair[1] if cred_pair else None
-        started_ts = store.now_utc().timestamp()
         try:
             result = await manager.mcp.call_tool(rec, matched_tool.name, request.args, creds)
         except McpRpcError as exc:
             err_msg = f"MCP 工具调用失败 (code={exc.code}): {exc.rpc_message}"
-            store.connectors.record_call(
-                user_id=user_id,
-                conversation_id=scope.conversation_id,
-                connector_id=rec.id,
-                connector_name=rec.name,
-                tool_type="mcp",
-                target=resolved_target,
-                tool=matched_tool.name,
-                arguments=request.args,
-                status="failed",
-                error=err_msg,
-                created_at=started_ts,
-            )
             payload: dict[str, object] = {
                 "error": err_msg,
                 "provider": rec.id,
@@ -272,37 +256,9 @@ def mcp_tool(
                 payload["inputSchema"] = matched_tool.input_schema
             return json_result(payload, is_error=True)
         except McpError as exc:
-            store.connectors.record_call(
-                user_id=user_id,
-                conversation_id=scope.conversation_id,
-                connector_id=rec.id,
-                connector_name=rec.name,
-                tool_type="mcp",
-                target=resolved_target,
-                tool=matched_tool.name,
-                arguments=request.args,
-                status="failed",
-                error=str(exc),
-                created_at=started_ts,
-            )
             return json_result({"error": str(exc)}, is_error=True)
 
         is_err = bool(result.get("isError"))
-        result_text = json.dumps(result, ensure_ascii=False)
-        store.connectors.record_call(
-            user_id=user_id,
-            conversation_id=scope.conversation_id,
-            connector_id=rec.id,
-            connector_name=rec.name,
-            tool_type="mcp",
-            target=resolved_target,
-            tool=matched_tool.name,
-            arguments=request.args,
-            status="failed" if is_err else "succeeded",
-            output="" if is_err else result_text,
-            error=result_text if is_err else "",
-            created_at=started_ts,
-        )
         return json_result(
             {
                 "provider": rec.id,

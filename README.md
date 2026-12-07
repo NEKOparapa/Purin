@@ -85,7 +85,7 @@ uv run python -m purin --config config/settings.json
 
 桌面和手机首次安装时生成持久设备 ID，ESP32 默认从出厂 MAC 生成。可在管理面板登记设备，也可在 `interfaces.http.devices` 中配置。每次请求使用 `X-Device-ID` 和 Bearer 令牌认证。客户端通过 `X-Device-Instance` 标记安装实例，以 Base64 编码的 UTF-8 在 `X-Device-Name` 上报名称。`POST /v1/devices/self` 保存新名称。已有安装绑定的 ID 被另一安装复用时，后端返回 `409 device_id_in_use`。
 
-后端配置和接口使用 `device_id`，桌面和移动客户端代码使用 `deviceId`。静态设备配置需指定 `device_type`（`desktop`、`mobile` 或 `esp32`），请求使用 `X-Device-ID` 标识设备。新建事件数据库的版本为 51，已有的版本 41 至 50 会在启动时自动升级。
+后端配置和接口使用 `device_id`，桌面和移动客户端代码使用 `deviceId`。静态设备配置需指定 `device_type`（`desktop`、`mobile` 或 `esp32`），请求使用 `X-Device-ID` 标识设备。新建事件数据库的版本为 52，已有的版本 41 至 51 会在启动时自动升级。
 
 ## Web 管理面板
 
@@ -96,7 +96,7 @@ uv run python -m purin --config config/settings.json
 
 档案在「模型记忆」中只读预览。
 
-「历史记录」支持切换账号和会话，包含「主agent运行」、交流层、通知层、感知层、切片层、记录层、合并线和连接器。感知层可追溯设备事件的过滤结果及来源。合并线逐条展示感知与切片原文，按发生时间排列。展开感知 Agent 的运行节点，可以查看它当次在本会话读取的批次内容和通过 `perception_read` 回查的内容。记录层按账号展示导入资料，支持类型筛选和分段读取长原文。
+「历史记录」支持切换账号和会话。连接器调用和回执可在对应的「主agent运行」「感知 Agent 运行」或「记忆 Agent 运行」中查看。其余视图包括交流层、通知层、感知层、切片层、记录层和合并线。感知层可追溯设备事件的过滤结果及来源。合并线逐条展示感知与切片原文，按发生时间排列。展开感知 Agent 的运行节点，可以查看它当次在本会话读取的批次内容和通过 `perception_read` 回查的内容。记录层按账号展示导入资料，支持类型筛选和分段读取长原文。
 
 「感知 Agent 运行」和「记忆 Agent 运行」按当前会话所属账号展示后台历史。每次运行会记录输入、模型回复、工具调用与回执，并显示起止时间和状态。失败后可以查看错误信息，重试会生成新的运行记录。
 

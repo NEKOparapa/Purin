@@ -17,8 +17,7 @@
 .record-views { display: flex; flex-wrap: wrap; gap: .25rem; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
 .record-views a { padding: .4rem .68rem; border-radius: .45rem; text-decoration: none; color: var(--muted); font-size: .92rem; }
 .record-views a:hover { background: var(--grouped); }
-.record-views a[aria-current], .connector-filters button[aria-pressed=true] { background: #e6edff; color: var(--accent); font-weight: 650; }
-.connector-filters { display: flex; flex-wrap: wrap; gap: .35rem; }
+.record-views a[aria-current] { background: #e6edff; color: var(--accent); font-weight: 650; }
 .history-browser select { width: auto; }
 .history-browser input[type=search], .history-search input:not([type]) { padding: 0; border: 0; background: transparent; }
 .history-browser a.history-file { text-decoration: none; }
@@ -90,38 +89,6 @@
   padding-bottom: 9px;
   border-bottom: 1px solid var(--line);
 }
-.terminal-call-tools,
-.terminal-call-pages {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.terminal-call header code,
-.terminal-call .call-status,
-.terminal-call details,
-.terminal-call h3 {
-  color: var(--muted);
-  font-size: 12px;
-}
-.terminal-call .call-status:is([data-status='failed'], [data-status='timed_out']) {
-  color: var(--error);
-}
-.terminal-call pre {
-  margin: 8px 0;
-  padding: 9px 12px;
-  border-radius: 6px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 18rem;
-  overflow-y: auto;
-  font: 13px/1.6 var(--mono, monospace);
-  color: var(--ink);
-  background: var(--hover);
-}
-.terminal-call summary { width: fit-content; cursor: pointer; }
-.terminal-call dl { display: grid; gap: 3px; margin: 9px 0; }
-.terminal-call dl div { display: flex; align-items: baseline; gap: 12px; }
-.terminal-call dd { margin: 0; color: var(--ink); }
 .history-entry {
   padding: 15px 0;
   border-bottom: 1px solid var(--line);

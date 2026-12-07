@@ -19,6 +19,7 @@ from purin.events.integrations.connectors import ConnectorManager
 from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.perception_worker import PerceptionWorker
 from purin.events.storage.repositories.records import RecordBatchInput, RecordInput
+from purin.events.storage.schema import SCHEMA_VERSION
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
 
@@ -217,7 +218,7 @@ def test_v48_upgrade_keeps_prior_data_and_untracked_run_ids(tmp_path: Path) -> N
         origin = store.agent_runs.tool_origin("owner", "background:1")
         assert origin is not None and origin["batch_key"] is None
         assert store.get_conversation_user("room") == "owner"
-        assert store._connection.execute("PRAGMA user_version").fetchone()[0] == 51
+        assert store._connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
 
 def test_v49_upgrade_recovers_unconfirmed_memory_receipt_and_keeps_activity(tmp_path: Path) -> None:

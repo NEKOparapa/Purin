@@ -52,11 +52,14 @@ def test_roomless_background_run_can_use_files_and_account_services(tmp_path):
         assert [item["id"] for item in listing["accountConnectors"]] == [connector]
         assert listing["devices"] == []
         args = dict(action="call", tool="count", args={}, provider=connector)
-        assert not invoke(tools, "Mcp", **args).is_error
-        calls, _ = store.connectors.list_history(user_id="owner", conversation_id="")
-        assert [call.tool for call in calls] == ["count"]
+        response = invoke(tools, "Mcp", **args)
+        assert not response.is_error
+        assert json.loads(response.content) == {
+            "provider": connector, "tool": "count", "result": client.call_tool.return_value,
+        }
         others = {tool.name: tool for tool in build("other", None)}
         assert invoke(others, "Mcp", **args).is_error
+        client.call_tool.assert_awaited_once()
         assert store.user_conversation_ids("owner") == ()
 
 

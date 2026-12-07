@@ -193,23 +193,3 @@ async def get_item_content(request: web.Request) -> web.Response:
         },
         headers={"Cache-Control": "private, no-store"},
     )
-
-
-async def connector_history(request: web.Request) -> web.Response:
-    interface = request.app[HTTP_INTERFACE]
-    user_id, conversation_id = _scope(request)
-    query = request.query
-    if set(query) - {"cursor", "limit"} or any(len(query.getall(k)) != 1 for k in query):
-        raise HTTPError(400, "invalid_query")
-    try:
-        items, cursor = interface.gateway.store.connectors.list_history(
-            user_id=user_id,
-            conversation_id=conversation_id,
-            limit=int(query.get("limit", "30")),
-            cursor=query.get("cursor"),
-        )
-    except ValueError:
-        raise HTTPError(400, "invalid_query") from None
-    return web.json_response(
-        {"items": [item.model_dump(mode="json") for item in items], "next_cursor": cursor}
-    )
