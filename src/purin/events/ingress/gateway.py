@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -84,8 +85,9 @@ class EventGateway:
                 )
 
     async def submit_records(self, device_id: str, batch: RecordBatchInput) -> RecordBatch:
-        # Historical records are picked up by the account's next scheduled memory run.
-        return self.store.records.submit(device_id, batch)
+        return self.store.records.submit(
+            device_id, batch, on_new_records=partial(self.wakeup, "record")
+        )
 
 
 class RecordEndpoint:

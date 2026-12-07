@@ -22,6 +22,19 @@ class AccountWorkerLoop:
         elif (target := self._wakes.get(user_id)) is not None:
             target.set()
 
+    async def wait_for_work_or_wakeup[T](
+        self, user: str, work: asyncio.Task[T], delay: float,
+    ) -> None:
+        """Let an active step reconsider its deadline when the account is signalled."""
+        wake = self._wakes[user]
+        wake.clear()
+        signal = asyncio.create_task(wake.wait())
+        try:
+            await asyncio.wait((work, signal), timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            signal.cancel()
+            await asyncio.gather(signal, return_exceptions=True)
+
     async def run(self, step: Callable[[str], Awaitable[float]]) -> None:
         """A step returns seconds to the next check, or zero to continue processing."""
         async with asyncio.TaskGroup() as group:

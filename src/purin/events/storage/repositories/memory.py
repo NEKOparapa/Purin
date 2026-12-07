@@ -136,8 +136,11 @@ class MemoryStore:
             )
             return MemorySchedule(interval_days, local_time, day, zone)
 
-    def finish_schedule(self, user_id: str, plan: MemorySchedule, owner_id: str | None) -> None:
-        now = self._store.now_utc()
+    def finish_schedule(
+        self, user_id: str, plan: MemorySchedule, owner_id: str | None,
+        *, through: datetime | None = None,
+    ) -> None:
+        now = through or self._store.now_utc()
         elapsed = (now.astimezone(plan.zone).date() - plan.next_date).days
         interval = timedelta(days=plan.interval_days)
         day = plan.next_date + max(1, elapsed // plan.interval_days) * interval

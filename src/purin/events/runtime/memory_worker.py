@@ -18,6 +18,7 @@ from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import prepare_background_tools
 from purin.events.runtime.memory_agent import MemoryAgentRunner
 from purin.events.storage.profiles import ProfileInput, ProfileStatus
+from purin.events.storage.repositories.memory import MemorySchedule
 from purin.events.storage.repositories.records import RecordItem
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault, content_hash
@@ -122,10 +123,10 @@ class MemoryWorker:
             for index, page in enumerate(result.texts)
         )
 
-    async def _records(self, user: str, now: datetime, owner_id: str | None) -> bool:
-        pending, pinned = self.store.records.pending_work(user)
-        if not pending:
-            return False
+    async def _records(
+        self, user: str, now: datetime, owner_id: str | None,
+        pending: tuple[RecordItem, ...], pinned: bool,
+    ) -> bool:
         record_type = pending[0].record_type
         group: list[tuple[RecordItem, str]] = []
         pages: list[list[tuple[RecordItem, str]]] = []
@@ -344,33 +345,73 @@ class MemoryWorker:
     async def _next_check(self, user: str, owner_id: str | None) -> float:
         async with self._locks[user]:
             plan = self.store.memory.schedule(user)
-            remaining = (plan.next_run_at - self.store.now_utc()).total_seconds()
-            if remaining > 0:
+            now = self.store.now_utc()
+            remaining = (plan.next_run_at - now).total_seconds()
+            pending, pinned = self.store.records.pending_work(user)
+            if remaining > 0 and not pending:
                 return min(remaining, self.settings.poll_interval)
-            state = self.store.memory.profile_status(user)
-            worked = await self._records(user, state.now, owner_id)
-            if not worked and state.latest_seq > state.cursor:
-                worked = await self._dialogue(user, state, owner_id)
-                if not worked:
-                    return self.settings.poll_interval
-            if not worked:
-                worked = await self._daily_behaviors(user, state.now, plan.next_run_at, owner_id)
-            maintenance_key = plan.next_run_at.isoformat()
-            retry = self.store.agent_runs.unfinished_memory_receipt_batch(user)
-            if retry is not None and (worked or retry != ("maintenance", maintenance_key)):
-                # New inputs can keep arriving, or the original plan may no longer exist.
-                # Give its receipts a turn with their original action identity.
-                channel, batch_key = retry
-                await self._run(user, channel, "处理上次整理尚未确认的工具回执。", state.now,
-                                batch_key=batch_key, owner_id=owner_id)
-                return 0
-            if worked:
-                return 0
-            await self._run(user, "maintenance", "执行计划中的记忆整理。", state.now,
-                            batch_key=maintenance_key, owner_id=owner_id)
-            await self.vaults[user].snapshot("定时记忆整理")
-            self.store.memory.finish_schedule(user, plan, owner_id)
+            scheduled = plan if remaining <= 0 else None
+            finished_at: datetime | None = None
+
+            async def process() -> float:
+                nonlocal finished_at
+                try:
+                    return await self._process_work(user, now, owner_id, pending, pinned, scheduled)
+                finally:
+                    finished_at = self.store.now_utc()
+
+            work = asyncio.create_task(process())
+            try:
+                while not work.done():
+                    # The due plan that started this work stays pending until maintenance
+                    # succeeds. Skip other occurrences while busy, including an edited plan.
+                    timeout = self.settings.poll_interval
+                    if plan != scheduled:
+                        remaining = (plan.next_run_at - self.store.now_utc()).total_seconds()
+                        timeout = min(remaining, timeout)
+                    await self._loop.wait_for_work_or_wakeup(user, work, timeout)
+                    plan = self.store.memory.schedule(user)
+                    busy_through = finished_at or self.store.now_utc()
+                    if plan != scheduled and plan.next_run_at <= busy_through:
+                        self.store.memory.finish_schedule(
+                            user, plan, owner_id, through=busy_through,
+                        )
+                        plan = self.store.memory.schedule(user)
+                return work.result()
+            finally:
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+
+    async def _process_work(
+        self, user: str, now: datetime, owner_id: str | None,
+        pending: tuple[RecordItem, ...], pinned: bool, plan: MemorySchedule | None,
+    ) -> float:
+        worked = await self._records(user, now, owner_id, pending, pinned) if pending else False
+        if plan is None:
             return 0
+        state = self.store.memory.profile_status(user)
+        if not worked and state.latest_seq > state.cursor:
+            worked = await self._dialogue(user, state, owner_id)
+            if not worked:
+                return self.settings.poll_interval
+        if not worked:
+            worked = await self._daily_behaviors(user, state.now, plan.next_run_at, owner_id)
+        maintenance_key = plan.next_run_at.isoformat()
+        retry = self.store.agent_runs.unfinished_memory_receipt_batch(user)
+        if retry is not None and (worked or retry != ("maintenance", maintenance_key)):
+            # New inputs can keep arriving, or the original plan may no longer exist.
+            # Give its receipts a turn with their original action identity.
+            channel, batch_key = retry
+            await self._run(user, channel, "处理上次整理尚未确认的工具回执。", state.now,
+                            batch_key=batch_key, owner_id=owner_id)
+            return 0
+        if worked:
+            return 0
+        await self._run(user, "maintenance", "执行计划中的记忆整理。", state.now,
+                        batch_key=maintenance_key, owner_id=owner_id)
+        await self.vaults[user].snapshot("定时记忆整理")
+        self.store.memory.finish_schedule(user, plan, owner_id)
+        return 0
 
     async def run(self, owner_id: str) -> None:
         await self._loop.run(partial(self._next_check, owner_id=owner_id))

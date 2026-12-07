@@ -173,7 +173,7 @@ class RunScheduler:
         if source == "perception":
             if self.perception_worker is not None and user_id is not None:
                 self.perception_worker.wakeup(user_id)
-        elif source == "memory_schedule":
+        elif source in ("record", "memory_schedule"):
             if self.memory_worker is not None and user_id is not None:
                 self.memory_worker.wakeup(user_id)
         elif source in ("conversation", "notification", "slice"):

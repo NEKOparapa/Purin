@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, get_args
@@ -191,7 +191,10 @@ class RecordStore:
         finally:
             Path(name).unlink(missing_ok=True)
 
-    def submit(self, device_id: str, batch: RecordBatchInput) -> RecordBatch:
+    def submit(
+        self, device_id: str, batch: RecordBatchInput,
+        *, on_new_records: Callable[[str], None] | None = None,
+    ) -> RecordBatch:
         batch = RecordBatchInput.model_validate(batch.model_dump())
         request = encode_json(batch.model_dump(mode="json", exclude={"batch_id"}))
         if len(request.encode("utf-8")) > MAX_BATCH_BYTES:
@@ -289,7 +292,10 @@ class RecordStore:
                     batch_id,
                 ),
             )
-            return self.get(device.user_id, batch_id)
+            result = self.get(device.user_id, batch_id)
+        if accepted and on_new_records is not None:
+            on_new_records(result.user_id)
+        return result
 
     def get(self, user_id: str, batch_id: str) -> RecordBatch:
         self._store._ensure_open()

@@ -141,13 +141,25 @@ def test_ingress_wakes_only_the_matching_worker_and_account(tmp_path: Path) -> N
             ) as scheduler:
                 chat = await gateway.conversation.connect("alpha", "alpha").send("hello")
                 assert chat.job_id and (await scheduler.wait(chat.job_id)).status == "completed"
-                signals = Mock()
-                gateway.subscribe_wakeups(signals)
-                await gateway.record.connect("alpha").submit(RecordBatchInput(
-                    record_type="document", items=[RecordInput(occurred_at=now, content="sample")],
+                signalled_in_transaction = []
+                signals = Mock(side_effect=lambda *_: signalled_in_transaction.append(
+                    store._connection.in_transaction
                 ))
-                signals.assert_not_called()
-                memory.wakeup.assert_not_called()
+                gateway.subscribe_wakeups(signals)
+                records = gateway.record.connect("alpha")
+                batch = RecordBatchInput(
+                    batch_id="first", record_type="document",
+                    items=[RecordInput(occurred_at=now, content="sample")],
+                )
+                accepted = await records.submit(batch)
+                assert accepted.accepted_items == 1
+                assert await records.submit(batch) == accepted
+                duplicate = await records.submit(batch.model_copy(update={"batch_id": "repeat"}))
+                assert duplicate.deduplicated_items == 1
+                signals.assert_called_once_with("record", "alpha")
+                assert signalled_in_transaction == [False]
+                memory.wakeup.assert_called_once_with("alpha")
+                memory.wakeup.reset_mock()
                 perception.wakeup.assert_not_called()
 
                 device = gateway.perception.connect("beta")
