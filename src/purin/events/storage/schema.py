@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 50
+SCHEMA_VERSION = 51
 
 
 def _receipt_identity(content: str) -> tuple[object, ...] | None:
@@ -69,9 +69,11 @@ class SchemaManager:
                 self._apply_schema(db, "agent_tool_receipts.sql")
             if version < 49:
                 self._apply_schema(db, "background_actions.sql")
-            self._apply_schema(db, "background_recovery.sql")
+            if version < 50:
+                self._apply_schema(db, "background_recovery.sql")
             if version == 49:
                 self._recover_memory_receipts(db)
+            self._apply_schema(db, "session_context_failures.sql")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod

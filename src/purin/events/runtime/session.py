@@ -20,7 +20,7 @@ class SessionRun:
         store: SQLiteStore,
         owner_id: str,
         *,
-        can_adopt_inputs: Callable[[tuple[UserMessage, ...], UserMessage | None, int], bool],
+        can_adopt_inputs: Callable[[tuple[UserMessage, ...], UserMessage | None, int, bool], bool],
         history_start: int,
         omitted_history_slots: tuple[int, ...] = (),
     ) -> None:
@@ -82,7 +82,8 @@ class SessionRun:
         targets = [item.message for item in inputs if item.shares_target(self.reply_device_id)]
         needs_routing = self._needs_routing or len(targets) != len(inputs)
         reply_task = self._reply_task_for([*self._requests, *targets]) if needs_routing else None
-        return self._can_adopt_inputs(incoming, reply_task, self._read_count)
+        mandatory = all(item.event.wake_policy != "piggyback" for item in inputs)
+        return self._can_adopt_inputs(incoming, reply_task, self._read_count, mandatory)
 
     def _adopt(
         self, transcript: tuple[Message, ...]

@@ -217,7 +217,7 @@ def test_v48_upgrade_keeps_prior_data_and_untracked_run_ids(tmp_path: Path) -> N
         origin = store.agent_runs.tool_origin("owner", "background:1")
         assert origin is not None and origin["batch_key"] is None
         assert store.get_conversation_user("room") == "owner"
-        assert store._connection.execute("PRAGMA user_version").fetchone()[0] == 50
+        assert store._connection.execute("PRAGMA user_version").fetchone()[0] == 51
 
 
 def test_v49_upgrade_recovers_unconfirmed_memory_receipt_and_keeps_activity(tmp_path: Path) -> None:

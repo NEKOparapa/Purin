@@ -85,7 +85,7 @@ uv run python -m purin --config config/settings.json
 
 桌面和手机首次安装时生成持久设备 ID，ESP32 默认从出厂 MAC 生成。可在管理面板登记设备，也可在 `interfaces.http.devices` 中配置。每次请求使用 `X-Device-ID` 和 Bearer 令牌认证。客户端通过 `X-Device-Instance` 标记安装实例，以 Base64 编码的 UTF-8 在 `X-Device-Name` 上报名称。`POST /v1/devices/self` 保存新名称。已有安装绑定的 ID 被另一安装复用时，后端返回 `409 device_id_in_use`。
 
-后端配置和接口使用 `device_id`，桌面和移动客户端代码使用 `deviceId`。静态设备配置需指定 `device_type`（`desktop`、`mobile` 或 `esp32`），请求使用 `X-Device-ID` 标识设备。新建事件数据库的版本为 50，已有的版本 41 至 49 会在启动时自动升级。
+后端配置和接口使用 `device_id`，桌面和移动客户端代码使用 `deviceId`。静态设备配置需指定 `device_type`（`desktop`、`mobile` 或 `esp32`），请求使用 `X-Device-ID` 标识设备。新建事件数据库的版本为 51，已有的版本 41 至 50 会在启动时自动升级。
 
 ## Web 管理面板
 
@@ -144,6 +144,8 @@ HTTP 接口沿用 `X-Device-ID` 和 `Authorization: Bearer ...` 认证，仅访�
 聊天语音使用 `events.slices.audio.asr` 配置，默认从 `DEEPSEEK_API_KEY` 读取密钥，可独立于后台音频采集使用。图片随对话发给配置的主模型。使用 DeepSeek 时，主模型可设为 `deepseek-flash`，服务地址为 `https://api.deepseek.com`。[语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/) · [图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)
 
 安装 HTTP 接口依赖时会一并安装 MarkItDown 的本地文档转换器。上传文件在独立进程解析，音频附件使用同一个 ASR 服务。后端按用户、会话、内容和扩展名缓存原文件与 Markdown，支持重试和重启后复用。每个文档的文件名和完整 Markdown 会随消息进入聊天上下文，后续追问可复用同一份正文。应用不按字符数截断文档，整轮输入仍受所用模型的上下文窗口限制。会话历史的 `files` 字段提供原文件下载 ID。[MarkItDown 支持的格式](https://github.com/microsoft/markitdown)
+
+启用上下文预算后，单条消息及其附件超出预算时，`GET /v1/jobs/{job_id}` 返回 `status: "failed"` 和 `error: "context_limit_exceeded"`。原消息和附件保存在历史中，设备可以在同一会话继续发送消息。
 
 记录批次支持 `sms`、`call_log`、`contacts`、`notion`、`recording_list`、`document`。每批包含 `record_type`、`source_name` 和 `items`；每条包含带时区的 `occurred_at`、`content`（字符串或结构化对象），以及可选 `external_id`、`title`。可选的 `batch_id` 用于重试同一请求；相同来源的重复内容不会重复整理。大载荷单独落盘，验证码和广告短信先过滤，历史资料不会进入实时活动时间线或创建主会话任务。
 

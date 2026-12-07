@@ -561,7 +561,8 @@ class AgentRunner:
         )
 
     def can_adopt_inputs(
-        self, incoming: tuple[UserMessage, ...], reply_task: UserMessage | None, read_count: int
+        self, incoming: tuple[UserMessage, ...], reply_task: UserMessage | None, read_count: int,
+        mandatory: bool = False,
     ) -> bool:
         """Check a prospective inbox batch before making any of its entries durable inputs."""
         from purin.agent.context import EstimatedTokenCounter, SummaryContextManager
@@ -579,6 +580,10 @@ class AgentRunner:
                 len(messages),
             )
             return manager.can_fit_pending(context, first_unread)
+        if mandatory:
+            # Only an active budget should split user requests. The fallback limit
+            # bounds optional piggyback mail even when context management is off.
+            return True
         return EstimatedTokenCounter().count(context.for_model()) <= self._inbox_input_limit
 
     async def _call_model(

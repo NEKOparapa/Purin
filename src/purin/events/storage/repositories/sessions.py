@@ -1,6 +1,7 @@
 """调度租约、会话任务、工具事务及模型检查点。"""
 
 import json
+import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from itertools import batched, chain, groupby
@@ -53,15 +54,26 @@ class SessionInput:
 type _InboxEntry = tuple[int, str, SessionInput]
 
 
+def _model_history_end(messages: tuple[Message, ...], read_prefix: int | None) -> int:
+    """A budget failure preserves confirmed reads and their settled tool exchanges."""
+    if read_prefix is None:
+        return len(messages)
+    for index in range(len(messages) - 1, read_prefix - 1, -1):
+        if isinstance(messages[index], ToolResultMessage):
+            return index + 1
+    return read_prefix
+
+
 def _fit_inbox(
     entries: Iterable[_InboxEntry],
     fits: Callable[[tuple[SessionInput, ...]], bool] | None,
-) -> list[_InboxEntry]:
-    """The query puts mandatory rows first. Only commit mail that fits beside them."""
+    run_id: str,
+) -> tuple[list[_InboxEntry], bool]:
+    """Pack required requests in order, then optional mail. A deferred request gets a new run."""
     selected: list[_InboxEntry] = []
     groups = groupby(entries, key=lambda item: item[2].event.wake_policy == "piggyback")
     for optional, group in groups:
-        if not optional or fits is None:
+        if fits is None:
             selected.extend(group)
             continue
         mandatory_count = len(selected)
@@ -69,14 +81,16 @@ def _fit_inbox(
             if fits(tuple(item[2] for item in chain(selected, page))):
                 selected.extend(page)
                 continue
-            # Only a partially fitting page needs individual counts. A single oversized
-            # notification at the head must not strand smaller pending mail behind it.
+            # Always try the leader on its own with the real model budget. Admission
+            # estimates may reserve more space for a summary than preparation needs.
             for entry in page:
-                if fits(tuple(item[2] for item in chain(selected, (entry,)))):
+                if entry[1] == run_id or fits(tuple(item[2] for item in chain(selected, (entry,)))):
                     selected.append(entry)
+                elif not optional:
+                    return selected, True
                 elif len(selected) > mandatory_count:
-                    return selected
-    return selected
+                    return selected, False
+    return selected, False
 
 
 class SessionStore:
@@ -84,6 +98,9 @@ class SessionStore:
         self._store = store
         self._owner: str | None = None
         self._history_bases: dict[str, int] = {}
+        # A live run that has reached its budget must be able to finish even while
+        # its next request is queued. Deferred jobs keep their original durable state.
+        self._sealed_inboxes: set[str] = set()
 
     def input_message(self, event: EventRecord) -> UserMessage:
         message = event_message(event)
@@ -273,7 +290,8 @@ class SessionStore:
                 placeholders = ",".join("?" for _ in excluded_conversations)
                 excluded = f" AND conversation_id NOT IN ({placeholders})"
             row = self._store._connection.execute(
-                "SELECT job_id,event_id,input_run_id FROM dispatch_jobs WHERE status='queued' "
+                "SELECT job_id,event_id,input_run_id,input_index FROM dispatch_jobs "
+                "WHERE status='queued' "
                 "AND wake_policy!='piggyback' "
                 "AND (input_run_id IS NOT NULL OR expires_at IS NULL OR expires_at>?) "
                 "AND conversation_id NOT IN "
@@ -285,11 +303,29 @@ class SessionStore:
                 return None
             job_id = row["job_id"]
             job = self.get_job(job_id)
+            already_applied = row["input_run_id"] is not None
+            if already_applied:
+                # An older run may have adopted this device's input before failing its
+                # budget. If its slot is audit-only, admit it afresh to its own turn.
+                previous = self._store._connection.execute(
+                    "SELECT f.read_prefix,j.messages FROM session_context_failures f "
+                    "JOIN dispatch_jobs j ON j.job_id=f.run_id WHERE f.run_id=?",
+                    (row["input_run_id"],),
+                ).fetchone()
+                if previous and row["input_index"] >= _model_history_end(
+                    decode_messages(previous["messages"]), previous["read_prefix"],
+                ):
+                    self._store._connection.execute(
+                        "UPDATE dispatch_jobs SET input_run_id=NULL,input_index=NULL "
+                        "WHERE job_id=?",
+                        (job_id,),
+                    )
+                    already_applied = False
             self._store._connection.execute(
                 "INSERT INTO session_history(conversation_id,run_id) VALUES(?,?)",
                 (job.conversation_id, job_id),
             )
-            if row["input_run_id"] is None and not defer_input:
+            if not already_applied and not defer_input:
                 initial = self.input_message(self._store.get_event(row["event_id"]))
                 self._store._connection.execute(
                     "UPDATE dispatch_jobs SET input_run_id=job_id,input_index=0,messages=? "
@@ -325,6 +361,8 @@ class SessionStore:
 
     def has_pending_inputs(self, run_id: str) -> bool:
         """只有前景用户交流输入会硬中断流式生成、跳过尚未开始的工具或打断最终回复提交。"""
+        if run_id in self._sealed_inboxes:
+            return False
         row = self._store._connection.execute(
             "SELECT 1 FROM dispatch_jobs r WHERE r.job_id=? AND r.status='running' "
             "AND r.run_id=r.job_id AND EXISTS(SELECT 1 FROM dispatch_jobs j "
@@ -357,6 +395,8 @@ class SessionStore:
         owner_id: str | None = None,
         fits_inbox: Callable[[tuple[SessionInput, ...]], bool] | None = None,
     ) -> tuple[SessionInput, ...]:
+        if run_id in self._sealed_inboxes:
+            return ()
         with self._store._transaction():
             self._require_scheduler(owner_id)
             self._expire_unread_jobs()
@@ -369,8 +409,8 @@ class SessionStore:
                 "FROM dispatch_jobs j JOIN receipts r ON r.event_id=j.event_id "
                 f"WHERE j.conversation_id=? AND ((j.status='queued' {policy_filter})"
                 "OR j.job_id=?) AND j.input_run_id IS NULL "
-                "ORDER BY (j.wake_policy='piggyback'),r.seq",
-                (leader.conversation_id, run_id),
+                "ORDER BY (j.wake_policy='piggyback'),(j.job_id!=?),r.seq",
+                (leader.conversation_id, run_id, run_id),
             )
             # Reserve room for mandatory inputs before fitting optional mail. Commit the
             # selected entries in receipt order so the user's latest request stays last.
@@ -379,7 +419,7 @@ class SessionStore:
                     event = self._store.get_event(row["event_id"])
                     yield row["seq"], row["job_id"], SessionInput(event, self.input_message(event))
 
-            selected = _fit_inbox(entries(), fits_inbox)
+            selected, sealed = _fit_inbox(entries(), fits_inbox, run_id)
             if selected and self._store._connection.execute(
                 "SELECT 1 FROM tool_batches WHERE run_id=?", (run_id,)
             ).fetchone():
@@ -405,7 +445,9 @@ class SessionStore:
                 inputs.append(item)
             if inputs:
                 self._write_prefix(run_id, tuple(prefix))
-            return tuple(inputs)
+        if sealed:
+            self._sealed_inboxes.add(run_id)
+        return tuple(inputs)
 
     def finish_reply_attempt(
         self,
@@ -575,6 +617,7 @@ class SessionStore:
             (run_id,),
         )
         self._history_bases.pop(run_id, None)
+        self._sealed_inboxes.discard(run_id)
 
     def _append_output(
         self, job: JobRecord, reply_device_id: str | None, response: str, *, is_final: bool
@@ -658,7 +701,6 @@ class SessionStore:
             "UPDATE dispatch_jobs SET status=?,error=? WHERE run_id=?",
             ("interrupted" if interrupted else "failed", error, run_id),
         )
-        self._history_bases.pop(run_id, None)
         # 受控运行在第一次取触发消息之前中止时，仍记录原始用户输入。
         row = self._store._connection.execute(
             "SELECT event_id FROM dispatch_jobs WHERE job_id=? AND input_run_id IS NULL",
@@ -673,19 +715,34 @@ class SessionStore:
             self._write_prefix(
                 run_id, (*prefix, self.input_message(self._store.get_event(row["event_id"])))
             )
+        if not interrupted and error.startswith("ContextLimitError:"):
+            job = self.get_job(run_id)
+            read = self.load_model_read_count(job.conversation_id, job.user_id)
+            self._store._connection.execute(
+                "INSERT INTO session_context_failures(run_id,read_prefix) VALUES(?,?)",
+                (run_id, max(0, read - self._history_base(job.conversation_id, run_id))),
+            )
+        self._history_bases.pop(run_id, None)
+        self._sealed_inboxes.discard(run_id)
+
+    def _history_rows(
+        self, conversation_id: str, user_id: str, *, exclude_run_id: str | None = None
+    ) -> sqlite3.Cursor:
+        self._store._ensure_open()
+        self._store._check_scope(conversation_id, user_id)
+        return self._store._connection.execute(
+            "SELECT j.messages,f.read_prefix FROM session_history h "
+            "JOIN dispatch_jobs j ON j.job_id=h.run_id "
+            "LEFT JOIN session_context_failures f ON f.run_id=j.job_id "
+            "WHERE h.conversation_id=? AND (? IS NULL OR h.run_id IS NOT ?) ORDER BY h.seq",
+            (conversation_id, exclude_run_id, exclude_run_id),
+        )
 
     def history(
         self, conversation_id: str, user_id: str, *, exclude_run_id: str | None = None
     ) -> tuple[Message, ...]:
         """读取会话已提交的消息；装配本轮初始上下文时可排除本轮。"""
-        self._store._ensure_open()
-        self._store._check_scope(conversation_id, user_id)
-        rows = self._store._connection.execute(
-            "SELECT j.messages FROM session_history h "
-            "JOIN dispatch_jobs j ON j.job_id=h.run_id "
-            "WHERE h.conversation_id=? AND (? IS NULL OR h.run_id IS NOT ?) ORDER BY h.seq",
-            (conversation_id, exclude_run_id, exclude_run_id),
-        ).fetchall()
+        rows = self._history_rows(conversation_id, user_id, exclude_run_id=exclude_run_id)
         return tuple(msg for row in rows for msg in decode_messages(row["messages"]))
 
     def get_run_messages(self, job_id: str, *, user_id: str | None = None) -> tuple[Message, ...]:
@@ -703,10 +760,22 @@ class SessionStore:
         self, conversation_id: str, user_id: str, *, exclude_run_id: str | None = None
     ) -> tuple[tuple[Message, ...], tuple[int, ...]]:
         """Project legacy transcripts for the main model while preserving their audit slots."""
-        original = self.history(conversation_id, user_id, exclude_run_id=exclude_run_id)
         visible: list[Message] = []
         omitted: list[int] = []
-        for index, message in enumerate(original):
+        rows = self._history_rows(conversation_id, user_id, exclude_run_id=exclude_run_id)
+        for row in rows:
+            messages = decode_messages(row["messages"])
+            end = _model_history_end(messages, row["read_prefix"])
+            start = len(visible) + len(omitted)
+            self._project_history(messages[:end], visible, omitted)
+            omitted.extend(range(start + end, start + len(messages)))
+        return tuple(visible), tuple(omitted)
+
+    @staticmethod
+    def _project_history(
+        messages: tuple[Message, ...], visible: list[Message], omitted: list[int],
+    ) -> None:
+        for index, message in enumerate(messages, start=len(visible) + len(omitted)):
             if (
                 isinstance(message, UserMessage) and message.source == "timeline"
                 or isinstance(message, ToolResultMessage) and message.name == "perception_read"
@@ -725,7 +794,6 @@ class SessionStore:
                         finish_reason="tool_calls" if calls else "stop",
                     )
             visible.append(message)
-        return tuple(visible), tuple(omitted)
 
     def load_model_read_count(self, conversation_id: str, user_id: str) -> int:
         """返回该会话已由主模型确认的连续原始消息数。"""
@@ -792,16 +860,7 @@ class SessionStore:
             self._require_scheduler(owner_id)
             leader = self._leader(run_id)
             self._write_prefix(run_id, messages)
-            # 同会话只有一个活跃运行。运行之前的历史长度固定，工具循环只需数当前前缀。
-            if run_id not in self._history_bases:
-                self._history_bases[run_id] = self._store._connection.execute(
-                    "SELECT COALESCE(SUM(COALESCE(json_array_length(j.messages),1)),0) "
-                    "FROM session_history h LEFT JOIN dispatch_jobs j ON j.job_id=h.run_id "
-                    "WHERE h.conversation_id=? AND h.seq<(SELECT seq FROM session_history "
-                    "WHERE run_id=?)",
-                    (leader.conversation_id, run_id),
-                ).fetchone()[0]
-            if read_count > self._history_bases[run_id] + len(messages):
+            if read_count > self._history_base(leader.conversation_id, run_id) + len(messages):
                 raise EventError("Model read count exceeds stored conversation history")
             self._store._connection.execute(
                 "INSERT INTO session_model_state(conversation_id,read_count) VALUES(?,?) "
@@ -839,3 +898,14 @@ class SessionStore:
                     leader.conversation_id,
                 ),
             )
+
+    def _history_base(self, conversation_id: str, run_id: str) -> int:
+        # Earlier runs cannot change length while this conversation has an active run.
+        if run_id not in self._history_bases:
+            self._history_bases[run_id] = self._store._connection.execute(
+                "SELECT COALESCE(SUM(COALESCE(json_array_length(j.messages),1)),0) "
+                "FROM session_history h LEFT JOIN dispatch_jobs j ON j.job_id=h.run_id "
+                "WHERE h.conversation_id=? AND h.seq<(SELECT seq FROM session_history "
+                "WHERE run_id=?)", (conversation_id, run_id),
+            ).fetchone()[0]
+        return self._history_bases[run_id]

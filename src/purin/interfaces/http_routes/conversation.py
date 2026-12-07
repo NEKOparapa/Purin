@@ -99,6 +99,11 @@ async def job(request: web.Request) -> web.Response:
         device_id=binding.device_id,
         job_id=job.job_id,
     )
+    error = None
+    if job.error is not None:
+        error = "context_limit_exceeded" if job.error.startswith("ContextLimitError:") else (
+            "agent_run_failed"
+        )
     return web.json_response(
         {
             "job_id": job.job_id,
@@ -106,7 +111,7 @@ async def job(request: web.Request) -> web.Response:
             "conversation_id": job.conversation_id,
             "layer": job.layer,
             "status": job.status,
-            "error": "agent_run_failed" if job.error is not None else None,
+            "error": error,
             "outputs": [_output_data(output) for output in outputs],
         }
     )
