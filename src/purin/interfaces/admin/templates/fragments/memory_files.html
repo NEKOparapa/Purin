@@ -1,41 +1,47 @@
-{% from "fragments/memory_icons.html" import icon %}
-{% set names = {"agent-character/character.md":"角色设定","about-user/profile.md":"用户档案"} %}
 <div class="memory-library">
-  <details id="memory-directory" class="memory-directory" open>
-    <summary>文件目录</summary>
-    <nav aria-label="记忆文件目录" hx-boost="true" hx-target="#memory-content" hx-swap="outerHTML show:none" hx-sync="#memory-content:replace">
-      {% for area, files in areas.items() %}
-      <details class="memory-folder"{% if path.startswith(area ~ '/') %} open{% endif %}>
-        <summary>{{ icon("folder") }}<span>{{ area_labels[area] }}</span><span class="folder-count">{{ files | length }}</span></summary>
-        {% if files %}
-        <ul>
-          {% for file in files %}
-          <li><a href="/admin/memory?path={{ file.path | urlencode }}" title="{{ file.path }}"
-                 {% if path == file.path %}aria-current="page"{% endif %}>
-            {{ icon("file") }}<span>{{ file.title or names.get(file.path) or file.path.split('/', 1)[1] }}</span>
-          </a></li>
-          {% endfor %}
-        </ul>
-        {% else %}<p class="folder-empty">暂无文件</p>{% endif %}
-      </details>
-      {% endfor %}
-    </nav>
-  </details>
+  <button type="button" class="memory-switch" aria-expanded="false" aria-controls="memory-directory">
+    <span class="show-directory">{{ icon("directory") }}文件目录</span>
+    <span class="show-reader">{{ icon("back") }}返回正文</span>
+  </button>
+  <nav id="memory-directory" class="memory-directory" aria-labelledby="memory-directory-title"
+       hx-boost="true" hx-target="#memory-content" hx-swap="outerHTML show:none" hx-sync="#memory-content:replace">
+    <h2 id="memory-directory-title">文件目录</h2>
+    {% for area, files in areas.items() %}
+    <details class="memory-folder" data-area="{{ area }}"{% if path.startswith(area ~ '/') %} open{% endif %}>
+      <summary>{{ icon(area) }}<span>{{ area_labels[area] }}</span></summary>
+      {% if files %}
+      <ul>
+        {% for file in files %}
+        <li><a href="/admin/memory?path={{ file.path | urlencode }}" title="{{ file.path }}"
+               {% if path == file.path %}aria-current="page"{% endif %}>
+          {{ icon("file") }}<span>{{ file.display_title }}</span>
+        </a></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="folder-empty">暂无文件</p>{% endif %}
+    </details>
+    {% endfor %}
+  </nav>
   <section id="memory-preview" class="memory-reader" aria-label="记忆正文" tabindex="-1">
     {% if error %}
     <p class="notice error" role="alert">{{ error }}</p>
     {% elif preview is not none %}
-    <header class="reader-meta">
-      <span>{{ icon("file") }}<code>{{ path }}</code></span>
-      {% if selected %}<time datetime="{{ selected.updated_at }}">更新于 {{ selected.updated_at[:10] }}</time>{% endif %}
-    </header>
+    <div class="reader-path">{{ icon("file") }}<code>{{ path }}</code></div>
     <div class="reader-page">
       <article class="memory-prose" hx-disable>
-        {% if not preview.startswith('<h1>') %}<h1>{{ selected.title if selected and selected.title else names.get(path, path.rsplit('/', 1)[-1]) }}</h1>{% endif %}
-        {% if preview %}{{ preview }}{% else %}<p class="muted">这份文件暂无正文。</p>{% endif %}
+        {% if selected %}<time datetime="{{ selected.updated_at }}">更新于 {{ selected.updated_at[:10] }}</time>{% endif %}
+        <h2 class="reader-title">{{ document_title }}</h2>
+        <div class="reader-body">
+          {% if preview %}{{ preview }}{% else %}<p class="muted">这份文件暂无正文。</p>{% endif %}
+        </div>
       </article>
-      {% if frontmatter %}
-      <details class="memory-metadata"><summary>文件元数据</summary><pre>{{ frontmatter }}</pre></details>
+      {% if file_info or frontmatter %}
+      <details class="memory-metadata">
+        <summary>文件信息</summary>
+        {% if file_info %}
+        <dl>{% for label, value in file_info %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+        {% else %}<pre>{{ frontmatter }}</pre>{% endif %}
+      </details>
       {% endif %}
     </div>
     {% else %}

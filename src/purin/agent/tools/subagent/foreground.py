@@ -5,7 +5,7 @@ import inspect
 import json
 import math
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Annotated, Any, Self
 from weakref import WeakValueDictionary
 
@@ -25,6 +25,7 @@ type NonemptyText = Annotated[str, Field(min_length=1, pattern=r"\S")]
 
 if TYPE_CHECKING:
     from purin.agent.context import ContextManagerFactory
+    from purin.agent.core.activity import RoleActivity
 
 
 class SubagentTask(BaseModel):
@@ -81,6 +82,7 @@ class SubagentConfig:
     timeout: float | None = None
     transform_context: ContextTransform | None = None
     context_manager_factory: "ContextManagerFactory | None" = None
+    activity: "RoleActivity | None" = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -124,6 +126,7 @@ def _create_runner(config: SubagentConfig, *, with_context: bool = True) -> Agen
         model_timeout=config.model_timeout,
         transform_context=config.transform_context,
         context_manager=manager,
+        activity=config.activity,
     )
 
 

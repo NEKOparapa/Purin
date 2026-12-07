@@ -1,0 +1,11 @@
+{% extends "layout.html" %}
+{% block title %}Agent 架构{% endblock %}
+{% block assets %}
+<link rel="stylesheet" href="/admin/static/agents.css">
+<link rel="stylesheet" href="/admin/static/agent-graph.css">
+<script src="/admin/static/agents.js" defer></script>
+{% endblock %}
+{% block content %}
+<header class="page-heading"><h1>Agent 架构</h1></header>
+{% include "fragments/agents.html" %}
+{% endblock %}

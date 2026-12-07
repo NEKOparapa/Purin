@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -31,11 +31,14 @@ from purin.memory.frontmatter import (
 from purin.memory.security import SHARED_BLACKBOARD_PATH, redact
 from purin.memory.vault import MemoryConflictError, MemoryVault, content_hash
 
+if TYPE_CHECKING:
+    from purin.agent.core.activity import RoleActivity
+
 _BLACKBOARD_META_RE = re.compile(
     r"^<!--\s*updated_at:\s*([^|>]+?)(?:\s*\|\s*dialogue_seq:\s*[0-9]{1,19})?\s*-->\s*\n?",
 )
 
-_SYSTEM_PROMPT = """你是 Purin 的独立后台感知 Agent。
+PERCEPTION_SYSTEM_PROMPT = """你是 Purin 的独立后台感知 Agent。
 每次运行均从空白会话开始。跨次延续的信息只来自共享黑板和今日活动记录。
 结合这两份文档与本批新到的感知、切片资料，产出更新后的两份 Markdown 文档：
 1. 「共享黑板」（blackboard/shared.md）：供前台主 Agent 在对话时快速了解用户当下处境与近期上下文。
@@ -315,6 +318,7 @@ class PerceptionAgentRunner:
         tools: Sequence[Tool[Any]] = (),
         tool_receipts: Sequence[str] = (),
         record_message: Callable[[Message], None] | None = None,
+        activity: "RoleActivity | None" = None,
         stage_publication: Callable[[str], None] | None = None,
         validate_run: Callable[[], None] | None = None,
     ) -> None:
@@ -353,9 +357,10 @@ class PerceptionAgentRunner:
         perception_tools = (self.perception_read,) if self.perception_read is not None else ()
         runner = AgentRunner(
             self.model,
-            system_prompt=_SYSTEM_PROMPT.format(max_chars=self.max_blackboard_chars),
+            system_prompt=PERCEPTION_SYSTEM_PROMPT.format(max_chars=self.max_blackboard_chars),
             tools=(*perception_tools, *tools),
             validate_run=validate_run,
+            activity=activity,
             model_timeout=self.model_timeout,
             tool_timeout=self.model_timeout,
         )

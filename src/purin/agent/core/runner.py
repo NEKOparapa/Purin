@@ -6,6 +6,7 @@ import logging
 import math
 from collections import deque
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
         ContextState,
         ManagedContext,
     )
+    from purin.agent.core.activity import RoleActivity
 
 _MEMORY_TRUNCATION_NOTICE = (
     "\n[长期记忆已按上下文预算截断，请用 memory_read 读取完整文件。]"
@@ -104,6 +106,7 @@ class AgentRunner:
         context_manager: "ContextManager | None" = None,
         inbox_input_limit: int = 64_000 - 4096,
         validate_run: Callable[[], None] | None = None,
+        activity: "RoleActivity | None" = None,
     ) -> None:
         if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
             raise ValueError("max_turns must be a positive integer")
@@ -128,6 +131,7 @@ class AgentRunner:
         self._context_manager = context_manager
         self._inbox_input_limit = inbox_input_limit
         self._validate_run = validate_run
+        self._activity = activity
         self._references: tuple[UserMessage, ...] = ()
         self._tail_references: tuple[UserMessage, ...] = ()
         self._run_start: int | None = None
@@ -389,6 +393,8 @@ class AgentRunner:
             # 立即执行的任务工厂必须等到 _active 赋值后才能进入回调。
             await asyncio.sleep(0)
             logger.info("Agent 运行开始", extra={"record_history": self._record_history})
+            if self._activity is not None:
+                self._activity.start(self)
             await self._emit(AgentEvent("agent_start"))
             await self._check_cancelled()
             if prompt is not None:
@@ -445,6 +451,8 @@ class AgentRunner:
             raise
         finally:
             try:
+                if self._activity is not None:
+                    self._activity.finish(self, self._turn, status)
                 await self._emit(
                     AgentEvent("agent_end", self._turn, status=status, error=self._error)
                 )
@@ -502,6 +510,8 @@ class AgentRunner:
             if partial:
                 fragment = AssistantMessage("".join(partial) + "\n[本轮回答被新输入中断]")
                 await self._append(fragment, started=True)
+            if self._activity is not None:
+                self._activity.interrupted(self._turn)
             await self._emit(AgentEvent("turn_interrupted", self._turn))
             interruptions += 1
             if interruptions > self._max_turns:
@@ -663,35 +673,41 @@ class AgentRunner:
         await self._check_cancelled()
         if self._validate_run is not None:
             self._validate_run()
-        stream = self._model.stream(model_input)
-        final: AssistantMessage | None = None
-        try:
-            async for event in stream:
-                await self._check_cancelled()
-                if final is not None:
-                    raise ModelProtocolError("Model emitted events after its final message")
-                if isinstance(event, TextDelta):
-                    await self._emit(
-                        AgentEvent("message_update", self._turn, delta=event.text), partial=partial
-                    )
-                elif isinstance(event, AssistantMessage):
-                    final = deepcopy(event)
-                else:
-                    raise ModelProtocolError(f"Unexpected model event: {type(event).__name__}")
-        finally:
-            close = getattr(stream, "aclose", None)
-            if close is not None:
-                await close()
-        if final is None:
-            raise ModelProtocolError("Model stream ended without a final message")
-        await self._check_cancelled()
+        request = (
+            self._activity.model_request(self, self._turn, model_input)
+            if self._activity is not None else nullcontext()
+        )
+        with request:
+            stream = self._model.stream(model_input)
+            final: AssistantMessage | None = None
+            try:
+                async for event in stream:
+                    await self._check_cancelled()
+                    if final is not None:
+                        raise ModelProtocolError("Model emitted events after its final message")
+                    if isinstance(event, TextDelta):
+                        await self._emit(
+                            AgentEvent("message_update", self._turn, delta=event.text),
+                            partial=partial,
+                        )
+                    elif isinstance(event, AssistantMessage):
+                        final = deepcopy(event)
+                    else:
+                        raise ModelProtocolError(f"Unexpected model event: {type(event).__name__}")
+            finally:
+                close = getattr(stream, "aclose", None)
+                if close is not None:
+                    await close()
+            if final is None:
+                raise ModelProtocolError("Model stream ended without a final message")
+            await self._check_cancelled()
+            if final.finish_reason == "length":
+                raise ModelProtocolError("Model response was truncated; no tools were executed")
+            self._validate_calls(final.tool_calls)
+            if final.finish_reason == "tool_calls" and not final.tool_calls:
+                raise ModelProtocolError("Model stopped for tool calls without supplying any")
         if self._validate_run is not None:
             self._validate_run()
-        if final.finish_reason == "length":
-            raise ModelProtocolError("Model response was truncated; no tools were executed")
-        self._validate_calls(final.tool_calls)
-        if final.finish_reason == "tool_calls" and not final.tool_calls:
-            raise ModelProtocolError("Model stopped for tool calls without supplying any")
         return final, context
 
     async def _prepare_with_memory_budget(
@@ -793,6 +809,8 @@ class AgentRunner:
                         self._run_id,
                         self._result_fits(context, batch_start, calls[index:]),
                     )
+                    if self._activity is not None:
+                        self._activity.tool_started(self, self._turn, call.name)
                     result = await self._execute_tool(call, control, tool_context)
                 if result.end_session and not result.is_error:
                     skipped = ToolResult("本轮已终止，此工具未执行。", True)
@@ -883,6 +901,8 @@ class AgentRunner:
                 "工具执行结束",
                 extra={"tool": call.name, "call_id": call.id, "is_error": result.is_error},
             )
+            if self._activity is not None:
+                self._activity.tool_finished(self, self._turn, call.name, result.is_error)
             message = self._tool_message(call, result)
             await self._emit(
                 AgentEvent("tool_execution_end", self._turn, tool_call=call, result=result)

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { BookOpen, ChevronRight, RotateCw, Search } from 'lucide-react'
+import { BookOpen, ChevronRight } from 'lucide-react'
+import { useHistoryOrder } from './history-order'
+import { HistoryToolbar } from './history-toolbar'
 import type { ImportedRecord, RecordContent, RecordType, ResultsPage } from './types'
 import { usePages } from './use-pages'
 import { recordContent, recordItems } from './api'
@@ -162,11 +164,11 @@ function RecordRow({ item }: { item: ImportedRecord }) {
   )
 }
 
-function RecordList({ recordType }: { recordType?: RecordType }) {
+export function RecordTimeline() {
+  const [recordType, setRecordType] = useState<RecordType | ''>('')
+  const [order, setOrder] = useHistoryOrder('desc')
   const fetch = useCallback(
-    (cursor?: string) => {
-      return recordItems(cursor, recordType)
-    },
+    (cursor?: string) => recordItems(cursor, recordType || undefined),
     [recordType],
   )
   const { items, busy, error, next, failedCursor, read } = usePages<
@@ -182,23 +184,44 @@ function RecordList({ recordType }: { recordType?: RecordType }) {
         value?.toLocaleLowerCase().includes(term),
       ),
   )
-  return (
+  if (order === 'asc') visible.reverse()
+  const pagination = (
     <>
-      <div className="history-tools">
-        <label className="history-search">
-          <Search size={15} aria-hidden="true" />
-          <input
-            type="search"
-            aria-label="筛选已加载记录"
-            placeholder="筛选已加载记录"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </label>
-        <button className="history-refresh" disabled={busy} onClick={() => read()}>
-          <RotateCw size={14} aria-hidden="true" /> 刷新
-        </button>
+      {error && <p className="history-error history-status" role="alert">{error}</p>}
+      <div className="history-actions">
+        {busy ? (
+          <p role="status">正在读取记录…</p>
+        ) : error ? (
+          <button onClick={() => read(failedCursor)}>重试</button>
+        ) : (
+          next && <button onClick={() => read(next)}>加载更早记录</button>
+        )}
       </div>
+    </>
+  )
+  return (
+    <section aria-label="记录层">
+      <HistoryToolbar
+        query={query}
+        onQueryChange={setQuery}
+        placeholder="搜索标题或来源"
+        busy={busy}
+        onRefresh={() => read()}
+        order={order}
+        onOrderChange={setOrder}
+      >
+        <select
+          aria-label="记录类型"
+          value={recordType}
+          onChange={e => setRecordType(e.target.value as RecordType | '')}
+        >
+          <option value="">全部类型</option>
+          {Object.entries(types).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
+      </HistoryToolbar>
+      {order === 'asc' && pagination}
       <div className="merged-timeline record-timeline">
         <ol aria-label="记录时间线">
           {visible.map((item, index) => {
@@ -223,47 +246,7 @@ function RecordList({ recordType }: { recordType?: RecordType }) {
           )}
         </div>
       )}
-      {error && (
-        <p className="history-error history-status" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="history-actions">
-        {busy ? (
-          <p role="status">正在读取记录…</p>
-        ) : error ? (
-          <button onClick={() => read(failedCursor)}>重试</button>
-        ) : (
-          next && <button onClick={() => read(next)}>加载更早记录</button>
-        )}
-      </div>
-    </>
-  )
-}
-
-export function RecordTimeline() {
-  const [recordType, setRecordType] = useState<RecordType | ''>('')
-  return (
-    <section aria-label="记录层">
-      <div className="record-heading">
-        <p className="record-hint">按原始发生时间倒序排列，展开查看原文。</p>
-        <label>
-          记录类型
-          <select
-            aria-label="记录类型"
-            value={recordType}
-            onChange={(e) => setRecordType(e.target.value as RecordType | '')}
-          >
-            <option value="">全部类型</option>
-            {Object.entries(types).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <RecordList key={recordType} recordType={recordType || undefined} />
+      {order === 'desc' && pagination}
     </section>
   )
 }

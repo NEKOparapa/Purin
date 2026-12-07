@@ -9,33 +9,36 @@ from zoneinfo import available_timezones
 import segno
 from aiohttp import web
 from jinja2 import Environment, PackageLoader, select_autoescape
-from markdown_it import MarkdownIt
-from markupsafe import Markup
 
 from purin.config.api_keys import APIKeyUsage
 from purin.config.models import HTTPAdminSettings
 from purin.events.integrations.devices import DEVICE_FRESH_SECONDS
-from purin.interfaces.admin import record_data
+from purin.interfaces.admin import memory_reader, record_data
 from purin.interfaces.admin.auth import LOGIN, AdminAuth, form_value, redirect
 from purin.interfaces.http_routes.common import HTTP_INTERFACE, HTTPError
 from purin.interfaces.http_routes.pairing import PAIRING_MINUTES
-from purin.memory.frontmatter import split_frontmatter
 
 _DEVICES = "/admin/devices"
 _KEYS = "/admin/keys"
 _MEMORY = "/admin/memory"
 _RECORDS = "/admin/records"
 _SETTINGS = "/admin/settings"
-_RECORD_VIEWS = {
-    "chat": "主agent运行",
-    "perceptionagent": "感知 Agent 运行",
-    "memoryagent": "记忆 Agent 运行",
-    "conversation": "交流层",
-    "notification": "通知层",
-    "perception": "感知层",
-    "slice": "切片层",
-    "record": "记录层",
-    "timeline": "合并线",
+_AGENT_RUNS = "/admin/agent-runs"
+_EVENTS = "/admin/events"
+_RECORD_PAGES = {
+    _AGENT_RUNS: ("Agent运行", {
+        "chat": "主 Agent",
+        "perceptionagent": "感知 Agent",
+        "memoryagent": "记忆 Agent",
+    }),
+    _EVENTS: ("事件记录", {
+        "conversation": "交流层",
+        "notification": "通知层",
+        "perception": "感知层",
+        "slice": "切片层",
+        "record": "记录层",
+        "timeline": "合并线",
+    }),
 }
 _MEMORY_AREAS = {
     "agent-character": "角色",
@@ -44,23 +47,11 @@ _MEMORY_AREAS = {
     "note": "笔记",
     "log": "日志",
 }
-_MARKDOWN = MarkdownIt("commonmark", {"html": False}).disable("image")
 
 
 @cache
 def _timezones() -> tuple[str, ...]:
     return tuple(sorted(available_timezones()))
-
-
-def _memory_preview(path: str, content: str) -> tuple[str | None, Markup]:
-    header = None
-    if path.startswith(("note/", "blackboard/")):
-        try:
-            header, content = split_frontmatter(content)
-        except ValueError:
-            # Keep a note with an unclosed metadata block readable.
-            pass
-    return header, Markup(_MARKDOWN.render(content))
 
 
 def _elapsed(seconds: int) -> str:
@@ -81,6 +72,7 @@ class AdminPanel:
             autoescape=select_autoescape(),
         )
         self.templates.filters["elapsed"] = _elapsed
+        self.templates.globals["record_pages"] = _RECORD_PAGES
 
     def add_routes(self, app: web.Application) -> None:
         router = app.router
@@ -97,6 +89,11 @@ class AdminPanel:
         router.add_get(_SETTINGS, self.settings)
         router.add_post(_SETTINGS, self.settings)
         router.add_get(_RECORDS, self.records)
+        for path in _RECORD_PAGES:
+            router.add_get(path, self.records)
+        router.add_get("/admin/agents", self.agents)
+        router.add_get("/admin/agents/snapshot", self.agent_data, name="agent_snapshot")
+        router.add_get("/admin/agents/activity", self.agent_data, name="agent_activity")
         scoped = _RECORDS + "/c-{admin_conversation}"
         for path, handler in (
             ("/history", record_data.history),
@@ -141,22 +138,38 @@ class AdminPanel:
     async def home(self, request: web.Request) -> web.Response:
         return redirect(request, _DEVICES)
 
+    async def agents(self, request: web.Request) -> web.Response:
+        return self._render(request, "agents")
+
+    async def agent_data(self, request: web.Request) -> web.Response:
+        architecture = request.app[HTTP_INTERFACE].agent_architecture
+        if architecture is None:
+            raise HTTPError(503, "agent_architecture_unavailable")
+        details = request.match_info.route.name == "agent_snapshot"
+        return web.json_response(architecture.snapshot(details=details))
+
     async def records(self, request: web.Request) -> web.Response:
         scopes = request.app[HTTP_INTERFACE].gateway.store.conversation_scopes()
         conversation = request.query.get("conversation", scopes[0][1] if scopes else "")
-        view = request.query.get("view", "chat")
-        if view not in _RECORD_VIEWS or any(
+        view = request.query.get("view", "conversation" if request.path == _EVENTS else "chat")
+        path = next((p for p, (_, views) in _RECORD_PAGES.items() if view in views), None)
+        if path is None or request.path not in (_RECORDS, path) or any(
             key not in {"conversation", "view"} or len(request.query.getall(key)) != 1
             for key in request.query
         ):
             raise HTTPError(400, "invalid_query")
         if "conversation" in request.query and not any(c == conversation for _, c in scopes):
             raise HTTPError(404, "conversation_not_found")
+        if request.path == _RECORDS:
+            return redirect(request, str(request.rel_url.with_path(path).with_query(request.query)))
+        title, views = _RECORD_PAGES[path]
         return self._render(
             request,
             "records",
             conversation=conversation,
-            views=_RECORD_VIEWS,
+            record_path=path,
+            record_title=title,
+            views=views,
             view=view,
         )
 
@@ -290,34 +303,30 @@ class AdminPanel:
 
         status = 200
         error = ""
-        preview = None
-        frontmatter = None
+        document: memory_reader.MemoryDocument | None = None
         areas: dict[str, list[dict[str, object]]] = {area: [] for area in _MEMORY_AREAS}
         try:
             files = await asyncio.to_thread(vault.list_files, max_depth=5)
-        except OSError:
+        except (OSError, ValueError):
             error, status = "记忆目录暂不可读。", 503
         else:
             for item in files:
                 area = str(item["path"]).partition("/")[0]
                 if not item["is_dir"] and area in areas:
+                    item["display_title"] = memory_reader.display_title(item)
                     areas[area].append(item)
 
-        selected = next(
-            (
-                item
-                for files in areas.values()
-                for item in files
-                if not path or item["path"] == path
-            ),
-            None,
-        )
+        catalog_files = (item for group in areas.values() for item in group)
+        if path:
+            selected = next((item for item in catalog_files if item["path"] == path), None)
+        else:
+            selected = next(iter(areas["note"]), None) or next(catalog_files, None)
+        if path and selected is None and not error:
+            error, status = "找不到此记忆文件，或该文件无法读取。", 404
         if selected is not None:
             path = str(selected["path"])
-        if path and not error:
             try:
-                content = await asyncio.to_thread(vault.read_text, path)
-                frontmatter, preview = await asyncio.to_thread(_memory_preview, path, content)
+                document = await asyncio.to_thread(memory_reader.read_document, vault, selected)
             except (FileNotFoundError, PermissionError, ValueError):
                 error, status = "找不到此记忆文件，或该文件无法读取。", 404
             except OSError:
@@ -330,8 +339,10 @@ class AdminPanel:
             selected=selected,
             areas=areas,
             area_labels=_MEMORY_AREAS,
-            preview=preview,
-            frontmatter=frontmatter,
+            document_title=document["document_title"] if document else "",
+            preview=document["preview"] if document else None,
+            file_info=document["file_info"] if document else [],
+            frontmatter=document["frontmatter"] if document else None,
             error=error,
         )
 

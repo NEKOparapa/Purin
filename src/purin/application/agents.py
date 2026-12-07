@@ -12,6 +12,7 @@ from purin.agent.context import (
     ModelSummarizer,
     SubagentContextManager,
 )
+from purin.agent.core.activity import AgentActivity, RoleActivity
 from purin.agent.tools import (
     BackgroundNotificationPublisher,
     BackgroundSubagentManager,
@@ -72,6 +73,7 @@ def create_runner(
     base_dir: str | Path = ".",
     additional_tools: Sequence[Tool[Any]] = (),
     messages: Sequence[Message] = (),
+    activity: RoleActivity | None = None,
 ) -> AgentRunner:
     """从快照创建独立主 Runner，自定义工具仍由应用显式注入。"""
     return AgentRunner(
@@ -79,6 +81,7 @@ def create_runner(
         system_prompt=config.agent.system_prompt,
         tools=(*create_tools(config.tools, base_dir=base_dir), *additional_tools),
         messages=messages,
+        activity=activity,
         max_turns=config.agent.max_turns,
         tool_timeout=config.agent.tool_timeout,
         model_timeout=config.agent.model_timeout,
@@ -88,7 +91,8 @@ def create_runner(
 
 
 def create_subagent(
-    settings: SubagentSettings, model: Model, *, base_dir: str | Path = "."
+    settings: SubagentSettings, model: Model, *, base_dir: str | Path = ".",
+    activity: RoleActivity | None = None,
 ) -> SubagentConfig:
     """每次子任务创建独立压缩器，不共享主会话或其他子任务的摘要。"""
 
@@ -108,6 +112,7 @@ def create_subagent(
         model_timeout=settings.agent.model_timeout,
         timeout=settings.timeout,
         context_manager_factory=context_factory if settings.context.enabled else None,
+        activity=activity,
     )
 
 
@@ -117,6 +122,7 @@ def create_background_manager(
     *,
     base_dir: str | Path = ".",
     notification_publisher: BackgroundNotificationPublisher | None = None,
+    activity: AgentActivity | None = None,
 ) -> BackgroundSubagentManager:
     if not config.subagents:
         raise ConfigError("创建后台管理器需要至少一个子 Agent 配置")
@@ -124,7 +130,10 @@ def create_background_manager(
         raise ConfigError("子 Agent 缺少对应模型实例")
     return BackgroundSubagentManager(
         [
-            create_subagent(settings, models.subagents[settings.name], base_dir=base_dir)
+            create_subagent(
+                settings, models.subagents[settings.name], base_dir=base_dir,
+                activity=activity.observe(f"subagent:{settings.name}") if activity else None,
+            )
             for settings in config.subagents
         ],
         max_concurrency=config.background.max_concurrency,

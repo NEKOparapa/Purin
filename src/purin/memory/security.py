@@ -48,6 +48,10 @@ def check_write_permission(
     area = path.split("/", 1)[0]
     if area == "log":
         raise PermissionError("Audit logs are maintained by the program")
+    if actor == "memory_agent" and channel == "maintenance" and path.casefold().startswith(
+        ("note/daily/", "note/archive/daily/")
+    ):
+        raise PermissionError("Maintenance may read diaries; the worker reviews and archives them")
     if actor == "human_api":
         return
     if actor == "perception_agent":

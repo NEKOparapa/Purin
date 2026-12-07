@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 
@@ -78,6 +78,22 @@ class AgentRunInfo(TypedDict):
     error: str | None
 
 
+class HistoryToolCall(TypedDict):
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+class TranscriptInfo(TypedDict, total=False):
+    run_id: str
+    run_triggered_at: str
+    assistant_text: str
+    tool_calls: list[HistoryToolCall]
+    tool_call_id: str
+    tool_name: str
+    is_error: bool
+
+
 @dataclass(frozen=True)
 class HistoryItem:
     id: str
@@ -99,6 +115,7 @@ class HistoryItem:
     material_type: str | None = None
     processing: str | None = None
     run: AgentRunInfo | None = None
+    transcript: TranscriptInfo = field(default_factory=TranscriptInfo)
 
 
 def _dialogue(
@@ -224,19 +241,25 @@ def _session(
 ) -> Iterator[tuple[Position, HistoryItem]]:
     # One run stores an append-only JSON transcript. Seek within it before reading older runs.
     batches = db.execute(
-        "SELECT h.seq,j.messages,d.completed_at FROM session_history h "
+        "SELECT h.seq,h.run_id,j.messages,d.completed_at,"
+        "json_extract(coalesce(c.data,n.data),'$.occurred_at') FROM session_history h "
         "JOIN dispatch_jobs j ON j.job_id=h.run_id "
+        "LEFT JOIN conversation_events c ON c.event_id=j.event_id "
+        "LEFT JOIN notification_events n ON n.event_id=j.event_id "
         "LEFT JOIN outputs o ON o.job_id=h.run_id AND o.is_final=1 "
         "LEFT JOIN dialogue_entries d ON d.output_id=o.output_id "
         "WHERE h.conversation_id=? AND h.seq<=? ORDER BY h.seq DESC",
         (conversation, before[0]),
     )
-    for seq, messages, completed_at in batches:
+    for seq, run_id, messages, completed_at, triggered_at in batches:
         transcript = json.loads(messages)
         end = min(before[1], len(transcript)) if before[0] == seq else len(transcript)
         for index in range(end - 1, -1, -1):
             msg = transcript[index]
-            row = _message(f"history-{seq}-{index}", msg)
+            info = TranscriptInfo(run_id=run_id)
+            if triggered_at is not None:
+                info["run_triggered_at"] = triggered_at
+            row = _message(f"history-{seq}-{index}", msg, info=info)
             if completed_at and index == len(transcript) - 1 and row.role == "assistant":
                 row = replace(row, occurred_at=completed_at)
             yield (seq, index, 0), row
@@ -278,18 +301,35 @@ def _agent_history(
 
 
 def _message(
-    id_: str, msg: dict[str, Any], *, assistant: str = "主 Agent", user: str = "用户原话"
+    id_: str, msg: dict[str, Any], *, assistant: str = "主 Agent", user: str = "用户原话",
+    info: TranscriptInfo | None = None,
 ) -> HistoryItem:
+    if info is None:
+        info = TranscriptInfo()
     role = msg["role"]
     if role == "tool":
-        return HistoryItem(id_, role, f"工具 · {msg['name']}", None, msg["content"])
+        info["tool_name"] = msg["name"]
+        if "tool_call_id" in msg:
+            info["tool_call_id"] = msg["tool_call_id"]
+        if "is_error" in msg:
+            info["is_error"] = msg["is_error"]
+        return HistoryItem(
+            id_, role, f"工具 · {msg['name']}", None, msg["content"], transcript=info,
+        )
     text = msg["text"]
     if role == "assistant":
         parts = [text] if text else []
-        for call in msg.get("tool_calls", []):
+        calls = msg.get("tool_calls", [])
+        if calls:
+            info["assistant_text"] = text
+            info["tool_calls"] = [
+                HistoryToolCall(id=call["id"], name=call["name"], arguments=call["arguments"])
+                for call in calls
+            ]
+        for call in calls:
             args = json.dumps(call["arguments"], ensure_ascii=False)
             parts.append(f"{call['name']}({args})")
-        return HistoryItem(id_, role, assistant, None, "\n".join(parts))
+        return HistoryItem(id_, role, assistant, None, "\n".join(parts), transcript=info)
     timestamp = msg.get("timestamp")
     # Some timeline envelopes include the end of a range and validity notes after the ISO instant.
     when = re.split(r" 至 |（", timestamp, maxsplit=1)[0] if timestamp else None
@@ -298,7 +338,7 @@ def _message(
             when = timestamp_text(datetime.fromisoformat(when))
         except ValueError:
             when = None
-    return HistoryItem(id_, role, msg.get("origin") or user, when, text)
+    return HistoryItem(id_, role, msg.get("origin") or user, when, text, transcript=info)
 
 
 def _journal(

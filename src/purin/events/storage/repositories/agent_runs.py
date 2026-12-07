@@ -62,35 +62,24 @@ class AgentRun:
             self.require_owner()
             rows = db.execute(
                 "SELECT t.id,t.content,json_extract(t.content,'$.conversation_id') AS room, "
-                "t.first_reader, current.agent='memory' AND current.batch_key IS NOT NULL AS pin, "
-                "first.channel=current.channel AND first.batch_key=current.batch_key AS same_batch,"
-                "EXISTS(SELECT 1 FROM agent_runs prior WHERE prior.user_id=current.user_id "
-                "AND prior.agent=current.agent AND prior.channel=current.channel "
-                "AND prior.batch_key=current.batch_key AND prior.id<current.id) AS retry "
+                "current.agent AS agent "
                 "FROM agent_tool_receipts t "
                 "JOIN agent_runs original ON original.id=t.origin_run_id "
                 "JOIN agent_runs current ON current.user_id=original.user_id "
                 "AND current.agent=original.agent "
-                "LEFT JOIN agent_runs first ON first.id=t.first_reader "
                 "WHERE current.id=? AND current.status='running' AND t.delivered_to IS NULL "
                 "ORDER BY t.id LIMIT 8", (self._id,),
             ).fetchall()
             for row in rows:
-                # Preserve arrival order if a different batch still owns the oldest result.
-                if row["first_reader"] is not None and not row["same_batch"]:
-                    break
-                if row["pin"] and row["first_reader"] is None:
-                    # A retry replays the original inputs. Attaching a newly arrived receipt
-                    # could reuse the previous attempt's action ID for genuinely new work.
-                    if row["retry"]:
-                        break
+                if row["agent"] == "memory":
                     db.execute(
-                        "UPDATE agent_tool_receipts SET first_reader=? WHERE id=?",
-                        (self._id, row["id"]),
+                        "UPDATE agent_tool_receipts SET first_reader=?,delivered_to=? WHERE id=?",
+                        (self._id, self._id, row["id"]),
                     )
+                else:
+                    self._receipt_ids.add(row["id"])
                 if row["room"] != source_conversation:
                     source_conversation = None
-                self._receipt_ids.add(row["id"])
                 contents.append(row["content"])
         return source_conversation, tuple(contents)
 
@@ -155,16 +144,11 @@ class AgentRunStore:
     def __init__(self, store: "SQLiteStore") -> None:
         self._store = store
 
-    def unfinished_memory_receipt_batch(self, user: str) -> tuple[str, str] | None:
-        """Identify a pending retry even if its source was archived or its plan changed."""
-        row = self._store._connection.execute(
-            "SELECT first.channel,first.batch_key FROM agent_tool_receipts t "
-            "JOIN agent_runs origin ON origin.id=t.origin_run_id "
-            "LEFT JOIN agent_runs first ON first.id=t.first_reader "
-            "WHERE origin.user_id=? AND origin.agent='memory' AND t.delivered_to IS NULL "
-            "ORDER BY t.id LIMIT 1", (user,),
-        ).fetchone()
-        return (row[0], row[1]) if row is not None and row[0] is not None else None
+    def memory_attempted(self, user: str, channel: str, batch_key: str) -> bool:
+        return self._store._connection.execute(
+            "SELECT 1 FROM agent_runs WHERE user_id=? AND agent='memory' AND channel=? "
+            "AND batch_key=? LIMIT 1", (user, channel, batch_key),
+        ).fetchone() is not None
 
     def tool_origin(self, user: str, run_id: str | None) -> sqlite3.Row | None:
         if not run_id or not run_id.startswith(_TOOL_RUN_PREFIX):
@@ -240,13 +224,6 @@ class AgentRunStore:
         )
         return False
 
-    def has_record_actions(self, user: str, channel: str, batch_key: str) -> bool:
-        return self._store._connection.execute(
-            "SELECT 1 FROM agent_runs r JOIN background_action_calls a ON a.run_id=r.id "
-            "WHERE r.user_id=? AND r.agent='memory' AND r.channel=? AND r.batch_key=? LIMIT 1",
-            (user, channel, batch_key),
-        ).fetchone() is not None
-
     @contextmanager
     def track(
         self,
@@ -255,6 +232,7 @@ class AgentRunStore:
         channel: str,
         *, batch_key: str | None = None, owner_id: str | None = None,
         commit_progress: Callable[[], None] | None = None,
+        start_progress: Callable[[], None] | None = None,
     ) -> Iterator[AgentRun]:
         with self._store._transaction():
             if owner_id is not None:
@@ -264,6 +242,8 @@ class AgentRunStore:
                 "VALUES(?,?,?,?,?)", (user, agent, channel, timestamp_text(self._store.now_utc()),
                                       batch_key),
             ).lastrowid
+            if start_progress is not None:
+                start_progress()
         assert run_id is not None
         run = AgentRun(self._store, run_id, owner_id)
 

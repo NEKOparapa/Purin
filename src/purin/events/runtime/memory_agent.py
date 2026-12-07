@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from purin.agent import (
     AgentRunner,
+    AssistantMessage,
     Message,
     Model,
     RunResult,
@@ -15,19 +16,21 @@ from purin.agent import (
     UserMessage,
 )
 from purin.agent.tools.memory import create_memory_tools
+from purin.agent.tools.memory.maintenance import MaintenanceEdits
 from purin.events.runtime.agent_history import record_agent_messages
 from purin.memory import MemoryVault, build_memory_prompt
 
 if TYPE_CHECKING:
     from purin.agent import Tool
+    from purin.agent.core.activity import RoleActivity
     from purin.agent.tools.perception import PerceptionReadRequest
     from purin.config.models import MemorySettings
 
 
-_SYSTEM_PROMPT = """你是 Purin 的后台记忆整理 Agent。
+MEMORY_SYSTEM_PROMPT = """你是 Purin 的后台记忆整理 Agent。
 1. 负责整理记忆文件，可按本轮整理任务的需要使用提供的工具，最终答复写入内部运行记录。
 2. 先查后写：先看笔记索引和近期审计日志；已有主题先 read，再 replace/insert 合并。
-   重试可能已经成功写过部分内容，必须核对已有事实和日志，避免重复记载。
+   核对已有事实和日志，避免重复记载。
 3. 时间线保护：严格使用资料的 occurred_at，历史资料只能补充历史脉络，
    绝不以旧资料覆盖更新的现状。保存事实时尽量注明 [YYYY-MM-DD | 来源]。
 4. 信源优先级：用户直接手改 > 主会话用户亲口说明 > Notion 笔记
@@ -52,7 +55,31 @@ _MAINTENANCE = """执行定时维护，检查过期的近期状态，将其清�
 检查 review_at 已过且长期未更新的笔记，确认不再活跃后移动至 note/archive；
 合并重复碎片笔记，将 about-user 的长尾细节下沉到 note 并保留简短摘要。
 不能仅凭 review_at 已过就删除仍然有效的事实。不要修改 agent-character。
+先读完本批资料。需要改动已有文件时，用 memory_read 读完它的各页，按 next_line、
+next_column 续读，再用 memory_write 暂存修改。围绕同一目标合并事实；后续读取可看到暂存正文。
+正常结束后程序将同一文件的修改一次写入。日记及归档日记均为只读原件。
 """
+
+
+def _unresolved_writes(messages: Sequence[Message]) -> bool:
+    """A corrected write can succeed later in the same model run."""
+    operations: dict[str, tuple[str, str, str]] = {}
+    failed: set[tuple[str, str, str]] = set()
+    for message in messages:
+        if isinstance(message, AssistantMessage):
+            for call in message.tool_calls:
+                if call.name == "memory_write":
+                    operations[call.id] = (
+                        str(call.arguments.get("path", "")), str(call.arguments.get("action", "")),
+                        str(call.arguments.get("new_path", "")),
+                    )
+        elif isinstance(message, ToolResultMessage) and message.name == "memory_write":
+            operation = operations.get(message.tool_call_id, ("", "", ""))
+            if message.is_error:
+                failed.add(operation)
+            else:
+                failed.discard(operation)
+    return bool(failed)
 
 
 def recent_audit(vault: MemoryVault, today: date, *, limit: int = 20) -> str:
@@ -86,7 +113,9 @@ class MemoryAgentRunner:
         tool_receipts: Sequence[UserMessage] = (),
         allow_character_write: bool = False,
         record_message: Callable[[Message], None] | None = None,
+        activity: "RoleActivity | None" = None,
         validate_run: Callable[[], None] | None = None,
+        validate_before_commit: Callable[[], None] | None = None,
     ) -> RunResult:
         if channel not in {"conversation", "maintenance", "daily_behavior"} and channel not in {
             "record:sms", "record:call_log", "record:contacts", "record:notion",
@@ -117,18 +146,20 @@ class MemoryAgentRunner:
         elif channel == "conversation" and not allow_character_write:
             source_rule += "本次未授权角色设定变更，不可修改 agent-character。"
 
-        memory_tools = create_memory_tools(
+        edits = MaintenanceEdits(self.vault) if channel == "maintenance" else None
+        memory_tools = edits.tools() if edits is not None else create_memory_tools(
             self.vault, actor="memory_agent", channel=channel,
             allow_character_write=allow_character_write and channel == "conversation",
         )
         runner = AgentRunner(
             self.model,
             system_prompt=(
-                _SYSTEM_PROMPT + f"\n当前本地日期：{today}\n来源：{channel}\n" + source_rule
+                MEMORY_SYSTEM_PROMPT + f"\n当前本地日期：{today}\n来源：{channel}\n" + source_rule
             ),
             tools=(*memory_tools, self.perception_read, *tools),
             max_turns=self.settings.max_turns,
             validate_run=validate_run,
+            activity=activity,
             model_timeout=self.settings.model_timeout,
             tool_timeout=30,
         )
@@ -145,14 +176,19 @@ class MemoryAgentRunner:
             )
         if result.response.finish_reason != "stop":
             raise RuntimeError("Memory model did not finish normally")
-        # The model can recover from an unavailable auxiliary tool. Replaying the
-        # batch for that alone could repeat notifications or device operations.
+        # Auxiliary lookups may fail and still leave enough evidence for a useful run.
         optional_tool_names = {tool.name for tool in tools}
-        if any(
+        if edits is not None:
+            optional_tool_names.update({"memory_read", "memory_write", "perception_read"})
+        if (edits is not None and _unresolved_writes(result.messages)) or any(
             isinstance(message, ToolResultMessage)
             and message.is_error
             and message.name not in optional_tool_names
             for message in result.messages
         ):
-            raise RuntimeError("Memory batch contains failed tool calls; leave input pending")
+            raise RuntimeError("Memory batch contains unresolved tool failures")
+        if validate_before_commit is not None:
+            validate_before_commit()
+        if edits is not None:
+            await edits.commit(validate_run)
         return result

@@ -31,6 +31,36 @@ class MemoryStore:
     def __init__(self, store: "SQLiteStore") -> None:
         self._store = store
 
+    def stage_diaries(self, user_id: str, key: str, manifest: str) -> None:
+        """Called inside the successful maintenance attempt's completion transaction."""
+        self._store._connection.execute(
+            "INSERT INTO memory_diary_finalizations VALUES(?,?,?)", (user_id, key, manifest)
+        )
+
+    def diary_finalizations(self, user_id: str) -> list[tuple[str, str]]:
+        return [(row[0], row[1]) for row in self._store._connection.execute(
+            "SELECT batch_key,manifest FROM memory_diary_finalizations WHERE user_id=? "
+            "ORDER BY batch_key", (user_id,),
+        )]
+
+    def finish_diaries(self, user_id: str, key: str, owner_id: str | None) -> None:
+        with self._store._transaction():
+            if owner_id is not None:
+                self._store.sessions._require_scheduler(owner_id)
+            self._store._connection.execute(
+                "DELETE FROM memory_diary_finalizations WHERE user_id=? AND batch_key=?",
+                (user_id, key),
+            )
+
+    def consume_dialogue(self, user: str, after: int, through: int) -> None:
+        """Claim the input window in the transaction creating its first agent attempt."""
+        if self.profile_status(user).cursor != after:
+            raise RuntimeError("Memory dialogue cursor has changed")
+        self._store._connection.execute(
+            "INSERT INTO profile_progress(user_id,cursor) VALUES(?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET cursor=excluded.cursor", (user, through),
+        )
+
     def profile_status(self, user_id: str) -> profiles.ProfileStatus:
         self._store._ensure_open()
         return profiles.status(self._store._connection, user_id, self._store._now())

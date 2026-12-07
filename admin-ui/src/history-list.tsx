@@ -1,28 +1,40 @@
-import { useEffect, useState } from 'react'
-import { BookOpen, ChevronRight, RotateCw, Search, X } from 'lucide-react'
-import { runStatuses, type ActivityLayer, type AgentRun, type HistoryItem, type HistoryView } from './types'
+import { useEffect, useMemo, useState } from 'react'
+import { BookOpen, ChevronRight } from 'lucide-react'
+import { runStatuses, type ActivityLayer, type HistoryItem, type HistoryView } from './types'
 import { emptyPage, useHistoryPages, type PageState } from './history-pages'
 import { Files } from './history-files'
-import { PerceptionBrowser } from './perception-browser'
+import { outcomes, PerceptionBrowser } from './perception-browser'
 import { MergedTimeline } from './merged-timeline'
 import { OriginalDisclosure } from './compression-browser'
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' })
-const timeFormat = new Intl.DateTimeFormat('zh-CN', {
-  timeStyle: 'medium',
-  hour12: false,
-})
+import { dateFormat, timeFormat, groupTime, runChannels } from './history-format'
+import { filterTimeline, RunHeading, RunTimeline } from './run-timeline'
+import { HistoryToolbar } from './history-toolbar'
+import { useHistoryOrder } from './history-order'
 
-const runChannels: Record<string, string> = {
-  activity: '活动感知',
-  conversation: '对话记忆整理',
-  maintenance: '记忆维护',
-  daily_behavior: '每日行为整理',
-  'record:sms': '短信整理',
-  'record:call_log': '通话记录整理',
-  'record:contacts': '通讯录整理',
-  'record:notion': 'Notion 笔记整理',
-  'record:recording_list': '录音列表整理',
-  'record:document': '文档整理',
+const agentControls = {
+  placeholder: '搜索消息、工具或回执',
+  label: '记录筛选',
+  options: { all: '全部记录', tools: '工具调用', failed: '仅看失败' },
+}
+const controls: Record<HistoryView, {
+  placeholder: string
+  label?: string
+  options?: Record<string, string>
+}> = {
+  chat: agentControls,
+  perceptionagent: agentControls,
+  memoryagent: agentControls,
+  conversation: { placeholder: '搜索消息或设备' },
+  notification: { placeholder: '搜索通知内容或来源' },
+  slice: { placeholder: '搜索切片内容或文件名' },
+  perception: {
+    placeholder: '搜索活动内容或来源', label: '过滤结果',
+    options: { all: '全部记录', ...outcomes },
+  },
+  timeline: {
+    placeholder: '搜索活动内容或来源', label: '记录来源',
+    options: { all: '全部来源', perception: '感知层', slice: '切片层', run: '感知 Agent 运行' },
+  },
 }
 
 function matches(item: HistoryItem, term: string) {
@@ -31,6 +43,8 @@ function matches(item: HistoryItem, term: string) {
     item.text,
     item.source,
     item.role,
+    item.tool_name,
+    item.is_error ? '工具执行失败' : undefined,
     item.raw && JSON.stringify(item.raw),
     item.group?.app,
     item.group?.subject,
@@ -77,33 +91,6 @@ function PageActions({
   )
 }
 
-function groupTime(start: string, end: string) {
-  const from = new Date(start),
-    to = new Date(end)
-  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return ''
-  const first = timeFormat.format(from),
-    last = timeFormat.format(to)
-  if (dateFormat.format(from) !== dateFormat.format(to))
-    return dateFormat.format(from) + ' ' + first + ' – ' + dateFormat.format(to) + ' ' + last
-  return first === last ? first : first + ' – ' + last
-}
-
-function RunHeading({ run }: { run: AgentRun }) {
-  return (
-    <div className="history-run-heading">
-      <header>
-        <h3>{runChannels[run.channel] ?? run.channel}</h3>
-        <span>运行 #{run.id}</span>
-        <span className="record-state" data-status={run.status}>{runStatuses[run.status]}</span>
-        <time dateTime={run.started_at}>
-          {groupTime(run.started_at, run.finished_at ?? run.started_at)}
-        </time>
-      </header>
-      {run.error && <p className="history-error">{run.error}</p>}
-    </div>
-  )
-}
-
 function GroupRecord({
   item,
   pages,
@@ -112,7 +99,7 @@ function GroupRecord({
 }: {
   item: HistoryItem
   term: string
-} & ReturnType<typeof useHistoryPages>) {
+} & Pick<ReturnType<typeof useHistoryPages>, 'pages' | 'read'>) {
   const group = item.group!
   const [expanded, setExpanded] = useState(false)
   const page = pages.get(group.id)
@@ -181,7 +168,7 @@ function HistoryRecords({
   items: HistoryItem[]
   term: string
   layer?: ActivityLayer
-} & ReturnType<typeof useHistoryPages>) {
+} & Pick<ReturnType<typeof useHistoryPages>, 'pages' | 'read'>) {
   const rows = []
   let previousDay: string | null = null
   for (const [index, item] of items.entries()) {
@@ -294,47 +281,53 @@ function ActivityRecords({ items }: { items: HistoryItem[] }) {
 }
 
 export function HistoryList({ view, label }: { view: HistoryView; label: string }) {
-  const { pages, read } = useHistoryPages(view)
+  const { pages, read, pendingCount, revealNew } = useHistoryPages(view)
+  const linear = view !== 'slice' && view !== 'timeline' && view !== 'perception'
+  const [order, setOrder] = useHistoryOrder(linear ? 'asc' : 'desc')
   const page = pages.get(null) ?? emptyPage
   const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
   const [revision, setRevision] = useState(0)
   const term = query.trim().toLowerCase()
-  const visible = page.items.filter(
-    (item) =>
-      !term ||
-      matches(item, term) ||
-      (item.group && pages.get(item.group.id)?.items.some((frame) => matches(frame, term))),
+  const filtered = !!term || filter !== 'all'
+  const timeline = useMemo(
+    () => linear ? filterTimeline(page.items, filter, term, matches) : null,
+    [linear, page.items, filter, term],
   )
+  const visible = linear ? [] : page.items.filter(item => {
+    if (filter !== 'all' && view === 'perception' && item.filter_result !== filter) return false
+    if (filter !== 'all' && view === 'timeline' && (item.run ? 'run' : item.layer) !== filter) return false
+    return !term || matches(item, term) ||
+      (item.group && pages.get(item.group.id)?.items.some(frame => matches(frame, term)))
+  })
+  // Perception uses the time of the visit displayed in each row.
+  if (order === 'asc' && view !== 'perception') visible.reverse()
+  const { placeholder, options, label: filterLabel } = controls[view]
+  const pagination = <PageActions
+    page={page}
+    load={(cursor) => void read(null, cursor)}
+    moreLabel="加载更早记录"
+  />
   return (
     <section aria-label={label} className="history-list">
-      <div className="history-tools">
-        <label className="history-search">
-          <Search size={15} aria-hidden="true" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            aria-label="筛选已加载记录"
-            placeholder="筛选已加载记录"
-          />
-          {query && (
-            <button aria-label="清除筛选" onClick={() => setQuery('')}>
-              <X size={14} />
-            </button>
-          )}
-        </label>
-        <button
-          className="history-refresh"
-          onClick={() => {
-            setRevision((n) => n + 1)
-            void read(null, null)
-          }}
-          disabled={page.loading}
-        >
-          <RotateCw size={14} aria-hidden="true" /> 刷新
-        </button>
-      </div>
-      {view === 'perception' ? (
-        visible.length > 0 && <PerceptionBrowser key={term} items={visible} revision={revision} />
+      <HistoryToolbar query={query} onQueryChange={setQuery} busy={page.loading} placeholder={placeholder}
+        order={order} onOrderChange={setOrder}
+        onRefresh={() => {
+          setRevision(n => n + 1)
+          void read(null, null)
+        }}>
+        {options && (
+          <select aria-label={filterLabel} value={filter} onChange={e => setFilter(e.target.value)}>
+            {Object.entries(options).map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+          </select>
+        )}
+      </HistoryToolbar>
+      {order === 'asc' && pagination}
+      {timeline ? (
+        <RunTimeline days={timeline} order={order} filtered={filtered}
+          view={view} pendingCount={pendingCount} revealNew={revealNew} />
+      ) : view === 'perception' ? (
+        visible.length > 0 && <PerceptionBrowser items={visible} revision={revision} order={order} />
       ) : view === 'timeline' ? (
         visible.length > 0 && <MergedTimeline items={visible} />
       ) : view === 'slice' &&
@@ -349,17 +342,13 @@ export function HistoryList({ view, label }: { view: HistoryView; label: string 
           layer={view === 'slice' ? view : undefined}
         />
       )}
-      {!page.loading && !page.error && !visible.length && (
+      {!page.loading && !page.error && !(timeline ?? visible).length && (
         <div className="history-empty" role="status">
           <BookOpen size={22} aria-hidden="true" />
-          {term ? '已加载的记录中没有匹配项' : '暂无记录'}
+          {filtered ? '已加载的记录中没有匹配项' : '暂无记录'}
         </div>
       )}
-      <PageActions
-        page={page}
-        load={(cursor) => void read(null, cursor)}
-        moreLabel="加载更早记录"
-      />
+      {order === 'desc' && pagination}
     </section>
   )
 }

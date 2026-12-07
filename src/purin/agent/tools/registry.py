@@ -76,7 +76,7 @@ class _SharedTools:
 
 def create_conversation_tools(
     store: SQLiteStore,
-    conversation_id: str,
+    conversation_id: str | None,
     *,
     timezone: str,
     workspace: Path,
@@ -88,10 +88,17 @@ def create_conversation_tools(
     holidays: HolidayCalendar | None = None,
     web_tools: Sequence[Tool[Any]] = (),
     background_tools: Sequence[Tool[Any]] = (),
+    unbound_user: str | None = None,
 ) -> tuple[Tool[Any], ...]:
+    user = (
+        store.get_conversation_user(conversation_id)
+        if conversation_id is not None
+        else unbound_user
+    )
+    if user is None:
+        raise ValueError("An unbound conversation requires an account")
     shared = _SharedTools(
-        store, store.get_conversation_user(conversation_id), timezone, workspace, devices,
-        connectors,
+        store, user, timezone, workspace, devices, connectors,
     )
     memory_tools = (
         create_memory_tools(vault, actor="main_agent", allow_character_write=allow_character_write)

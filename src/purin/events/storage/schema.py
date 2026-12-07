@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 52
+SCHEMA_VERSION = 53
 
 
 def _receipt_identity(content: str) -> tuple[object, ...] | None:
@@ -82,7 +82,70 @@ class SchemaManager:
                     "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='connector_calls'"
                 ).fetchone():
                     db.execute("ALTER TABLE connector_calls RENAME TO legacy_connector_calls")
+            if version < 53:
+                db.execute(
+                    "CREATE TABLE memory_diary_finalizations (user_id TEXT NOT NULL,"
+                    "batch_key TEXT NOT NULL,manifest TEXT NOT NULL,"
+                    "PRIMARY KEY(user_id,batch_key)) WITHOUT ROWID"
+                )
+                # A pinned memory receipt was already presented in its first attempt.
+                db.execute(
+                    "UPDATE agent_tool_receipts SET delivered_to=first_reader "
+                    "WHERE delivered_to IS NULL AND first_reader IN "
+                    "(SELECT id FROM agent_runs WHERE agent='memory')"
+                )
+                if version:
+                    self._consume_legacy_dialogue(db)
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    @staticmethod
+    def _consume_legacy_dialogue(db: sqlite3.Connection) -> None:
+        """Keep previously dispatched dialogue terminal without claiming newly arrived inputs."""
+        rows = db.execute(
+            "SELECT r.user_id,r.started_at,m.message FROM agent_runs r "
+            "JOIN agent_run_messages m ON m.run_id=r.id AND m.seq=1 "
+            "LEFT JOIN profile_progress p ON p.user_id=r.user_id "
+            "WHERE r.agent='memory' AND r.channel='conversation' "
+            "AND r.batch_key LIKE (COALESCE(p.cursor,0) || ':%')"
+        ).fetchall()
+        dispatched: dict[str, set[int]] = {}
+        for user, started, message in rows:
+            lines = json.loads(message).get("text", "").splitlines()
+            # Each source begins with its stable event envelope followed by this literal label.
+            for header, label in zip(lines, lines[1:], strict=False):
+                if label != "用户原话：" or not header.startswith('{"event_id":'):
+                    continue
+                try:
+                    source = json.loads(header)
+                except ValueError:
+                    continue
+                if not isinstance(source, dict) or not all(
+                    isinstance(source.get(k), str) for k in ("event_id", "conversation_id")
+                ):
+                    continue
+                found = db.execute(
+                    "SELECT d.seq FROM dialogue_entries d JOIN conversation_events e "
+                    "ON e.event_id=d.event_id WHERE d.user_id=? AND d.event_id=? "
+                    "AND d.conversation_id=? AND julianday(json_extract(e.data,'$.received_at')) "
+                    "<= julianday(?)",
+                    (user, source["event_id"], source["conversation_id"], started),
+                ).fetchone()
+                if found is not None:
+                    dispatched.setdefault(user, set()).add(found[0])
+        through: dict[str, int] = {}
+        for user, seen in dispatched.items():
+            for (seq,) in db.execute(
+                "SELECT seq FROM dialogue_entries WHERE user_id=? AND event_id IS NOT NULL "
+                "AND seq>COALESCE((SELECT cursor FROM profile_progress WHERE user_id=?),0) "
+                "ORDER BY seq", (user, user),
+            ):
+                if seq not in seen:
+                    break
+                through[user] = seq
+        db.executemany(
+            "INSERT INTO profile_progress(user_id,cursor) VALUES(?,?) ON CONFLICT(user_id) "
+            "DO UPDATE SET cursor=MAX(cursor,excluded.cursor)", through.items(),
+        )
 
     @staticmethod
     def _apply_schema(db: sqlite3.Connection, filename: str) -> None:

@@ -53,6 +53,7 @@ from purin.logging import get_logger
 from purin.memory import MemoryVault
 
 if TYPE_CHECKING:
+    from purin.application.agent_architecture import AgentArchitecture
     from purin.config.api_keys import APIKeyRegistry
 
 logger = get_logger(__name__)
@@ -76,6 +77,7 @@ class HTTPInterface:
         image_settings: ImageSliceSettings | None = None,
         desktop_vision: ImageSliceProcessor | None = None,
         memory_vaults: Mapping[str, MemoryVault] | None = None,
+        agent_architecture: "AgentArchitecture | None" = None,
         base_dir: str | Path = ".",
     ) -> None:
         self.settings = settings.model_copy(deep=True)
@@ -86,6 +88,7 @@ class HTTPInterface:
 
             self._admin = AdminPanel(self.settings.admin, environ)
         self.gateway = gateway
+        self.agent_architecture = agent_architecture
         self.geocoder = MobileGeocoder(gateway.store, partial(gateway.wakeup, "perception"))
         self.api_keys = api_keys
         self.device_capabilities = DeviceCapabilities()

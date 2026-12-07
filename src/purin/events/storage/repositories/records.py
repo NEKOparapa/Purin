@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 from collections.abc import Callable, Sequence
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched, chain
@@ -448,7 +448,7 @@ class RecordStore:
         )
 
     def pending_work(self, user_id: str) -> tuple[tuple[RecordItem, ...], bool]:
-        """Return candidates, or the exact group pinned by an interrupted model batch."""
+        """Return candidates, or an interrupted group to close without replay."""
         pinned = self._db.execute(
             "SELECT retry_group FROM record_items WHERE user_id=? AND status='pending' "
             "AND retry_group IS NOT NULL LIMIT 1", (user_id,),
@@ -520,7 +520,7 @@ class RecordStore:
         self._finish(user_id, item_ids, status=status, error=error, owner_id=owner_id)
 
     def start(self, user_id: str, item_ids: Sequence[str], *, owner_id: str | None = None) -> None:
-        """Expose in-flight batches without making a crash strand items in processing state."""
+        """Persist the claimed group so a restart can close interrupted items."""
         with self._store._transaction():
             if owner_id is not None:
                 self._store.sessions._require_scheduler(owner_id)
@@ -544,12 +544,8 @@ class RecordStore:
         *,
         error: str,
         owner_id: str | None = None,
-        preserve_group: bool = False,
     ) -> None:
-        self._finish(
-            user_id, item_ids, status="failed", error=error, owner_id=owner_id,
-            preserve_group=preserve_group,
-        )
+        self._finish(user_id, item_ids, status="failed", error=error, owner_id=owner_id)
 
     def _finish(
         self,
@@ -559,11 +555,11 @@ class RecordStore:
         status: str,
         error: str | None,
         owner_id: str | None,
-        preserve_group: bool = False,
     ) -> None:
         # Error bodies may contain model/record secrets; only persist a generic failure label.
         safe_error = "record_processing_failed" if status == "failed" else error
-        with self._store._transaction():
+        # The last model page can commit its record status with the run transcript.
+        with nullcontext() if self._db.in_transaction else self._store._transaction():
             if owner_id is not None:
                 self._store.sessions._require_scheduler(owner_id)
             batches: set[str] = set()
@@ -579,13 +575,12 @@ class RecordStore:
                 if row["status"] not in {"pending", "processing"}:
                     continue
                 attempts = row["attempts"] + (1 if status == "failed" else 0)
-                actual = "pending" if status == "failed" and attempts < 3 else status
+                if error == "interrupted":
+                    attempts = max(1, row["attempts"])
                 self._db.execute(
                     "UPDATE record_items SET status=?,attempts=?,error=?,processed_at=?,"
-                    "retry_group=CASE WHEN ? THEN retry_group END "
-                    "WHERE item_id=?",
-                    (actual, attempts, safe_error, now if actual != "pending" else None,
-                     preserve_group and actual == "pending", item_id),
+                    "retry_group=NULL WHERE item_id=?",
+                    (status, attempts, safe_error, now, item_id),
                 )
                 batches.add(row["batch_id"])
             for batch_id in batches:

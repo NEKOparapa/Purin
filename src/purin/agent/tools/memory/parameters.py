@@ -22,6 +22,7 @@ class ReadMemory(_Arguments):
     action: Literal["read"]
     path: str
     start_line: int = Field(default=1, ge=1)
+    start_column: int = Field(default=1, ge=1, description="Continue a long line at next_column.")
     end_line: int | None = Field(default=None, ge=1)
 
 

@@ -18,6 +18,7 @@ from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
 
 if TYPE_CHECKING:
+    from purin.agent.core.activity import RoleActivity
     from purin.agent.tools.registry import BackgroundToolFactory
     from purin.config.models import PerceptionAgentSettings
 
@@ -72,6 +73,7 @@ class PerceptionWorker:
         self.settings = settings
         self.timezone = timezone
         self.tool_factory = tool_factory
+        self.activity: RoleActivity | None = None
         self._loop = AccountWorkerLoop(self.vaults, "perception", max_backoff=600)
         self._locks = {user: asyncio.Lock() for user in self.vaults}
 
@@ -157,6 +159,7 @@ class PerceptionWorker:
                             tools=tools,
                             tool_receipts=receipts,
                             record_message=run.append,
+                            activity=self.activity,
                             stage_publication=run.stage_perception_publication,
                             validate_run=run.require_owner,
                         )

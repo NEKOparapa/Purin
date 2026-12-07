@@ -9,6 +9,7 @@ import tempfile
 import threading
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -48,6 +49,15 @@ if TYPE_CHECKING:
 
 class MemoryConflictError(ValueError):
     """A conditional write observed a newer document version."""
+
+
+@dataclass(frozen=True, slots=True)
+class MaintenanceEdit:
+    path: str
+    before: str | None
+    final_path: str
+    after: str | None
+    reason: str
 
 
 def content_hash(content: str) -> str:
@@ -366,29 +376,45 @@ class MemoryVault:
         path: str,
         *,
         start_line: int = 1,
+        start_column: int = 1,
         end_line: int | None = None,
     ) -> dict[str, object]:
-        if start_line < 1 or (end_line is not None and end_line < start_line):
+        return self.read_lines(path, self.read_text(path), start_line, end_line, start_column)
+
+    @staticmethod
+    def read_lines(
+        path: str, text: str, start_line: int, end_line: int | None, start_column: int,
+    ) -> dict[str, object]:
+        if start_line < 1 or start_column < 1 or (end_line is not None and end_line < start_line):
             raise ValueError("Invalid line range")
-        text = self.read_text(path)
         lines = text.splitlines()
         if start_line > max(1, len(lines)):
             raise ValueError("start_line is beyond the end of the file")
+        if start_column > 1 and (not lines or start_column > len(lines[start_line - 1])):
+            raise ValueError("start_column is beyond the end of the starting line")
         limit = min(end_line if end_line is not None else len(lines), len(lines))
         parts: list[str] = []
         used = 0
         next_line: int | None = None
+        next_column: int | None = None
         truncated_line: int | None = None
         for offset in range(start_line - 1, limit):
-            rendered = f"{offset + 1}: {lines[offset]}\n"
+            column = start_column if offset + 1 == start_line else 1
+            prefix = f"{offset + 1}: "
+            line = lines[offset][column - 1:]
+            rendered = f"{prefix}{line}\n"
             size = len(rendered.encode("utf-8"))
             if used + size > _READ_BYTES:
                 if not parts:
-                    parts.append(
-                        rendered.encode("utf-8")[:_READ_BYTES].decode("utf-8", errors="ignore")
+                    shown = line.encode("utf-8")[:_READ_BYTES - len(prefix)].decode(
+                        "utf-8", errors="ignore"
                     )
-                    truncated_line = offset + 1
-                    next_line = offset + 2 if offset + 1 < len(lines) else None
+                    parts.append(prefix + shown)
+                    if len(shown) < len(line):
+                        truncated_line = next_line = offset + 1
+                        next_column = column + len(shown)
+                    elif offset + 1 < limit:
+                        next_line = offset + 2
                     break
                 next_line = offset + 1
                 break
@@ -401,9 +427,10 @@ class MemoryVault:
             "content_sha256": content_hash(text),
             "truncated": next_line is not None or truncated_line is not None,
             "next_line": next_line,
+            "next_column": next_column,
             "truncated_line": truncated_line,
             "notice": (
-                "该行超过 32 KiB，仅显示开头；请在记忆文件编辑器中查看该行全文。"
+                "该行尚未读完。请以 next_line、next_column 继续读取。"
                 if truncated_line is not None
                 else None
             ),
@@ -474,6 +501,79 @@ class MemoryVault:
                 )
             )
 
+    async def commit_maintenance(
+        self, edits: list[MaintenanceEdit], validate: Callable[[], None] | None = None,
+    ) -> None:
+        """Check all read versions before installing one final change per document."""
+        async with self._lock():
+            if validate is not None:
+                validate()
+            if edits:
+                await _settled_io(lambda: self._commit_maintenance(edits))
+
+    def _commit_maintenance(self, edits: list[MaintenanceEdit]) -> None:
+        with self._thread_lock:
+            self.initialize()
+            paths: set[Path] = set()
+            for edit in edits:
+                source, target = self.resolve(edit.path), self.resolve(edit.final_path)
+                touched = {source, target}
+                if paths & touched:
+                    raise ValueError("Multiple maintenance edits address the same path")
+                paths.update(touched)
+                if source.exists() != (edit.before is not None) or (
+                    edit.before is not None and self.read_text(edit.path) != edit.before
+                ):
+                    raise MemoryConflictError("Memory file changed before maintenance commit")
+                if source != target and target.exists():
+                    raise FileExistsError(edit.final_path)
+            now = datetime.now(self.zone)
+            log = self.resolve(f"log/{now:%Y-%m-%d}.md")
+            log_size = log.stat().st_size if log.exists() else None
+            applied: list[tuple[MaintenanceEdit, dict[str, object]]] = []
+            try:
+                for edit in edits:
+                    if edit.before is None:
+                        action, path = "create", edit.final_path
+                    elif edit.after is None:
+                        action, path = "delete", edit.path
+                    elif edit.path != edit.final_path:
+                        action, path = "rename", edit.path
+                    else:
+                        action, path = ("replace" if edit.before else "insert"), edit.path
+                    receipt = self._write(
+                        action, path, actor="memory_agent", channel="maintenance",
+                        reason=edit.reason, expected_hash=(
+                            content_hash(edit.before) if edit.before is not None else None
+                        ),
+                        content=edit.after or "", old_text=edit.before or "",
+                        new_text=edit.after or "", _now=now,
+                        new_path=edit.final_path if action == "rename" else None,
+                        _renamed_content=(
+                            edit.after if action == "rename" and edit.after != edit.before else None
+                        ),
+                    )
+                    applied.append((edit, receipt))
+            except BaseException:
+                for edit, receipt in reversed(applied):
+                    original = self.resolve(edit.path)
+                    if edit.before is None:
+                        self.resolve(edit.final_path).unlink()
+                    elif edit.after is None:
+                        os.replace(self.root / ".trash" / str(receipt["backup"]), original)
+                    else:
+                        if edit.final_path != edit.path:
+                            os.replace(self.resolve(edit.final_path), original)
+                        if edit.after != edit.before:
+                            _atomic_write(original, edit.before.encode("utf-8"))
+                if applied:
+                    if log_size is None:
+                        log.unlink()
+                    else:
+                        with log.open("r+b") as stream:
+                            stream.truncate(log_size)
+                raise
+
     def _write(
         self,
         action: str,
@@ -490,6 +590,8 @@ class MemoryVault:
         position: str = "append",
         anchor: str | None = None,
         new_path: str | None = None,
+        _now: datetime | None = None,
+        _renamed_content: str | None = None,
     ) -> dict[str, object]:
         with self._thread_lock:
             if action not in {"create", "replace", "insert", "delete", "rename", "save"}:
@@ -564,7 +666,10 @@ class MemoryVault:
                     "content_sha256": content_hash(after),
                     "backup": None,
                 }
-            now = datetime.now(self.zone)
+            if _renamed_content is not None:
+                validate_content(_renamed_content)
+                after = _renamed_content
+            now = _now or datetime.now(self.zone)
             log = self.resolve(f"log/{now:%Y-%m-%d}.md")
             entry = audit_entry(
                 now=now,
@@ -583,6 +688,8 @@ class MemoryVault:
             else:
                 _atomic_write(target, after.encode("utf-8"))
             try:
+                if destination is not None and _renamed_content is not None:
+                    _atomic_write(destination, _renamed_content.encode("utf-8"))
                 # The shared vault lock also serializes the daily audit across instances/loops.
                 with log.open("ab") as output:
                     checkpoint = output.tell()
@@ -596,6 +703,8 @@ class MemoryVault:
             except BaseException:
                 if destination is not None:
                     os.replace(destination, target)
+                    if _renamed_content is not None:
+                        _atomic_write(target, before.encode("utf-8"))
                 elif existed:
                     _atomic_write(target, before.encode("utf-8"))
                 else:

@@ -15,10 +15,15 @@
   <aside class="sidebar">
     <a class="wordmark" href="/admin">Purin<span>管理后台</span></a>
     <nav class="navigation" aria-label="管理后台">
-      <a href="/admin/devices"{% if page == 'devices' %} aria-current="page"{% endif %}>设备</a>
+      {% macro record_link(path) -%}
+      <a href="{{ path }}{% if conversation %}?{{ {'conversation': conversation}|urlencode }}{% endif %}"{% if path == record_path %} aria-current="page"{% endif %}>{{ record_pages[path][0] }}</a>
+      {%- endmacro %}
+      <a href="/admin/devices"{% if page == 'devices' %} aria-current="page"{% endif %}>设备绑定</a>
       <a href="/admin/keys"{% if page == 'keys' %} aria-current="page"{% endif %}>模型密钥</a>
-      <a href="/admin/memory"{% if page == 'memory' %} aria-current="page"{% endif %}>模型记忆</a>
-      <a href="/admin/records"{% if page == 'records' %} aria-current="page"{% endif %}>历史记录</a>
+      {{ record_link('/admin/events') }}
+      <a href="/admin/agents"{% if page == 'agents' %} aria-current="page"{% endif %}>Agent 架构</a>
+      {{ record_link('/admin/agent-runs') }}
+      <a href="/admin/memory"{% if page == 'memory' %} aria-current="page"{% endif %}>Agent记忆</a>
       <a href="/admin/settings"{% if page == 'settings' %} aria-current="page"{% endif %}>其他设置</a>
     </nav>
     <form class="signout" method="post" action="/admin/logout">

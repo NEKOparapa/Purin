@@ -1,6 +1,8 @@
+{% from "fragments/memory_icons.html" import icon %}
 <div id="memory-content">
   <header class="page-heading memory-heading">
-    <h1>模型记忆</h1>
+    <h1>Agent记忆</h1>
+    <span class="memory-readonly">{{ icon("lock") }}只读</span>
   </header>
   {% if areas is not none %}
   {% include "fragments/memory_files.html" %}

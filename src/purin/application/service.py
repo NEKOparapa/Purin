@@ -8,11 +8,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
 from purin.agent import AgentRunner, Tool
+from purin.agent.core.activity import AgentActivity
 from purin.agent.tools import BackgroundSubagentManager, BackgroundTaskState
 from purin.agent.tools.calendar.holidays import HolidayCalendar
 from purin.agent.tools.devices import DeviceToolBindings
 from purin.agent.tools.registry import create_background_tools, create_conversation_tools
 from purin.agent.tools.web import open_web_tools
+from purin.application.agent_architecture import AgentArchitecture
 from purin.application.agents import create_background_manager, create_runner, create_tools
 from purin.application.models import ConversationModel, ModelSet
 from purin.application.paths import _path
@@ -48,6 +50,7 @@ class ConversationService:
         if not config.interfaces.http.enabled:
             raise ConfigError("The HTTP interface must be enabled")
         self.config = config.model_copy(deep=True)
+        self.agent_activity = AgentActivity(enabled=config.interfaces.http.admin.enabled)
         self.models = models
         self.api_keys = models.api_keys
         self.base_dir = Path(base_dir).resolve()
@@ -110,6 +113,7 @@ class ConversationService:
                 self.models,
                 base_dir=self.base_dir,
                 notification_publisher=publish,
+                activity=self.agent_activity,
             )
             self._backgrounds[conversation_id] = background
         return create_runner(
@@ -119,20 +123,40 @@ class ConversationService:
                 lambda ref: self.gateway.store.chat_image(ref, user_id, conversation_id),
             ),
             base_dir=self.base_dir,
-            additional_tools=create_conversation_tools(
-                self.gateway.store,
-                conversation_id,
-                timezone=self.config.events.slices.timezone,
-                workspace=self._tool_workspace,
-                vault=self.scheduler.memory_vaults.get(user_id),
-                allow_character_write=lambda: self.scheduler.memory_character_write_allowed,
-                reply_device_id=lambda: self.scheduler.reply_device_id,
-                devices=self._devices,
-                connectors=self.http.connectors,
-                web_tools=self._web_tools,
-                holidays=self._holidays,
-                background_tools=background.tools if background is not None else (),
-            ),
+            additional_tools=self._conversation_tools(user_id, conversation_id, background),
+            activity=self.agent_activity.observe("main"),
+        )
+
+    def _conversation_tools(
+        self, user: str, conversation: str | None, background: BackgroundSubagentManager | None
+    ) -> tuple[Tool[Any], ...]:
+        assert self.http is not None
+        return create_conversation_tools(
+            self.gateway.store,
+            conversation,
+            unbound_user=user,
+            timezone=self.config.events.slices.timezone,
+            workspace=self._tool_workspace,
+            vault=self.scheduler.memory_vaults.get(user),
+            allow_character_write=lambda: self.scheduler.memory_character_write_allowed,
+            reply_device_id=lambda: self.scheduler.reply_device_id,
+            devices=self._devices,
+            connectors=self.http.connectors,
+            web_tools=self._web_tools,
+            holidays=self._holidays,
+            background_tools=background.tools if background is not None else (),
+        )
+
+    def preview_conversation_tools(
+        self, user: str, conversation: str | None,
+    ) -> tuple[Tool[Any], ...]:
+        """Bind descriptors without registering a notification device or starting a runner."""
+        background = self._backgrounds.get(conversation) if conversation is not None else None
+        if background is None and self.config.subagents:
+            background = create_background_manager(self.config, self.models, base_dir=self.base_dir)
+        return (
+            *create_tools(self.config.tools, base_dir=self.base_dir),
+            *self._conversation_tools(user, conversation, background),
         )
 
     async def _close_backgrounds(self) -> None:
@@ -168,6 +192,11 @@ class ConversationService:
                     ),
                     desktop_vision=self.vision,
                     memory_vaults=self.scheduler.memory_vaults,
+                    agent_architecture=(
+                        AgentArchitecture(self)
+                        if self.config.interfaces.http.admin.enabled
+                        else None
+                    ),
                     base_dir=self.base_dir,
                 )
                 self.scheduler.notification_targets = self.http.devices.notification_targets
@@ -176,8 +205,12 @@ class ConversationService:
                     self.http.device_capabilities,
                     self.http.history_files.resolve,
                 )
-                for worker in (self.scheduler.perception_worker, self.scheduler.memory_worker):
+                for role_id, worker in (
+                    ("perception", self.scheduler.perception_worker),
+                    ("memory", self.scheduler.memory_worker),
+                ):
                     if worker is not None:
+                        worker.activity = self.agent_activity.observe(role_id)
                         worker.tool_factory = partial(
                             create_background_tools,
                             self.gateway.store,

@@ -3,11 +3,9 @@
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
-from dataclasses import replace
-from datetime import date, datetime, timedelta
+from collections.abc import Callable, Mapping
+from datetime import datetime
 from functools import partial
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -17,19 +15,15 @@ from purin.events.records.preprocess import aggregate, preprocess
 from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import prepare_background_tools
 from purin.events.runtime.memory_agent import MemoryAgentRunner
+from purin.events.runtime.memory_diaries import DiaryReview, apply_diary_marks, collect_diaries
 from purin.events.storage.profiles import ProfileInput, ProfileStatus
 from purin.events.storage.repositories.memory import MemorySchedule
 from purin.events.storage.repositories.records import RecordItem
 from purin.events.storage.sqlite import SQLiteStore
-from purin.memory import MemoryVault, content_hash
-from purin.memory.frontmatter import (
-    daily_reference,
-    parse_frontmatter,
-    serialize_frontmatter,
-    split_frontmatter,
-)
+from purin.memory import MemoryVault
 
 if TYPE_CHECKING:
+    from purin.agent.core.activity import RoleActivity
     from purin.agent.tools.registry import BackgroundToolFactory
     from purin.config.models import MemorySettings
 
@@ -62,6 +56,7 @@ class MemoryWorker:
         self.zone = ZoneInfo(timezone)
         self.keep_active_daily_days = max(1, keep_active_daily_days)
         self.tool_factory = tool_factory
+        self.activity: RoleActivity | None = None
         self._loop = AccountWorkerLoop(self.vaults, "memory", max_backoff=3600)
         self._locks = {user: asyncio.Lock() for user in self.vaults}
         self._agents = {
@@ -78,11 +73,21 @@ class MemoryWorker:
     async def _run(
         self, user: str, channel: str, text: str, now: datetime, *, batch_key: str,
         room: str | None = None, owner_id: str | None,
+        diaries: DiaryReview | None = None, start_progress: Callable[[], None] | None = None,
+        commit_progress: Callable[[], None] | None = None,
     ) -> None:
+        if diaries is not None:
+            commit_progress = partial(
+                self.store.memory.stage_diaries, user, batch_key, diaries.manifest,
+            )
         with self.store.agent_runs.track(
             user, "memory", channel, batch_key=batch_key, owner_id=owner_id,
+            start_progress=start_progress,
+            commit_progress=commit_progress,
         ) as run:
             tools, receipts = prepare_background_tools(run, user, room, self.tool_factory)
+            if diaries is not None and diaries.pages:
+                tools = (*tools, diaries.tool())
             run.append(UserMessage(text, origin="整理资料"))
             receipt_messages = tuple(
                 UserMessage(f"【新到的记忆工具回执】\n{value}", origin="工具回执")
@@ -94,8 +99,12 @@ class MemoryWorker:
                 channel, text, today=now.astimezone(self.zone).date(),
                 run_id=run.tool_run_id, tools=tools, tool_receipts=receipt_messages,
                 record_message=run.append,
+                activity=self.activity,
                 validate_run=run.require_owner,
+                validate_before_commit=diaries.require_read if diaries else None,
             )
+            if diaries is not None:
+                diaries.require_read()
 
     def _record_pieces(self, item: RecordItem, owner_id: str | None) -> tuple[str, ...] | None:
         header = json.dumps({
@@ -128,36 +137,34 @@ class MemoryWorker:
         pending: tuple[RecordItem, ...], pinned: bool,
     ) -> bool:
         record_type = pending[0].record_type
+        interrupted = [item.item_id for item in pending if pinned or item.attempts > 0]
+        if interrupted:
+            self.store.records.fail(user, interrupted, error="interrupted", owner_id=owner_id)
+            return True
         group: list[tuple[RecordItem, str]] = []
         pages: list[list[tuple[RecordItem, str]]] = []
         size = 0
         filtered = False
-        # Failures with no submitted actions can split to isolate a poison item.
-        retrying = pending[0].attempts > 0
         for item in pending:
             if item.record_type != record_type:
                 continue
-            if group and not pinned and (retrying or item.attempts > 0):
-                break
             try:
                 texts = self._record_pieces(item, owner_id)
             except Exception as exc:
                 self.store.records.fail(
-                    user, [row.item_id for row in pending] if pinned else [item.item_id],
-                    error=type(exc).__name__, owner_id=owner_id, preserve_group=pinned,
+                    user, [item.item_id], error=type(exc).__name__, owner_id=owner_id,
                 )
-                raise
+                return True
             if texts is None:
                 filtered = True
                 continue
-            # Keep a multi-page item on its own so retrying its first page does
-            # not regroup it with the tail of a different, already completed item.
+            # Keep a multi-page record together, committing its status after its last page.
             if len(texts) > 1:
                 if not group:
                     pages = [[(item, text)] for text in texts]
                 break
             addition = len(texts[0]) + (2 if group else 0)
-            if group and not pinned and size + addition > self.settings.max_batch_chars:
+            if group and size + addition > self.settings.max_batch_chars:
                 break
             group.append((item, texts[0]))
             size += addition
@@ -168,21 +175,20 @@ class MemoryWorker:
         ids = tuple(item.item_id for item, _ in pages[0])
         channel = f"record:{record_type}"
         self.store.records.start(user, ids, owner_id=owner_id)
+        finish = partial(self.store.records.mark, user, ids, status="processed", owner_id=owner_id)
         for page, batch in enumerate(pages):
             batch_key = json.dumps((ids, page), separators=(",", ":"))
             try:
                 await self._run(
                     user, channel, aggregate(batch, payload=self.store.records.payload), now,
                     batch_key=batch_key, owner_id=owner_id,
+                    commit_progress=finish if page == len(pages) - 1 else None,
                 )
             except Exception as exc:
-                keep_batch = self.store.agent_runs.has_record_actions(user, channel, batch_key)
                 self.store.records.fail(
                     user, ids, error=type(exc).__name__, owner_id=owner_id,
-                    preserve_group=keep_batch,
                 )
-                raise
-        self.store.records.mark(user, ids, status="processed", owner_id=owner_id)
+                return True
         await self.vaults[user].snapshot("后台历史记录整理")
         return True
 
@@ -223,127 +229,48 @@ class MemoryWorker:
         room = next(iter(rooms)) if len(rooms) == 1 else None
         current: list[str] = []
         size = 0
-        batch_number = 0
+        batches: list[str] = []
         for page in pages:
             if current and size + len(page) + 2 > self.settings.max_batch_chars:
-                await self._run(user, "conversation", "\n\n".join(current), state.now, room=room,
-                                batch_key=f"{state.cursor}:{batch_number}", owner_id=owner_id)
-                batch_number += 1
+                batches.append("\n\n".join(current))
                 current, size = [], 0
             current.append(page)
             size += len(page) + (2 if len(current) > 1 else 0)
         if current:
-            await self._run(user, "conversation", "\n\n".join(current), state.now, room=room,
-                            batch_key=f"{state.cursor}:{batch_number}", owner_id=owner_id)
-        advanced = self.store.memory.advance_memory_cursor(
-            user, after=state.cursor, through=through, owner_id=owner_id
-        )
-        if advanced:
-            await self.vaults[user].snapshot("后台主会话记忆整理")
-        return advanced
+            batches.append("\n\n".join(current))
 
-    async def _daily_behaviors(
-        self, user: str, now: datetime, scheduled_for: datetime, owner_id: str | None,
-    ) -> bool:
-        """整理历史 note/daily/YYYY-MM-DD.md 行为档案，并将超期文档移入 note/archive/daily/。"""
-        vault = self.vaults[user]
-        today = now.astimezone(self.zone).date()
-        archive_cutoff = today - timedelta(days=self.keep_active_daily_days)
-        items = await asyncio.to_thread(vault.list_files, "note/daily", recursive=False)
-        worked = False
-        for item in items:
-            if item["is_dir"]:
-                continue
-            path = str(item["path"])
-            stem = PurePosixPath(path).stem
+        for batch_number, text in enumerate(batches):
+            consume = partial(self.store.memory.consume_dialogue, user, state.cursor, through)
             try:
-                file_date = date.fromisoformat(stem)
-            except ValueError:
-                continue
-            if stem != file_date.isoformat() or file_date >= today:
-                continue
-            try:
-                text = await asyncio.to_thread(vault.read_text, path)
-                meta = parse_frontmatter(text, path=path, modified=file_date)
-                _, body = split_frontmatter(text)
-            except FileNotFoundError:
-                continue
-            except ValueError as exc:
-                logger.warning("跳过无法读取的行为档案 %s (%s)", path, type(exc).__name__)
-                continue
-            needs_archive = file_date <= archive_cutoff
-            needs_review = meta.review_at is not None and meta.review_at <= today
-            if not needs_review and not needs_archive:
-                continue
-            if needs_archive and not needs_review:
-                # Legacy diaries may have no review date. An edit also invalidates a past review.
-                current = serialize_frontmatter(replace(meta, reviewed_hash=None), body)
-                needs_review = meta.reviewed_hash != content_hash(current)
-            if needs_review:
-                source = daily_reference(text)
-                header = f"行为记录文件：{path}（日期：{stem}）"
-                # Even the largest possible page count has at most this many digits.
-                digits = len(str(len(source)))
-                header_chars = len(header + " 第 / 页\n\n") + 2 * digits
-                available = self.settings.max_batch_chars - header_chars
-                pages = _pages(source, available)
-                batch = f"{scheduled_for.isoformat()}:{stem}:{meta.review_at}"
-                for number, page in enumerate(pages, start=1):
-                    evidence = f"{header} 第 {number}/{len(pages)} 页\n\n{page}"
-                    # Page one retains the key used by earlier versions for this review.
-                    await self._run(
-                        user, "daily_behavior", evidence, now, owner_id=owner_id,
-                        batch_key=batch if number == 1 else f"{batch}:page:{number}",
-                    )
-            updated_meta = replace(
-                meta,
-                status="archived" if needs_archive else meta.status,
-                review_at=None,
-                reviewed_hash=None,
-                updated_at=today,
-            )
-            version = content_hash(serialize_frontmatter(updated_meta, body))
-            rewritten = serialize_frontmatter(replace(updated_meta, reviewed_hash=version), body)
-            if rewritten != text:
-                await vault.write(
-                    "replace" if text else "insert",
-                    path,
-                    actor="memory_agent",
-                    channel="daily_behavior",
-                    reason=f"完成 {file_date.isoformat()} 日常行为档案复盘标记",
-                    old_text=text,
-                    new_text=rewritten,
-                    content=rewritten,
-                    expected_hash=content_hash(text),
+                await self._run(
+                    user, "conversation", text, state.now, room=room,
+                    batch_key=f"{state.cursor}:{batch_number}", owner_id=owner_id,
+                    start_progress=consume if batch_number == 0 else None,
                 )
-            if needs_archive:
-                archive_path = f"note/archive/daily/{stem}.md"
-                revision = 1
-                while True:
-                    try:
-                        await vault.write(
-                            "rename",
-                            path,
-                            new_path=archive_path,
-                            actor="memory_agent",
-                            channel="daily_behavior",
-                            reason=f"归档已整理的日常行为记录 {stem}",
-                            expected_hash=content_hash(rewritten),
-                        )
-                        break
-                    except FileExistsError:
-                        # Late uploads can create another diary for an already archived day.
-                        revision += 1
-                        archive_path = f"note/archive/daily/{stem}-{revision}.md"
-            await vault.snapshot(f"整理归档日常行为档案 {stem}")
-            worked = True
-        return worked
+            except Exception:
+                # The failed attempt is in Agent运行. Its claimed source window is terminal.
+                if self.store.memory.profile_status(user).cursor < through:
+                    raise
+                return True
+        await self.vaults[user].snapshot("后台主会话记忆整理")
+        return True
+
+    async def _finish_diaries(self, user: str, owner_id: str | None) -> None:
+        def check_owner() -> None:
+            if owner_id is not None:
+                self.store.sessions._require_scheduler(owner_id)
+
+        for key, manifest in self.store.memory.diary_finalizations(user):
+            await apply_diary_marks(self.vaults[user], manifest, check_owner)
+            await self.vaults[user].snapshot("定时记忆整理")
+            self.store.memory.finish_diaries(user, key, owner_id)
 
     async def process_user(self, user: str, *, owner_id: str | None = None) -> bool:
         return await self._next_check(user, owner_id) == 0
 
     async def _next_check(self, user: str, owner_id: str | None) -> float:
         async with self._locks[user]:
+            await self._finish_diaries(user, owner_id)
             plan = self.store.memory.schedule(user)
             now = self.store.now_utc()
             remaining = (plan.next_run_at - now).total_seconds()
@@ -394,23 +321,25 @@ class MemoryWorker:
             worked = await self._dialogue(user, state, owner_id)
             if not worked:
                 return self.settings.poll_interval
-        if not worked:
-            worked = await self._daily_behaviors(user, state.now, plan.next_run_at, owner_id)
-        maintenance_key = plan.next_run_at.isoformat()
-        retry = self.store.agent_runs.unfinished_memory_receipt_batch(user)
-        if retry is not None and (worked or retry != ("maintenance", maintenance_key)):
-            # New inputs can keep arriving, or the original plan may no longer exist.
-            # Give its receipts a turn with their original action identity.
-            channel, batch_key = retry
-            await self._run(user, channel, "处理上次整理尚未确认的工具回执。", state.now,
-                            batch_key=batch_key, owner_id=owner_id)
-            return 0
         if worked:
             return 0
-        await self._run(user, "maintenance", "执行计划中的记忆整理。", state.now,
-                        batch_key=maintenance_key, owner_id=owner_id)
-        await self.vaults[user].snapshot("定时记忆整理")
+        key = plan.next_run_at.isoformat()
+        if not self.store.agent_runs.memory_attempted(user, "maintenance", key):
+            diaries = await asyncio.to_thread(
+                collect_diaries, self.vaults[user], now.astimezone(self.zone).date(),
+                self.keep_active_daily_days, self.settings.max_batch_chars,
+            )
+            try:
+                await self._run(
+                    user, "maintenance", diaries.evidence, now, batch_key=key,
+                    owner_id=owner_id, diaries=diaries,
+                )
+            except Exception:
+                # A recorded attempt consumes this occurrence, including when it failed.
+                if not self.store.agent_runs.memory_attempted(user, "maintenance", key):
+                    raise
         self.store.memory.finish_schedule(user, plan, owner_id)
+        await self._finish_diaries(user, owner_id)
         return 0
 
     async def run(self, owner_id: str) -> None:

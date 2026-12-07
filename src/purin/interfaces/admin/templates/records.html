@@ -1,10 +1,11 @@
 {% extends "layout.html" %}
-{% block title %}历史记录{% endblock %}
+{% block title %}{{ record_title }}{% endblock %}
 {% block assets %}
 <link rel="stylesheet" href="/admin/static/records.css">
+<link rel="stylesheet" href="/admin/static/history-timeline.css">
 <script src="/admin/static/records.js" defer></script>
 {% endblock %}
 {% block content %}
-<header class="page-heading"><h1>历史记录</h1></header>
+<header class="page-heading"><h1>{{ record_title }}</h1></header>
 {% include "fragments/records.html" %}
 {% endblock %}

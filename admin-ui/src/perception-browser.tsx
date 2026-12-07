@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react'
 import type { HistoryItem, PerceptionStages } from './types'
 import { duration, formatVisitText, perceptionLabel, record, text } from './perception'
 import { PerceptionRecord } from './perception-record'
+import type { HistoryOrder } from './history-order'
 
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
 const clock = new Intl.DateTimeFormat('zh-CN', {
@@ -11,7 +12,7 @@ const clock = new Intl.DateTimeFormat('zh-CN', {
   hour12: false,
 })
 
-const outcomes = {
+export const outcomes = {
   filtered: '整条过滤',
   partial: '部分内容已过滤',
   kept: '完整保留',
@@ -203,37 +204,19 @@ function timelineTime(row: ReturnType<typeof visitRow>) {
   return Number.isFinite(time) ? time : -Infinity
 }
 
-export function PerceptionBrowser({ items, revision }: { items: HistoryItem[]; revision: number }) {
+export function PerceptionBrowser({ items, revision, order }: {
+  items: HistoryItem[]
+  revision: number
+  order: HistoryOrder
+}) {
   const [selected, setSelected] = useState<string | null>(null)
-  const [outcome, setOutcome] = useState('all')
-  const ordered = items
-    .filter((item) => outcome === 'all' || item.filter_result === outcome)
-    .map(visitRow)
+  const ordered = items.map(visitRow)
     .sort((a, b) => timelineTime(b) - timelineTime(a))
+  if (order === 'asc') ordered.reverse()
   return (
     <div className="perception-timeline">
       <div className="trace-heading">
         <h2>活动时间轴</h2>
-        {items.some((i) => i.filter_result) && (
-          <label className="perception-outcome">
-            过滤结果
-            <select
-              aria-label="按过滤结果筛选"
-              value={outcome}
-              onChange={(e) => {
-                setOutcome(e.target.value)
-                setSelected(null)
-              }}
-            >
-              <option value="all">全部记录</option>
-              {Object.entries(outcomes).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
       </div>
       <ol className="trace-axis" aria-label="采集记录">
         {ordered.map((row, i) => {
@@ -294,11 +277,6 @@ export function PerceptionBrowser({ items, revision }: { items: HistoryItem[]; r
           )
         })}
       </ol>
-      {!ordered.length && (
-        <p className="stage-note" role="status">
-          已加载的记录中没有符合此筛选条件的停留。
-        </p>
-      )}
     </div>
   )
 }

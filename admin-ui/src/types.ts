@@ -66,6 +66,13 @@ export interface HistoryItem {
   text: string
   files: HistoryFile[]
   run?: AgentRun
+  run_id?: string
+  run_triggered_at?: string
+  assistant_text?: string
+  tool_calls?: { id: string; name: string; arguments: Record<string, unknown> }[]
+  tool_call_id?: string
+  tool_name?: string
+  is_error?: boolean
   raw?: Record<string, unknown>
   filter_result?: 'filtered' | 'partial' | 'kept' | 'unprojected'
   layer?: ActivityLayer | 'conversation' | 'notification'

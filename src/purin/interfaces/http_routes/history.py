@@ -55,6 +55,7 @@ def history_page(request: web.Request, user_id: str, conversation_id: str) -> we
             "source": item.source,
             "occurred_at": item.occurred_at,
             "text": item.text,
+            **item.transcript,
             **({"run": item.run} if item.run is not None else {}),
             "files": [f for event in item.media for f in interface.history_files.describe(event)],
             **({"raw": item.raw.model_dump(mode="json")} if item.raw is not None else {}),
