@@ -233,6 +233,7 @@ class AgentRunStore:
         *, batch_key: str | None = None, owner_id: str | None = None,
         commit_progress: Callable[[], None] | None = None,
         start_progress: Callable[[], None] | None = None,
+        on_created: Callable[[int], None] | None = None,
     ) -> Iterator[AgentRun]:
         with self._store._transaction():
             if owner_id is not None:
@@ -242,9 +243,11 @@ class AgentRunStore:
                 "VALUES(?,?,?,?,?)", (user, agent, channel, timestamp_text(self._store.now_utc()),
                                       batch_key),
             ).lastrowid
+            assert run_id is not None
+            if on_created is not None:
+                on_created(run_id)
             if start_progress is not None:
                 start_progress()
-        assert run_id is not None
         run = AgentRun(self._store, run_id, owner_id)
 
         def finish(status: str, error: str | None = None) -> bool:

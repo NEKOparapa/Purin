@@ -129,29 +129,26 @@ class APIKeyRegistry:
             )
         for subagent in config.subagents:
             model_usage(subagent_slot(subagent.name), subagent.model, "子 Agent · " + subagent.name)
-        slices = config.events.slices
-        if slices.audio.enabled or http.enabled:
-            key_id = bind("asr", slices.audio.asr)
+        perception = config.events.perception
+        if perception.audio.enabled or http.enabled:
+            key_id = bind("asr", perception.audio.asr)
             audio_uses: list[str] = []
             if http.enabled:
                 audio_uses.extend(("聊天语音", "音频附件"))
-            if slices.enabled and slices.audio.enabled:
-                audio_uses.append("录音采集")
+            if perception.audio.enabled:
+                audio_uses.append("录音感知")
             if audio_uses:
                 usages.append(
                     APIKeyUsage(
                         "语音转录",
                         "语音与图像",
-                        slices.audio.asr.endpoint,
+                        perception.audio.asr.endpoint,
                         key_id,
                         detail="、".join(audio_uses),
                     )
                 )
-        if slices.image.enabled and slices.image.model is not None:
-            if slices.enabled:
-                model_usage("vision", slices.image.model, "截图识别", "语音与图像")
-            else:
-                bind("vision", slices.image.model)
+        if perception.image.enabled and perception.image.model is not None:
+            model_usage("vision", perception.image.model, "截图识别", "语音与图像")
         memory = config.events.memory
         if memory.enabled and memory.user_dirs:
             model_usage("memory", memory.model, "记忆档案整理")

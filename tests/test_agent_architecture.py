@@ -33,8 +33,7 @@ def test_admin_agent_snapshot(
             "model": {"api_key": "private-model-value", "extra_body": {"private": "hidden-value"}},
             "events": {
                 "memory": {"user_dirs": {"local": "vault"} if with_vault else {}},
-                "slices": {
-                    "enabled": False,
+                "perception": {
                     "audio": {"storage_path": "audio"},
                     "image": {"storage_path": "images"},
                 },

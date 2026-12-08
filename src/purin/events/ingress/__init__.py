@@ -11,13 +11,12 @@ from purin.events.ingress.gateway import (
     PerceptionIngress,
     RecordEndpoint,
     RecordIngress,
-    SliceEndpoint,
-    SliceIngress,
 )
 
 __all__ = [
     "ConversationEndpoint",
     "ConversationIngress",
+    "DeviceEndpoint",
     "EventGateway",
     "NotificationEndpoint",
     "NotificationIngress",
@@ -25,7 +24,4 @@ __all__ = [
     "PerceptionIngress",
     "RecordEndpoint",
     "RecordIngress",
-    "SliceEndpoint",
-    "SliceIngress",
-    "DeviceEndpoint",
 ]

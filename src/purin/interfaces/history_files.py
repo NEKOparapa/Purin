@@ -1,4 +1,4 @@
-"""File metadata and authenticated downloads for perception and slice events."""
+"""File metadata and authenticated downloads for perception and chat events."""
 
 import re
 from collections.abc import Iterator
@@ -7,9 +7,10 @@ from pathlib import Path
 
 from aiohttp import web
 
-from purin.events.core import EventError, EventRecord
+from purin.events.core import AudioSegmentData, EventError, EventRecord
+from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY
 from purin.events.core.attachments import HistoryAttachment
-from purin.events.core.types import AudioSliceData
+from purin.events.core.presentation import timestamp_text
 from purin.events.storage.sqlite import SQLiteStore
 from purin.interfaces.media_file import desktop_frame_directory
 
@@ -26,39 +27,33 @@ class HistoryFiles:
         self.image_directory = image_directory.resolve()
         self.audio_directory = audio_directory.resolve()
 
-    def _attachment(self, event: EventRecord) -> HistoryAttachment | None:
-        if event.layer != "slice":
-            return None
-        timestamp = event.occurred_at.strftime("%Y%m%dT%H%M%SZ")
-        if event.type == "slice.image":
-            digest = event.payload.get("sha256")
-            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-                return None
-            path = self.image_directory / (digest + ".jpg")
-            name = f"screenshot-{timestamp}-{digest[:8]}.jpg"
-            content_type = "image/jpeg"
-        elif event.type == "slice.audio":
-            audio = AudioSliceData.model_validate(event.payload["audio"])
-            path = self.audio_directory / (audio.sha256 + ".ogg")
-            name = f"recording-{timestamp}-{audio.sequence}-{audio.sha256[:8]}.ogg"
-            content_type = "audio/ogg"
-        else:
-            return None
-        if not _stored_file(path):
-            return None
-        return HistoryAttachment(path, name, content_type)
-
     def _attachments(self, event: EventRecord) -> Iterator[tuple[str, HistoryAttachment]]:
-        if event.layer != "perception":
-            attachment = self._attachment(event)
-            if attachment:
-                yield event.event_id, attachment
+        if event.layer != "perception" or event.type != "state.observed":
             return
+        state_key = event.payload.get("state_key")
+        if state_key == AUDIO_RECORDING_STATE_KEY:
+            try:
+                audio = AudioSegmentData.model_validate(event.payload.get("value"))
+            except ValueError:
+                return
+            path = self.audio_directory / (audio.sha256 + ".ogg")
+            if _stored_file(path):
+                stamp = event.occurred_at.strftime("%Y%m%dT%H%M%SZ")
+                yield (
+                    event.event_id,
+                    HistoryAttachment(
+                        path,
+                        f"recording-{stamp}-{audio.sequence}-{audio.sha256[:8]}.ogg",
+                        "audio/ogg",
+                        timestamp_text(event.occurred_at),
+                    ),
+                )
+            return
+
         fingerprint = event.correlation_id or ""
         frames = event.payload.get("frames")
         if (
-            event.type != "state.observed"
-            or event.payload.get("state_key") not in ("desktop.window_span", "mobile.app_usage")
+            state_key not in ("desktop.window_span", "mobile.app_usage")
             or not re.fullmatch(r"desktop-window:[0-9a-f]{64}", fingerprint)
             or not isinstance(frames, list)
         ):
@@ -120,11 +115,9 @@ class HistoryFiles:
             return files
         files = []
         for id_, attachment in self._attachments(event):
-            item = {"id": id_, "name": attachment.name}
+            item = {"id": id_, "name": attachment.name, "content_type": attachment.content_type}
             if attachment.occurred_at is not None:
-                item.update(
-                    content_type=attachment.content_type, occurred_at=attachment.occurred_at
-                )
+                item["occurred_at"] = attachment.occurred_at
                 if attachment.window_title:
                     item["window_title"] = attachment.window_title
             files.append(item)

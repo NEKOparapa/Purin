@@ -5,7 +5,7 @@ import json
 from aiohttp import web
 
 from purin.events.core import EventError
-from purin.events.core.presentation import origin_text, timestamp_text
+from purin.events.core.presentation import timestamp_text
 from purin.events.storage.repositories.records import MAX_BATCH_BYTES
 from purin.interfaces.http_routes.common import HTTP_INTERFACE, HTTPError
 from purin.interfaces.http_routes.history import history_file, history_page
@@ -28,56 +28,6 @@ async def attachment(request: web.Request) -> web.StreamResponse:
     return history_file(request, *_scope(request), include_captures=True)
 
 
-async def compression_sources(request: web.Request) -> web.Response:
-    interface = request.app[HTTP_INTERFACE]
-    user_id, conversation_id = _scope(request)
-    query = request.query
-    if set(query) - {"cursor", "limit", "activity"} or any(
-        len(query.getall(k)) != 1 for k in query
-    ):
-        raise HTTPError(400, "invalid_query")
-    try:
-        activity = query.get("activity", "0")
-        if activity not in {"0", "1"}:
-            raise ValueError("Invalid activity flag")
-        sources = interface.gateway.store.history.browse_compression_sources(
-            user_id=user_id,
-            conversation_id=conversation_id,
-            source_id=request.match_info["source_id"],
-            activity=activity == "1",
-            cursor=query.get("cursor"),
-            limit=int(query.get("limit", "20")),
-        )
-    except LookupError:
-        raise HTTPError(404, "not_found") from None
-    except ValueError:
-        raise HTTPError(400, "invalid_query") from None
-    rows = []
-    for record in sources.items:
-        event = record.event
-        rows.append(
-            {
-                "id": event.event_id,
-                "kind": event.type,
-                "occurred_at": timestamp_text(event.occurred_at),
-                "source": origin_text(
-                    "感知" if event.layer == "perception" else "切片",
-                    event.device_id,
-                    event.source_id,
-                ),
-                "payload": event.payload,
-                "transcript": record.transcript,
-                "files": interface.history_files.describe(event),
-            }
-        )
-    page = {
-        "items": rows,
-        "next_cursor": sources.next_cursor,
-        "extraction": sources.extraction,
-    }
-    return web.json_response(page)
-
-
 async def perception_stages(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     user_id, conversation_id = _scope(request)
@@ -90,7 +40,6 @@ async def perception_stages(request: web.Request) -> web.Response:
     except LookupError:
         raise HTTPError(404, "not_found") from None
     if request.query:
-        # The scoped stages lookup above authorizes this specific journal record.
         event = interface.gateway.store.get_event(request.match_info["event_id"])
         result["record"] = {
             "id": event.event_id,
@@ -100,29 +49,7 @@ async def perception_stages(request: web.Request) -> web.Response:
             "text": "",
             "raw": event.model_dump(mode="json"),
             "files": interface.history_files.describe(event),
-            "context_messages": result["context_messages"],
         }
-    return web.json_response(result, headers={"Cache-Control": "private, no-store"})
-
-
-async def trace_members(request: web.Request) -> web.Response:
-    interface = request.app[HTTP_INTERFACE]
-    user_id, conversation_id = _scope(request)
-    query = request.query
-    if set(query) - {"cursor", "limit"} or any(len(query.getall(k)) != 1 for k in query):
-        raise HTTPError(400, "invalid_query")
-    try:
-        result = interface.gateway.store.history.trace_members(
-            user_id,
-            conversation_id,
-            request.match_info["target"],
-            query.get("cursor"),
-            int(query.get("limit", "40")),
-        )
-    except ValueError:
-        raise HTTPError(400, "invalid_query") from None
-    except LookupError:
-        raise HTTPError(404, "not_found") from None
     return web.json_response(result, headers={"Cache-Control": "private, no-store"})
 
 

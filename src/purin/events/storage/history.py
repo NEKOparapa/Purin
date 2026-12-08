@@ -1,29 +1,28 @@
-"""Read-only projections of the event journals and the exact committed session transcript."""
+"""Read-only projections of the event journals and committed agent transcripts."""
 
 import json
 import re
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from purin.events.core.activity import (
+    AUDIO_RECORDING_STATE_KEY,
     activity_message,
     perception_activity,
 )
+from purin.events.core.mobile_location import LOCATION_STATE_KEY
 from purin.events.core.perception_rules import RuleDecision, filter_perception
-from purin.events.core.presentation import body_text, origin_text, timestamp_text
-from purin.events.core.slices import SliceStreamItem
-from purin.events.core.timeline_compression import TimelinePolicy
+from purin.events.core.presentation import origin_text, timestamp_text
 from purin.events.core.types import EventRecord, event_message
-from purin.events.storage import merged_timeline
 from purin.events.storage.perception_trace import (
-    MessageRef,
     Projection,
+    SalienceInfo,
     TimelineUsage,
-    message_refs,
     projections,
+    salience_info,
     visit_usage,
 )
 
@@ -38,8 +37,6 @@ _VIEWS = {
     "conversation",
     "notification",
     "perception",
-    "merged",
-    "slice",
     "chat",
     "dialogue",
 }
@@ -48,25 +45,24 @@ _VIEWS = {
 _EVENT_TIME = (
     "CAST(ROUND((julianday(json_extract(data,'$.occurred_at'))-2440587.5)*86400000) AS INTEGER)"
 )
-
-
-class ScreenshotGroupInfo(TypedDict):
-    id: str
-    app: str
-    subject: str
-    started_at: str
-    ended_at: str
-    frame_count: int
-    change_count: int
+_RUN_TIME = (
+    "CAST(ROUND((julianday(r.started_at)-2440587.5)*86400000) AS INTEGER)"
+)
 
 
 class ActivityRef(TypedDict):
     via: str
     text: str
     id: str
-    layer: str
     device_id: str
     occurred_at: str
+    points: int | None
+
+
+class RunTriggerInfo(TypedDict):
+    bucket_score: int
+    threshold: int
+    is_continuation: bool
 
 
 class AgentRunInfo(TypedDict):
@@ -76,6 +72,7 @@ class AgentRunInfo(TypedDict):
     started_at: str
     finished_at: str | None
     error: str | None
+    trigger: NotRequired[RunTriggerInfo]
 
 
 class HistoryToolCall(TypedDict):
@@ -102,18 +99,14 @@ class HistoryItem:
     occurred_at: str | None
     text: str
     media: tuple[EventRecord, ...] = ()
-    group: ScreenshotGroupInfo | None = None
     layer: str | None = None
     device_id: str | None = None
     message_id: str | None = None
     raw: EventRecord | None = None
     filter_result: str | None = None
-    context_messages: tuple[MessageRef, ...] = ()
-    pending_context: bool = False
     usage: TimelineUsage | None = None
+    salience: SalienceInfo | None = None
     members: tuple[ActivityRef, ...] = ()
-    material_type: str | None = None
-    processing: str | None = None
     run: AgentRunInfo | None = None
     transcript: TranscriptInfo = field(default_factory=TranscriptInfo)
 
@@ -149,91 +142,37 @@ def browse(
     view: str,
     cursor: str | None,
     limit: int,
-    policy: TimelinePolicy,
-    *,
-    grouped: bool = False,
+    run_id: int | None = None,
 ) -> tuple[list[HistoryItem], str | None]:
-    if view not in _VIEWS or not 1 <= limit <= 100 or (grouped and view != "slice"):
+    if view not in _VIEWS or not 1 <= limit <= 100:
         raise ValueError("Invalid history view or limit")
-    cursor_view = "slicegroups" if grouped else view
+    if run_id is not None and (view not in _AGENT_VIEWS or not 1 <= run_id <= _MAX):
+        raise ValueError("Invalid agent run")
     position: Position = (_MAX, _MAX, _MAX)
     if cursor is not None:
         match = re.fullmatch(r"[a-z]+:(-?[0-9]{1,19}):([0-9]{1,19}):([0-9]{1,19})", cursor)
-        if not match or not cursor.startswith(cursor_view + ":"):
+        if not match or not cursor.startswith(view + ":"):
             raise ValueError("Invalid history cursor")
         position = (int(match[1]), int(match[2]), int(match[3]))
         if any(abs(number) > _MAX for number in position):
             raise ValueError("Invalid history cursor")
+        if run_id is not None and position[0] != run_id:
+            raise ValueError("Cursor belongs to another run")
     if view == "dialogue":
         records = _dialogue(db, user, conversation, position, limit + 1)
-    elif view == "merged":
-        records = _merged(db, user, conversation, position, limit + 1)
     elif view == "chat":
         records = _session(db, conversation, position)
     elif view in _AGENT_VIEWS:
-        records = _agent_history(db, user, view, position)
+        records = _agent_history(db, user, view, position, run_id)
     else:
-        records = _journal(db, user, conversation, view, position, limit + 1, grouped, policy)
+        records = _journal(db, user, conversation, view, position, limit + 1)
     items: list[HistoryItem] = []
     for key, item in records:
         if len(items) == limit:
-            return items, f"{cursor_view}:{position[0]}:{position[1]}:{position[2]}"
+            return items, f"{view}:{position[0]}:{position[1]}:{position[2]}"
         items.append(item)
         position = key
     return items, None
-
-
-def _merged(
-    db: sqlite3.Connection, user: str, room: str, before: Position, count: int
-) -> Iterator[tuple[Position, HistoryItem]]:
-    for row in merged_timeline.history_rows(db, user, room, before, count):
-        at = merged_timeline.stamp(row["at"])
-        if row["part"] == 0:
-            source = "感知层" if row["layer"] == "perception" else "切片层"
-            entry = HistoryItem(
-                row["activity_id"], "event", source + " · " + row["device_id"], at, row["text"],
-                layer=row["layer"], device_id=row["device_id"],
-            )
-        else:
-            reads = db.execute(
-                "SELECT i.activity_id,i.occurred_at,json_extract(i.data,'$.kind') layer,"
-                "json_extract(i.data,'$.device_id') device_id,rr.via,rr.text "
-                "FROM perception_run_reads rr JOIN activity_items i ON i.seq=rr.activity_seq "
-                "JOIN activity_deliveries d ON d.activity_seq=i.seq AND d.conversation_id=? "
-                "WHERE rr.run_id=? AND i.user_id=? ORDER BY rr.position",
-                (room, row["seq"], user),
-            )
-            members = tuple(
-                ActivityRef(
-                    id=r["activity_id"], layer=r["layer"], device_id=r["device_id"],
-                    occurred_at=timestamp_text(datetime.fromtimestamp(r["occurred_at"], UTC)),
-                    via=r["via"], text=r["text"],
-                )
-                for r in reads
-            )
-            run = AgentRunInfo(
-                id=row["seq"], channel=row["channel"], status=row["status"],
-                started_at=row["started_at"], finished_at=row["finished_at"], error=row["error"],
-            )
-            entry = HistoryItem(
-                f"perception-run-{run['id']}", "event", "感知 Agent", at, "",
-                run=run, members=members,
-            )
-        yield (row["at"], row["seq"], row["part"]), entry
-
-
-def _media(
-    db: sqlite3.Connection, user: str, conversation: str, ids: Sequence[str]
-) -> tuple[EventRecord, ...]:
-    if not ids:
-        return ()
-    rows = db.execute(
-        "SELECT data FROM slice_events WHERE event_id IN (SELECT value FROM json_each(?)) "
-        "AND user_id=? AND (conversation_id=? OR conversation_id IS NULL) "
-        "AND json_extract(data,'$.type') IN ('slice.image','slice.audio') ORDER BY seq",
-        (json.dumps(list(ids)), user, conversation),
-    )
-    return tuple(EventRecord.model_validate_json(row[0]) for row in rows)
 
 
 def _session(
@@ -266,14 +205,24 @@ def _session(
 
 
 def _agent_history(
-    db: sqlite3.Connection, user: str, view: str, before: Position
+    db: sqlite3.Connection, user: str, view: str, before: Position, selected_run: int | None
 ) -> Iterator[tuple[Position, HistoryItem]]:
     agent, label = _AGENT_VIEWS[view]
-    runs = db.execute(
+    params = [user, agent, before[0]]
+    run_filter = ""
+    if selected_run is not None:
+        params.append(selected_run)
+        run_filter = " AND id=?"
+    runs: Iterator[sqlite3.Row] = db.execute(
         "SELECT id,channel,status,started_at,finished_at,error FROM agent_runs "
-        "WHERE user_id=? AND agent=? AND id<=? ORDER BY id DESC",
-        (user, agent, before[0]),
+        f"WHERE user_id=? AND agent=? AND id<=?{run_filter} ORDER BY id DESC",
+        params,
     )
+    if selected_run is not None:
+        row = next(runs, None)
+        if row is None:
+            raise LookupError("Unknown agent run")
+        runs = iter((row,))
     for run_id, channel, status, started, finished, error in runs:
         run = AgentRunInfo(
             id=run_id, channel=channel, status=status, started_at=started,
@@ -341,6 +290,95 @@ def _message(
     return HistoryItem(id_, role, msg.get("origin") or user, when, text, transcript=info)
 
 
+def _perception_run_item(
+    db: sqlite3.Connection, user: str, room: str, run_id: int, timeline_at: str
+) -> HistoryItem:
+    row = db.execute(
+        "SELECT r.id,r.channel,r.status,r.started_at,r.finished_at,r.error,"
+        "t.bucket_score,t.threshold,t.is_continuation "
+        "FROM agent_runs r LEFT JOIN perception_run_triggers t ON t.run_id=r.id "
+        "WHERE r.id=? AND r.user_id=?",
+        (run_id, user),
+    ).fetchone()
+    reads = db.execute(
+        "SELECT i.activity_id,i.occurred_at,json_extract(i.data,'$.device_id') AS device_id,"
+        "rr.via,rr.text,m.credited_points AS points "
+        "FROM perception_run_reads rr JOIN activity_items i ON i.seq=rr.activity_seq "
+        "JOIN activity_deliveries d ON d.activity_seq=i.seq AND d.conversation_id=? "
+        "LEFT JOIN activity_projections m ON m.activity_seq=i.seq "
+        "WHERE rr.run_id=? AND i.user_id=? ORDER BY rr.position",
+        (room, run_id, user),
+    ).fetchall()
+    members = tuple(
+        ActivityRef(
+            id=str(r["activity_id"]),
+            device_id=str(r["device_id"]),
+            occurred_at=timestamp_text(datetime.fromtimestamp(r["occurred_at"], UTC)),
+            via=str(r["via"]),
+            text=str(r["text"]),
+            points=r["points"],
+        )
+        for r in reads
+    )
+    run = AgentRunInfo(
+        id=int(row["id"]),
+        channel=str(row["channel"]),
+        status=str(row["status"]),
+        started_at=str(row["started_at"]),
+        finished_at=row["finished_at"],
+        error=row["error"],
+    )
+    if row["bucket_score"] is not None and row["threshold"] is not None:
+        run["trigger"] = RunTriggerInfo(
+            bucket_score=int(row["bucket_score"]),
+            threshold=int(row["threshold"]),
+            is_continuation=bool(row["is_continuation"]),
+        )
+    return HistoryItem(
+        f"perception-run-{run_id}",
+        "event",
+        "感知 Agent",
+        timeline_at,
+        "",
+        layer="perception",
+        run=run,
+        members=members,
+    )
+
+
+def _event_duration(event: EventRecord) -> float | None:
+    value = event.payload.get("value")
+    if not isinstance(value, dict):
+        return None
+    if event.payload.get("state_key") == AUDIO_RECORDING_STATE_KEY:
+        samples = value.get("samples")
+        rate = value.get("sample_rate")
+        if (
+            isinstance(samples, int)
+            and not isinstance(samples, bool)
+            and isinstance(rate, int)
+            and not isinstance(rate, bool)
+            and rate > 0
+        ):
+            return samples / rate
+        return None
+    seconds = value.get("duration_seconds")
+    if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds >= 0:
+        return float(seconds)
+    return None
+
+
+def _is_pending_perception(event: EventRecord, filter_reason: str | None) -> bool:
+    if filter_reason is not None:
+        return False
+    state_key = event.payload.get("state_key")
+    if state_key == AUDIO_RECORDING_STATE_KEY:
+        return event.payload.get("audio_transcription") in ("pending", "retrying")
+    if state_key == LOCATION_STATE_KEY:
+        return "map_location" not in event.payload
+    return False
+
+
 def _journal(
     db: sqlite3.Connection,
     user: str,
@@ -348,242 +386,130 @@ def _journal(
     view: str,
     before: Position,
     count: int,
-    grouped: bool,
-    policy: TimelinePolicy,
 ) -> Iterator[tuple[Position, HistoryItem]]:
-    # Sequence and part break timestamp ties, including multiple records from one slice.
-    table = f"{view}_events"  # view was checked against _VIEWS.
-    candidates: list[str] = []
-    group_time = "CAST(ROUND(s.started_at*1000) AS INTEGER)"
-    # Once enough groups fill a page, older raw frames and superseded descriptions
-    # cannot enter it. Seek to this lower bound rather than scanning days of hidden rows.
-    oldest = -_MAX
-    if grouped:
-        for visibility in (conversation, ""):
-            boundary = db.execute(
-                f"SELECT {group_time} FROM screenshot_groups s WHERE s.user_id=? "
-                f"AND s.conversation_scope=? AND {group_time}<=? "
-                f"AND ({group_time},s.rowid,4)<(?,?,?) "
-                f"ORDER BY {group_time} DESC,s.rowid DESC LIMIT 1 OFFSET ?",
-                (user, visibility, before[0], *before, count - 1),
-            ).fetchone()
-            if boundary:
-                oldest = max(oldest, boundary[0])
-
-    def take(time: str, seq: str, part: int, ref: str, tables: str, scope: str) -> None:
-        # Sort/limit each scoped index scan before merging. A long global journal or a large
-        # slice payload must not make SQLite materialize the full history on every scroll.
-        candidates.append(
-            f"SELECT * FROM (SELECT {time} t,{seq} n,{part} k,{ref} ref FROM {tables} "
-            f"WHERE {scope} AND {time} BETWEEN :oldest AND :t AND ({time},{seq},{part})<(:t,:n,:k) "
-            f"ORDER BY {time} DESC,{seq} DESC LIMIT :count)"
-        )
-
+    table = f"{view}_events"
+    # (time, journal seq, run id): a trigger sorts immediately after its source,
+    # even when other events share the timestamp or more than one attempt reads it.
+    time = _EVENT_TIME.replace("json_extract(data,", "json_extract(e.data,")
     scopes = ["e.conversation_id=:c"]
-    if view in {"slice", "perception"}:
+    if view == "perception":
         scopes.append("e.conversation_id IS NULL")
-    for conversation_scope in scopes:
-        scope = f"e.user_id=:u AND {conversation_scope}"
-        time = _EVENT_TIME.replace("json_extract(data,", "json_extract(e.data,")
-        raw_scope = scope
-        if grouped:
-            raw_scope += (
-                " AND NOT EXISTS (SELECT 1 FROM screenshot_frames f WHERE f.event_id=e.event_id)"
+    candidates = " UNION ALL ".join(
+        f"SELECT * FROM (SELECT {time} t,e.seq n,e.event_id,"
+        "json_extract(e.data,'$.occurred_at') at "
+        f"FROM {table} e WHERE e.user_id=:u AND {scope} AND {time}<=:t "
+        f"AND ({time},e.seq,0)<(:t,:n,:k) ORDER BY {time} DESC,e.seq DESC LIMIT :count)"
+        for scope in scopes
+    )
+    rows = "SELECT t,n,0 k,event_id ref FROM journal"
+    if view == "perception":
+        # Every eligible anchored marker has an eligible underlying journal row. The
+        # bounded page therefore covers anchors without scanning the whole journal.
+        rows += """
+            UNION ALL SELECT j.t,j.n,g.run_id,j.at FROM journal j
+            CROSS JOIN activity_items a ON a.activity_id IN (j.event_id,j.event_id||':visual')
+            JOIN perception_run_triggers g ON g.anchor_seq=a.seq AND g.is_continuation=0
+            WHERE (j.t,j.n,g.run_id)<(:t,:n,:k)
+        """
+        # Continuations and runs whose anchor is outside this room use their actual
+        # start. At the same millisecond they follow all event/anchor pairs. Only
+        # this immutable batch range or an actual tool read can give a room access.
+        rows += f"""
+            UNION ALL SELECT * FROM (
+                SELECT {_RUN_TIME} t,:last n,r.id k,r.started_at ref FROM agent_runs r
+                JOIN perception_run_triggers g ON g.run_id=r.id
+                LEFT JOIN activity_items a ON a.seq=g.anchor_seq
+                LEFT JOIN perception_events e
+                    ON e.event_id=json_extract(a.data,'$.source_event_ids[0]')
+                AND (e.conversation_id=:c OR e.conversation_id IS NULL)
+                WHERE r.user_id=:u AND r.agent='perception'
+                AND (g.is_continuation=1 OR e.seq IS NULL)
+                AND {_RUN_TIME} BETWEEN COALESCE((
+                    SELECT t FROM journal ORDER BY t DESC,n DESC LIMIT 1 OFFSET :tail
+                ),:first) AND :t AND ({_RUN_TIME},:last,r.id)<(:t,:n,:k)
+                AND (
+                    EXISTS(SELECT 1 FROM activity_deliveries d
+                        JOIN activity_items i ON i.seq=d.activity_seq
+                        JOIN activity_projections p ON p.activity_seq=i.seq
+                        WHERE d.conversation_id=:c AND d.activity_seq>g.after_seq
+                        AND d.activity_seq<=g.through_seq AND i.canonical_change
+                        AND p.perception_line!='')
+                    OR EXISTS(SELECT 1 FROM perception_run_reads rr JOIN activity_deliveries d
+                        ON d.activity_seq=rr.activity_seq AND d.conversation_id=:c
+                        WHERE rr.run_id=r.id)
+                ) ORDER BY {_RUN_TIME} DESC,r.id DESC LIMIT :count
             )
-        take(time, "e.seq", 0, "e.event_id", f"{table} e", raw_scope)
-        if grouped:
-            take(
-                "CAST(ROUND(a.created_at*1000) AS INTEGER)",
-                "a.rowid",
-                3,
-                "a.event_id",
-                "audio_transcripts a",
-                scope.replace("e.", "a."),
-            )
-    if grouped:
-        for scope in ("s.conversation_scope=:c", "s.conversation_scope=''"):
-            source_scope = "s.user_id=:u AND " + scope
-            take(group_time, "s.rowid", 4, "s.group_id", "screenshot_groups s", source_scope)
-            take(
-                "CAST(ROUND(s.created_at*1000) AS INTEGER)",
-                "s.seq",
-                2,
-                "s.item_id",
-                "slice_stream s",
-                source_scope + " AND NOT (json_array_length(s.data,'$.source_event_ids')=1 "
-                "AND EXISTS(SELECT 1 FROM screenshot_frames f WHERE f.event_id="
-                "json_extract(s.data,'$.source_event_ids[0]')))",
-            )
+        """
     params = {
-        "oldest": oldest,
         "u": user,
         "c": conversation,
         "t": before[0],
         "n": before[1],
         "k": before[2],
+        "first": -_MAX,
+        "last": _MAX,
+        "tail": count - 1,
         "count": count,
     }
-    combined = " UNION ALL ".join(candidates)
-    rows = db.execute(
-        f"SELECT * FROM ({combined}) ORDER BY t DESC,n DESC,k DESC LIMIT :count", params
-    )
-    projected: dict[str, Projection] = {}
-    contexts: dict[str, list[MessageRef]] = {}
-    page = rows.fetchall()
-    if view == "perception" and (ids := [row[3] for row in page if row[2] == 0]):
-        contexts = message_refs(db, user, conversation, ids, policy)
-        projected = projections(db, user, conversation, ids)
-    for moment, number, part, ref in page:
-        if part == 4:
-            row = db.execute("SELECT * FROM screenshot_groups WHERE group_id=?", (ref,)).fetchone()
-            info = ScreenshotGroupInfo(
-                id=ref,
-                app=row["app"],
-                subject=row["subject"],
-                started_at=timestamp_text(datetime.fromtimestamp(row["started_at"], UTC)),
-                ended_at=timestamp_text(datetime.fromtimestamp(row["last_at"], UTC)),
-                frame_count=row["frame_count"],
-                change_count=row["change_count"],
-            )
-            entry = HistoryItem(
-                ref,
-                "event",
-                origin_text("定时截图", row["device_id"], row["source_id"]),
-                info["started_at"],
-                row["latest_fact"],
-                group=info,
-            )
-        elif part == 2:
-            data = db.execute("SELECT data FROM slice_stream WHERE item_id=?", (ref,)).fetchone()
-            summary = SliceStreamItem.model_validate_json(data[0])
-            entry = HistoryItem(
-                ref,
-                "event",
-                origin_text("切片摘要", summary.device_id, summary.source_id),
-                timestamp_text(summary.created_at),
-                summary.text,
-                _media(db, user, conversation, summary.source_event_ids),
-            )
-        else:
-            fields = "data,filter_reason" if view == "perception" else "data"
-            data = db.execute(f"SELECT {fields} FROM {table} WHERE event_id=?", (ref,)).fetchone()
-            event = EventRecord.model_validate_json(data[0])
-            if part == 3:
-                transcript = db.execute(
-                    "SELECT text,created_at FROM audio_transcripts WHERE event_id=?", (ref,)
-                ).fetchone()
-                entry = HistoryItem(
-                    f"transcript-{ref}",
-                    "event",
-                    origin_text("录音转写", event.device_id, event.source_id),
-                    timestamp_text(datetime.fromtimestamp(transcript[1], UTC)),
-                    transcript[0],
-                    (event,),
-                )
-            else:
-                part_info = projected.get(ref, Projection())
-                entry = _event(
-                    event, threshold=part_info.threshold, deduct_short=part_info.deduct_short
-                )
-                if view == "slice" and not grouped:
-                    detail = db.execute(
-                        "SELECT t.text, json_extract(s.data,'$.text'),p.item_id,p.frame_done,"
-                        "p.retry_at "
-                        "FROM slice_processing p LEFT JOIN audio_transcripts t ON "
-                        "t.event_id=p.event_id "
-                        "LEFT JOIN slice_stream s ON s.item_id=p.item_id WHERE p.event_id=?",
-                        (ref,),
-                    ).fetchone()
-                    content = entry.text
-                    if detail:
-                        if event.type == "slice.audio" and detail[0] is not None:
-                            content = detail[0] or "未识别到语音"
-                        elif event.type == "slice.image":
-                            content = detail[1] or ("画面无变化" if detail[3] else "")
-                    entry = replace(
-                        entry,
-                        text=content,
-                        material_type=event.type,
-                        layer="slice",
-                        processing=(
-                            "ready"
-                            if detail and (detail[2] or detail[3])
-                            else "retrying"
-                            if detail and detail[4]
-                            else "pending"
-                        ),
-                    )
-                if view == "perception":
-                    value = event.payload.get("value")
-                    entry = replace(
-                        entry,
-                        filter_result="filtered" if data["filter_reason"] else entry.filter_result,
-                        context_messages=tuple(contexts.get(ref, [])),
-                        usage=visit_usage(
-                            part_info.tokens,
-                            event.device_id,
-                            value.get("duration_seconds") if isinstance(value, dict) else None,
-                        ),
-                    )
-        yield (moment, number, part), entry
-
-
-def screenshot_frames(
-    db: sqlite3.Connection,
-    user: str,
-    conversation: str,
-    group_id: str,
-    cursor: str | None,
-    limit: int,
-) -> tuple[list[HistoryItem], str | None]:
-    if not 1 <= limit <= 100:
-        raise ValueError("Invalid page size")
-    if (
-        db.execute(
-            "SELECT 1 FROM screenshot_groups WHERE group_id=? AND user_id=? "
-            "AND conversation_scope IN (?, '')",
-            (group_id, user, conversation),
-        ).fetchone()
-        is None
-    ):
-        raise LookupError("Unknown screenshot group")
-    before: tuple[float, int] = (float("inf"), _MAX)
-    if cursor is not None:
-        match = re.fullmatch(r"frame:([1-9][0-9]{0,18})", cursor)
-        if not match or int(match[1]) > _MAX:
-            raise ValueError("Invalid frame cursor")
-        last = db.execute(
-            "SELECT occurred_at,rowid FROM screenshot_frames WHERE group_id=? AND rowid=?",
-            (group_id, int(match[1])),
-        ).fetchone()
-        if last is None:
-            raise ValueError("Unknown frame cursor")
-        before = (last[0], last[1])
-    rows = db.execute(
-        "SELECT f.rowid,f.fact,e.data FROM screenshot_frames f JOIN slice_events e USING(event_id) "
-        "WHERE f.group_id=? AND (f.occurred_at,f.rowid)<(?,?) "
-        "AND e.user_id=? AND (e.conversation_id=? OR e.conversation_id IS NULL) "
-        "ORDER BY f.occurred_at DESC,f.rowid DESC LIMIT ?",
-        (group_id, *before, user, conversation, limit + 1),
+    page = db.execute(
+        f"WITH journal AS ({candidates}) SELECT * FROM ({rows}) "
+        "ORDER BY t DESC,n DESC,k DESC LIMIT :count", params,
     ).fetchall()
-    items = []
-    for _, fact, data in rows[:limit]:
-        event = EventRecord.model_validate_json(data)
-        items.append(
-            HistoryItem(
-                event.event_id,
-                "event",
-                origin_text("定时截图", event.device_id, event.source_id),
-                timestamp_text(event.occurred_at),
-                fact or "",
-                (event,),
-            )
+
+    projected: dict[str, Projection] = {}
+    if view == "perception" and (ids := [str(row[3]) for row in page if row[2] == 0]):
+        projected = projections(db, user, conversation, ids)
+
+    for moment, number, run_id, ref in page:
+        position = (int(moment), int(number), int(run_id))
+        if run_id:
+            yield position, _perception_run_item(db, user, conversation, run_id, ref)
+            continue
+
+        fields = "data,filter_reason" if view == "perception" else "data"
+        data = db.execute(f"SELECT {fields} FROM {table} WHERE event_id=?", (ref,)).fetchone()
+        event = EventRecord.model_validate_json(data[0])
+        part_info = projected.get(str(ref))
+        entry = _event(
+            event,
+            projection=part_info,
+            filter_reason=data["filter_reason"] if view == "perception" else None,
         )
-    return items, f"frame:{rows[limit - 1][0]}" if len(rows) > limit else None
+        if view == "perception":
+            pending = _is_pending_perception(event, data["filter_reason"])
+            filter_result = (
+                "filtered"
+                if data["filter_reason"]
+                else "pending"
+                if pending
+                else entry.filter_result
+            )
+            entry = replace(
+                entry,
+                layer="perception",
+                filter_result=filter_result,
+                usage=visit_usage(
+                    part_info.tokens if part_info else 0,
+                    event.device_id,
+                    _event_duration(event),
+                ),
+                salience=salience_info(
+                    part_info,
+                    pending_processing=pending or (
+                        not data["filter_reason"]
+                        and event.payload.get("image_recognition")
+                        in ("pending", "retrying", "awaiting_model")
+                    ),
+                ),
+            )
+        yield position, entry
 
 
 def _event(
-    event: EventRecord, *, threshold: int | None = None, deduct_short: bool = True
+    event: EventRecord,
+    *,
+    projection: Projection | None = None,
+    filter_reason: str | None = None,
 ) -> HistoryItem:
     when = timestamp_text(event.occurred_at)
     if event.layer in {"conversation", "notification"}:
@@ -598,15 +524,23 @@ def _event(
             if event.payload.get("image_hashes") or event.payload.get("documents")
             else (),
         )
-    if event.layer == "perception":
-        activity = perception_activity(event)
-        msg = activity_message(activity)
-        result = "unprojected"
-        if threshold is not None:
+    activity = perception_activity(event)
+    msg = activity_message(activity)
+    result = "unprojected"
+    if filter_reason:
+        result = "filtered"
+    elif projection is not None and (projection.has_projection or projection.threshold is not None):
+        if event.payload.get("state_key") == AUDIO_RECORDING_STATE_KEY:
+            result = "kept" if projection.has_projection else "unprojected"
+        else:
+            threshold = projection.threshold if projection.threshold is not None else 8
             decisions: list[RuleDecision] = []
             if (
                 filter_perception(
-                    activity, decisions, threshold=threshold, deduct_short=deduct_short
+                    activity,
+                    decisions,
+                    threshold=threshold,
+                    deduct_short=projection.deduct_short,
                 )
                 is None
             ):
@@ -618,23 +552,19 @@ def _event(
                 result = "partial"
             else:
                 result = "kept"
-        return HistoryItem(
-            event.event_id,
-            "event",
-            origin_text("感知", event.device_id, event.source_id),
-            when,
-            msg.text,
-            media=(event,),
-            raw=event,
-            filter_result=result,
-        )
-    source = origin_text("切片", event.device_id, event.source_id)
-    if event.type == "slice.recorded":
-        text = str(event.payload["text"])
-        if event.payload.get("metadata"):
-            text += "\n" + body_text(event.payload["metadata"])
-        return HistoryItem(event.event_id, "event", source, when, text)
-    capture = event.payload.get("capture")
+    text = msg.text
+    if filter_reason == "before_perception_trigger":
+        if event.payload.get("state_key") == AUDIO_RECORDING_STATE_KEY:
+            text = "录音片段已按触发时间过滤"
+        elif event.payload.get("state_key") == LOCATION_STATE_KEY:
+            text = "位置记录已按触发时间过滤"
     return HistoryItem(
-        event.event_id, "event", source, when, body_text(capture) if capture else "", (event,)
+        event.event_id,
+        "event",
+        origin_text("感知", event.device_id, event.source_id),
+        when,
+        text,
+        media=(event,),
+        raw=event,
+        filter_result=result,
     )

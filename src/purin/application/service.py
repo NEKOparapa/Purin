@@ -18,7 +18,7 @@ from purin.application.agent_architecture import AgentArchitecture
 from purin.application.agents import create_background_manager, create_runner, create_tools
 from purin.application.models import ConversationModel, ModelSet
 from purin.application.paths import _path
-from purin.application.runtime import create_image_processor, create_scheduler
+from purin.application.runtime import create_scheduler
 from purin.config import AppConfig, ConfigError
 from purin.events.core import Device, EventError
 from purin.events.ingress import EventGateway
@@ -55,18 +55,16 @@ class ConversationService:
         self.api_keys = models.api_keys
         self.base_dir = Path(base_dir).resolve()
         self.gateway = EventGateway(store)
-        self.vision = create_image_processor(
-            self.config.events.slices, models.image_model, base_dir=self.base_dir
-        )
+        image_cfg = self.config.events.perception.image
+        if image_cfg.enabled and (models.image_model is None or image_cfg.model is None):
+            raise ConfigError("Screenshot description requires a separate image_model")
         self.scheduler = create_scheduler(
             config.events,
             self.gateway,
             self._make_runner,
             main_model=models.main,
-            image_processor=self.vision,
             memory_model=models.memory_model,
             perception_model=models.perception_model,
-            api_keys=self.api_keys,
             base_dir=self.base_dir,
         )
         self.http: HTTPInterface | None = None
@@ -135,7 +133,7 @@ class ConversationService:
             self.gateway.store,
             conversation,
             unbound_user=user,
-            timezone=self.config.events.slices.timezone,
+            timezone=self.config.events.perception.timezone,
             workspace=self._tool_workspace,
             vault=self.scheduler.memory_vaults.get(user),
             allow_character_write=lambda: self.scheduler.memory_character_write_allowed,
@@ -181,16 +179,16 @@ class ConversationService:
                     self._web_tools = await stack.enter_async_context(open_web_tools(web, key))
                 from purin.interfaces.http import HTTPInterface
 
-                slices = self.config.events.slices
+                perception = self.config.events.perception
                 self.http = HTTPInterface(
                     self.config.interfaces.http,
                     self.gateway,
                     api_keys=self.api_keys,
-                    audio_settings=slices.audio,
-                    image_settings=slices.image.model_copy(
-                        update={"enabled": slices.enabled and slices.image.enabled}
-                    ),
-                    desktop_vision=self.vision,
+                    audio_settings=perception.audio,
+                    image_settings=perception.image,
+                    image_model=self.models.image_model if perception.image.enabled else None,
+                    retry_delay=perception.retry_delay,
+                    bucket_threshold=self.config.events.perception_agent.bucket_threshold,
                     memory_vaults=self.scheduler.memory_vaults,
                     agent_architecture=(
                         AgentArchitecture(self)
@@ -214,7 +212,7 @@ class ConversationService:
                         worker.tool_factory = partial(
                             create_background_tools,
                             self.gateway.store,
-                            timezone=slices.timezone,
+                            timezone=perception.timezone,
                             workspace=self._tool_workspace,
                             devices=self._devices,
                             connectors=self.http.connectors,

@@ -13,8 +13,11 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from purin.events.core.activity import (
+    AUDIO_RECORDING_STATE_KEY,
     MOBILE_USAGE_STATE_KEY,
+    audio_recording_activity,
     perception_activity,
+    perception_subject,
 )
 from purin.events.core.mobile_location import LOCATION_STATE_KEY, LocationFix
 from purin.events.core.mobile_usage_rules import mobile_usage_filter_reason
@@ -23,8 +26,8 @@ from purin.events.core.perception_rules import (
     filter_window,
     is_purin_activity,
 )
-from purin.events.core.timeline_compression import TimelinePolicy
 from purin.events.core.types import (
+    AudioSegmentData,
     Device,
     DuplicateEventError,
     EventError,
@@ -33,7 +36,6 @@ from purin.events.core.types import (
     JobWakePolicy,
     Layer,
     Receipt,
-    ScreenshotContext,
     utc_now,
 )
 from purin.events.storage.codec import (
@@ -54,7 +56,6 @@ from purin.events.storage.repositories.outputs import OutputStore
 from purin.events.storage.repositories.perception_agent import PerceptionAgentStore
 from purin.events.storage.repositories.schedules import ScheduleStore
 from purin.events.storage.repositories.sessions import SessionStore
-from purin.events.storage.repositories.slices import SliceStore
 from purin.events.storage.repositories.timeline import TimelineStore
 from purin.events.storage.schema import SchemaManager
 
@@ -75,7 +76,7 @@ class SQLiteStore:
         *,
         max_event_bytes: int = 256 * 1024,
         clock: Callable[[], datetime] | None = None,
-        timeline_policy: TimelinePolicy | None = None,
+        timezone: str = "Asia/Shanghai",
         records_storage_path: str | Path | None = None,
     ) -> None:
         if (
@@ -85,7 +86,7 @@ class SQLiteStore:
         ):
             raise ValueError("max_event_bytes must be positive")
         self.max_event_bytes = max_event_bytes
-        self.timeline_policy = timeline_policy or TimelinePolicy()
+        self.timezone = timezone
         self._clock = clock or utc_now
         self._closed = False
         self._connection = sqlite3.connect(str(path), isolation_level=None, timeout=5)
@@ -103,7 +104,6 @@ class SQLiteStore:
             self.devices = DeviceStore(self)
             self.timeline = TimelineStore(self)
             self.perception_agent = PerceptionAgentStore(self)
-            self.slices = SliceStore(self)
             self.sessions = SessionStore(self)
             self.history = HistoryStore(self)
             self.chat_files = ChatFileStore(self)
@@ -156,18 +156,10 @@ class SQLiteStore:
 
     def _register_device(self, device: Device) -> None:
         existing = self._connection.execute(
-            "SELECT user_id,data FROM devices WHERE device_id=?", (device.device_id,)
+            "SELECT user_id FROM devices WHERE device_id=?", (device.device_id,)
         ).fetchone()
         if existing is not None and existing["user_id"] != device.user_id:
             raise EventError("A device cannot change its owner")
-        if existing and "slice" not in device.allowed_layers:
-            previous = Device.model_validate_json(existing["data"])
-            if "slice" in previous.allowed_layers:
-                self._connection.execute(
-                    "DELETE FROM slice_processing WHERE item_id IS NULL AND frame_done=0 "
-                    "AND event_id IN (SELECT event_id FROM receipts WHERE device_id=?)",
-                    (device.device_id,),
-                )
         self._connection.execute(
             "INSERT INTO devices(device_id,user_id,data) VALUES(?,?,?) "
             "ON CONFLICT(device_id) DO UPDATE SET data=excluded.data",
@@ -287,8 +279,6 @@ class SQLiteStore:
         """Append an already validated event within the caller's write transaction."""
         if event.layer == "record":
             raise EventError("Historical records require the dedicated record batch ingress")
-        if event.type == "slice.image":
-            ScreenshotContext.model_validate(event.payload.get("capture"))
         fingerprint = event_fingerprint(event)
         device = self.get_device(event.device_id)
         if event.layer not in device.allowed_layers:
@@ -420,9 +410,30 @@ class SQLiteStore:
                 )
         elif record.layer == "perception":
             state_key, value = record.payload.get("state_key"), record.payload.get("value")
-            reason: str | None = mobile_usage_filter_reason(state_key, value)
             raw_location = state_key == LOCATION_STATE_KEY
-            projected = reason is None and not raw_location and self._project_state(record)
+            if raw_location:
+                try:
+                    LocationFix.model_validate(value)
+                except ValidationError:
+                    raise EventError("Invalid mobile location fix") from None
+            if self.perception_agent.before_trigger(record.user_id, record.occurred_at):
+                for stage in ("image_recognition", "audio_transcription"):
+                    if record.payload.get(stage) in ("pending", "awaiting_model", "retrying"):
+                        record.payload[stage] = "filtered"
+                self._connection.execute(
+                    "UPDATE perception_events SET filter_reason='before_perception_trigger',data=? "
+                    "WHERE event_id=?",
+                    (record.model_dump_json(), record.event_id),
+                )
+                return Receipt(event=record, duplicate=False)
+            reason: str | None = mobile_usage_filter_reason(state_key, value)
+            raw_audio = state_key == AUDIO_RECORDING_STATE_KEY
+            projected = (
+                reason is None
+                and not raw_location
+                and not raw_audio
+                and self._project_state(record)
+            )
             if is_purin_activity(state_key, value):
                 reason = "purin_app"
             if reason:
@@ -453,11 +464,13 @@ class SQLiteStore:
                     "INSERT INTO desktop_vision_queue(event_id,frame_index) VALUES(?,?)",
                     ((record.event_id, i) for i in range(len(frames))),
                 )
-            if raw_location:
-                try:
-                    LocationFix.model_validate(value)
-                except ValidationError:
-                    raise EventError("Invalid mobile location fix") from None
+            if raw_audio:
+                AudioSegmentData.model_validate(value)
+                self._connection.execute(
+                    "INSERT INTO perception_audio_queue(event_id) VALUES(?)",
+                    (record.event_id,),
+                )
+            elif raw_location:
                 self._connection.execute(
                     "INSERT INTO mobile_location_queue(event_id,project) VALUES(?,?)",
                     (record.event_id, 1),
@@ -467,11 +480,80 @@ class SQLiteStore:
                     perception_activity(record), source_seq=record.source_seq
                 )
                 return Receipt(event=record, duplicate=False, perception_changed=changed)
-        elif record.layer == "slice":
-            self._connection.execute(
-                "INSERT INTO slice_processing(event_id) VALUES(?)", (record.event_id,)
-            )
         return Receipt(event=record, duplicate=False, job_id=job_id)
+
+    def next_perception_audio(self) -> tuple[EventRecord, int] | None:
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT event_id,attempts FROM perception_audio_queue WHERE retry_at<=? "
+            "ORDER BY retry_at,rowid LIMIT 1",
+            (self._now().timestamp(),),
+        ).fetchone()
+        return (self.get_event(row[0]), int(row[1])) if row is not None else None
+
+    def retry_perception_audio(self, event_id: str, error_type: str, delay: float) -> None:
+        with self._transaction():
+            if self._connection.execute(
+                "UPDATE perception_audio_queue SET attempts=attempts+1,error_type=?,retry_at=? "
+                "WHERE event_id=?",
+                (error_type, self._now().timestamp() + delay, event_id),
+            ).rowcount:
+                self._connection.execute(
+                    "UPDATE perception_events SET "
+                    "data=json_set(data,'$.payload.audio_transcription','retrying') "
+                    "WHERE event_id=?",
+                    (event_id,),
+                )
+
+    def finish_perception_audio(self, event_id: str, transcript: str) -> bool:
+        with self._transaction():
+            if not self._connection.execute(
+                "DELETE FROM perception_audio_queue WHERE event_id=?",
+                (event_id,),
+            ).rowcount:
+                return False
+            event = self.get_event(event_id)
+            cleaned = transcript.strip()
+            event.payload["transcript"] = cleaned
+            event.payload["audio_transcription"] = "ready"
+            filter_reason = None if cleaned else "audio_empty"
+            self._connection.execute(
+                "UPDATE perception_events SET data=?,filter_reason=? WHERE event_id=?",
+                (event.model_dump_json(), filter_reason, event_id),
+            )
+            if not cleaned:
+                return False
+            return self.timeline._project_activity(
+                audio_recording_activity(event, cleaned, known_at=self._now()),
+                source_seq=event.source_seq,
+            )
+
+    def perception_audio_status(
+        self, event_id: str, *, user_id: str | None = None
+    ) -> dict[str, Any]:
+        row = self._connection.execute(
+            "SELECT json_extract(e.data,'$.payload.audio_transcription') AS status,"
+            "json_extract(e.data,'$.payload.transcript') AS transcript,e.filter_reason,"
+            "q.attempts,q.error_type FROM perception_events e "
+            "LEFT JOIN perception_audio_queue q ON q.event_id=e.event_id "
+            "WHERE e.event_id=? AND (? IS NULL OR e.user_id=?) "
+            "AND json_extract(e.data,'$.payload.state_key')=?",
+            (event_id, user_id, user_id, AUDIO_RECORDING_STATE_KEY),
+        ).fetchone()
+        if row is None:
+            raise EventError("Event is not an audio recording perception")
+        if row["attempts"] is not None:
+            status = "retrying" if row["attempts"] else "pending"
+        else:
+            status = "filtered" if row["status"] == "filtered" else "ready"
+        return {
+            "event_id": event_id,
+            "status": status,
+            "attempts": row["attempts"] or 0,
+            "error_type": row["error_type"],
+            "transcript": row["transcript"] if status == "ready" else None,
+            **({"filter_reason": row["filter_reason"]} if status == "filtered" else {}),
+        }
 
     def next_mobile_location(self) -> EventRecord | None:
         while row := self._connection.execute(
@@ -531,7 +613,7 @@ class SQLiteStore:
             return False
 
     def _project_state(self, event: EventRecord) -> bool:
-        subject = event.payload.get("subject")
+        subject = perception_subject(event)
         key = event.payload.get("state_key")
         if not isinstance(subject, str) or not isinstance(key, str) or not subject or not key:
             return True

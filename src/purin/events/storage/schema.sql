@@ -26,7 +26,6 @@ CREATE TABLE activity_heads (
 CREATE TABLE activity_items (
     seq INTEGER PRIMARY KEY,
     activity_id TEXT UNIQUE NOT NULL,
-    after_receipt INTEGER NOT NULL,
     user_id TEXT NOT NULL,
     activity_key TEXT NOT NULL,
     occurred_at REAL NOT NULL,
@@ -39,18 +38,71 @@ CREATE INDEX activity_timeline ON activity_items(user_id,occurred_at,seq);
 
 CREATE INDEX activity_user_seq ON activity_items(user_id,seq);
 
-CREATE INDEX device_observations ON activity_heads(user_id,occurred_at DESC)
-    WHERE json_extract(activity_key,'$[0]')='perception';
+CREATE INDEX canonical_activity_versions ON activity_items(user_id,activity_key,seq)
+    WHERE canonical_change;
 
-CREATE TABLE audio_transcripts (
-    event_id TEXT PRIMARY KEY REFERENCES slice_events(event_id),
-    text TEXT NOT NULL,
-    created_at REAL NOT NULL,
-    user_id TEXT,
-    conversation_id TEXT
+CREATE TABLE activity_projections (
+    activity_seq INTEGER PRIMARY KEY REFERENCES activity_items(seq),
+    dwell_threshold INTEGER DEFAULT 3,
+    deduct_short INTEGER NOT NULL DEFAULT 0,
+    perception_tokens INTEGER,
+    perception_line TEXT,
+    raw_points INTEGER NOT NULL DEFAULT 0,
+    is_urgent INTEGER NOT NULL DEFAULT 0,
+    credited_points INTEGER,
+    applied_batch_cap INTEGER
 );
 
-CREATE INDEX transcript_history ON audio_transcripts(user_id,conversation_id,CAST(ROUND(created_at*1000) AS INTEGER));
+CREATE TABLE agent_runs (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    agent TEXT NOT NULL CHECK(agent IN ('perception','memory')),
+    channel TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL DEFAULT 'running'
+        CHECK(status IN ('running','completed','failed','cancelled','deferred')),
+    error TEXT,
+    batch_key TEXT
+);
+
+CREATE INDEX agent_run_history ON agent_runs(user_id,agent,id);
+
+CREATE INDEX agent_run_batch ON agent_runs(user_id,agent,channel,batch_key)
+    WHERE batch_key IS NOT NULL;
+
+CREATE INDEX perception_run_timeline ON agent_runs(
+    user_id, CAST(ROUND((julianday(started_at)-2440587.5)*86400000) AS INTEGER), id
+) WHERE agent='perception';
+
+CREATE TABLE agent_run_messages (
+    run_id INTEGER NOT NULL REFERENCES agent_runs(id),
+    seq INTEGER NOT NULL,
+    occurred_at TEXT NOT NULL,
+    message TEXT NOT NULL,
+    PRIMARY KEY(run_id,seq)
+) WITHOUT ROWID;
+
+CREATE TABLE agent_tool_receipts (
+    id INTEGER PRIMARY KEY,
+    origin_run_id INTEGER NOT NULL REFERENCES agent_runs(id),
+    delivered_to INTEGER REFERENCES agent_runs(id),
+    content TEXT NOT NULL,
+    first_reader INTEGER REFERENCES agent_runs(id)
+);
+
+CREATE INDEX agent_tool_receipts_pending ON agent_tool_receipts(origin_run_id,id)
+    WHERE delivered_to IS NULL;
+
+CREATE TABLE background_action_calls (
+    run_id INTEGER NOT NULL REFERENCES agent_runs(id),
+    call_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    occurrence INTEGER NOT NULL,
+    resource_id TEXT NOT NULL,
+    PRIMARY KEY(run_id,call_id),
+    UNIQUE(run_id,fingerprint,occurrence)
+) WITHOUT ROWID;
 
 CREATE TABLE chat_documents (
     user_id TEXT,
@@ -211,9 +263,6 @@ CREATE INDEX dispatch_coalesce ON dispatch_jobs(conversation_id,coalesce_key)
 
 CREATE INDEX dispatch_run ON dispatch_jobs(run_id,seq);
 
-CREATE INDEX profile_busy ON dispatch_jobs(user_id)
-    WHERE status='running' OR (status='queued' AND wake_policy!='piggyback');
-
 CREATE TABLE holiday_cn_years (
     year INTEGER PRIMARY KEY,
     checked_at REAL NOT NULL,
@@ -226,6 +275,13 @@ CREATE TABLE http_device_credentials (
     digest BLOB
 );
 
+CREATE TABLE memory_diary_finalizations (
+    user_id TEXT NOT NULL,
+    batch_key TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    PRIMARY KEY(user_id,batch_key)
+) WITHOUT ROWID;
+
 CREATE TABLE memory_schedules (
     user_id TEXT PRIMARY KEY,
     interval_days INTEGER NOT NULL,
@@ -233,34 +289,6 @@ CREATE TABLE memory_schedules (
     next_date TEXT NOT NULL,
     timezone TEXT
 );
-
-CREATE TABLE merged_context_writes (
-    room TEXT NOT NULL,
-    history_seq INTEGER NOT NULL REFERENCES session_history(seq),
-    slot INTEGER NOT NULL,
-    at INTEGER NOT NULL,
-    original TEXT NOT NULL,
-    covered_from TEXT,
-    covered_until TEXT,
-    PRIMARY KEY(history_seq,slot)
-);
-
-CREATE INDEX merged_write_order ON merged_context_writes(room,at,history_seq,slot);
-
-CREATE TABLE merged_entries (
-    room TEXT NOT NULL,
-    seq INTEGER NOT NULL REFERENCES activity_items(seq),
-    at INTEGER NOT NULL,
-    layer TEXT NOT NULL,
-    slice_key TEXT,
-    line TEXT NOT NULL,
-    tokens INTEGER NOT NULL,
-    PRIMARY KEY(room,seq)
-);
-
-CREATE INDEX merged_order ON merged_entries(room,at,seq);
-
-CREATE UNIQUE INDEX merged_slice ON merged_entries(room,slice_key) WHERE slice_key IS NOT NULL;
 
 CREATE TABLE mobile_location_queue (
     seq INTEGER PRIMARY KEY,
@@ -327,12 +355,30 @@ CREATE INDEX outputs_job ON outputs(job_id);
 
 CREATE TABLE perception_agent_state (
     user_id TEXT PRIMARY KEY,
+    trigger_cutoff_utc TEXT NOT NULL DEFAULT '',
+    bucket_start_seq INTEGER NOT NULL DEFAULT 0 CHECK(bucket_start_seq >= 0),
+    active_threshold INTEGER CHECK(active_threshold > 0),
     processed_seq INTEGER NOT NULL DEFAULT 0 CHECK(processed_seq >= 0),
     scored_seq INTEGER NOT NULL DEFAULT 0 CHECK(scored_seq >= 0),
     bucket_score INTEGER NOT NULL DEFAULT 0 CHECK(bucket_score >= 0),
     urgent_pending INTEGER NOT NULL DEFAULT 0 CHECK(urgent_pending IN (0,1)),
     pending_since REAL,
     last_run_at REAL
+);
+
+CREATE TABLE perception_audio_queue (
+    event_id TEXT PRIMARY KEY REFERENCES perception_events(event_id),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error_type TEXT,
+    retry_at REAL NOT NULL DEFAULT 0
+);
+
+CREATE INDEX perception_audio_due ON perception_audio_queue(retry_at);
+
+CREATE TABLE perception_daily_publications (
+    user_id TEXT PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES agent_runs(id),
+    document TEXT NOT NULL
 );
 
 CREATE TABLE perception_events (
@@ -349,6 +395,28 @@ CREATE INDEX mapped_mobile_location ON perception_events(user_id,conversation_id
 CREATE INDEX perception_events_scope ON perception_events(user_id,conversation_id,seq);
 
 CREATE INDEX perception_history_time ON perception_events(user_id,conversation_id,CAST(ROUND((julianday(json_extract(data,'$.occurred_at'))-2440587.5)*86400000) AS INTEGER),seq);
+
+CREATE TABLE perception_run_reads (
+    run_id INTEGER NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+    activity_seq INTEGER NOT NULL REFERENCES activity_items(seq),
+    via TEXT NOT NULL CHECK(via IN ('batch','tool')),
+    text TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY(run_id,activity_seq,via)
+) WITHOUT ROWID;
+
+CREATE TABLE perception_run_triggers (
+    run_id INTEGER PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE,
+    bucket_score INTEGER NOT NULL,
+    threshold INTEGER NOT NULL,
+    is_continuation INTEGER NOT NULL DEFAULT 0,
+    after_seq INTEGER NOT NULL,
+    through_seq INTEGER NOT NULL CHECK(through_seq > after_seq),
+    anchor_seq INTEGER REFERENCES activity_items(seq)
+);
+
+CREATE INDEX perception_trigger_anchor ON perception_run_triggers(anchor_seq,run_id)
+    WHERE is_continuation=0;
 
 CREATE TABLE perception_state (
     user_id TEXT NOT NULL,
@@ -418,6 +486,7 @@ CREATE TABLE record_items (
     attempts INTEGER NOT NULL DEFAULT 0,
     error TEXT,
     processed_at TEXT,
+    retry_group TEXT,
     CHECK((payload_json IS NULL)!=(payload_path IS NULL)),
     UNIQUE(user_id,record_type,source_name,dedup_key,content_sha256)
 );
@@ -425,6 +494,9 @@ CREATE TABLE record_items (
 CREATE INDEX record_external ON record_items(user_id,record_type,source_name,external_id) WHERE external_id IS NOT NULL;
 
 CREATE INDEX record_pending ON record_items(user_id,status,occurred_at,item_id);
+
+CREATE INDEX record_retry_groups ON record_items(user_id,retry_group)
+    WHERE retry_group IS NOT NULL AND status='pending';
 
 CREATE INDEX record_timeline ON record_items(user_id,occurred_at DESC,item_id DESC);
 
@@ -479,6 +551,8 @@ CREATE TABLE scheduled_notifications (
     targets TEXT NOT NULL,
     expires_at TEXT,
     status TEXT NOT NULL DEFAULT 'scheduled',
+    tool_run_id TEXT,
+    tool_call_id TEXT,
     UNIQUE(user_id,conversation_id,request_key)
 );
 
@@ -503,43 +577,10 @@ CREATE INDEX schedules_calendar ON schedules(user_id,conversation_id,trigger_at,
 
 CREATE INDEX schedules_due ON schedules(trigger_at,id) WHERE triggered_at IS NULL;
 
-CREATE TABLE screenshot_frames (
-    event_id TEXT PRIMARY KEY REFERENCES slice_events(event_id),
-    group_id TEXT NOT NULL REFERENCES screenshot_groups(group_id),
-    item_id TEXT REFERENCES slice_stream(item_id),
-    occurred_at REAL NOT NULL,
-    fact TEXT NOT NULL
+CREATE TABLE session_context_failures (
+    run_id TEXT PRIMARY KEY REFERENCES dispatch_jobs(job_id),
+    read_prefix INTEGER NOT NULL CHECK(read_prefix >= 0)
 );
-
-CREATE INDEX screenshot_frame_group ON screenshot_frames(group_id,occurred_at);
-
-CREATE INDEX screenshot_frame_item ON screenshot_frames(item_id) WHERE item_id IS NOT NULL;
-
-CREATE TABLE screenshot_groups (
-    group_id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    conversation_scope TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    source_id TEXT NOT NULL,
-    platform TEXT NOT NULL,
-    app TEXT NOT NULL,
-    title TEXT NOT NULL,
-    context_key TEXT NOT NULL,
-    day TEXT NOT NULL,
-    subject TEXT NOT NULL,
-    started_at REAL NOT NULL,
-    last_at REAL NOT NULL,
-    frame_count INTEGER NOT NULL,
-    change_count INTEGER NOT NULL,
-    latest_fact TEXT NOT NULL,
-    last_event TEXT NOT NULL,
-    digest TEXT NOT NULL,
-    facts TEXT NOT NULL,
-    regions TEXT NOT NULL,
-    match_digest_only INTEGER NOT NULL
-);
-
-CREATE INDEX screenshot_group_history ON screenshot_groups(user_id,conversation_scope,CAST(ROUND(started_at*1000) AS INTEGER));
 
 CREATE TABLE session_history (
     seq INTEGER PRIMARY KEY,
@@ -556,68 +597,6 @@ CREATE TABLE session_model_state (
     summarized_messages INTEGER NOT NULL DEFAULT 0 CHECK(summarized_messages BETWEEN 0 AND read_count),
     prefix_digest TEXT NOT NULL DEFAULT '',
     compactions INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE slice_events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id TEXT UNIQUE NOT NULL REFERENCES receipts(event_id),
-    user_id TEXT NOT NULL,
-    conversation_id TEXT,
-    data TEXT NOT NULL
-);
-
-CREATE INDEX screenshot_preceding ON slice_events(user_id,IFNULL(conversation_id,''),json_extract(data,'$.device_id'),json_extract(data,'$.source_id'),seq) WHERE json_type(data,'$.payload.capture')='object';
-
-CREATE INDEX slice_events_scope ON slice_events(user_id,conversation_id,seq);
-
-CREATE INDEX slice_history_time ON slice_events(user_id,conversation_id,CAST(ROUND((julianday(json_extract(data,'$.occurred_at'))-2440587.5)*86400000) AS INTEGER),seq);
-
-CREATE TABLE slice_processing (
-    event_id TEXT PRIMARY KEY REFERENCES slice_events(event_id),
-    item_id TEXT REFERENCES slice_stream(item_id),
-    attempts INTEGER NOT NULL DEFAULT 0,
-    error_type TEXT,
-    retry_at REAL,
-    frame_done INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE INDEX slice_processing_pending ON slice_processing(item_id,retry_at);
-
-CREATE INDEX slice_waiting ON slice_processing(retry_at,event_id) WHERE item_id IS NULL AND frame_done=0;
-
-CREATE TABLE slice_revisions (
-    previous_id TEXT PRIMARY KEY REFERENCES slice_stream(item_id),
-    replacement_id TEXT UNIQUE NOT NULL REFERENCES slice_stream(item_id),
-    known_at REAL NOT NULL
-);
-
-CREATE TABLE slice_stream (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    item_id TEXT UNIQUE NOT NULL,
-    user_id TEXT NOT NULL,
-    conversation_scope TEXT NOT NULL,
-    day TEXT NOT NULL,
-    timezone TEXT NOT NULL,
-    started_at REAL NOT NULL,
-    ended_at REAL NOT NULL,
-    created_at REAL NOT NULL,
-    data TEXT NOT NULL
-);
-
-CREATE INDEX slice_stream_scope ON slice_stream(user_id,day,timezone,conversation_scope,ended_at);
-
-CREATE INDEX slice_summary_history ON slice_stream(user_id,conversation_scope,CAST(ROUND(created_at*1000) AS INTEGER),seq);
-
-CREATE TABLE timeline_delivery_heads (
-    conversation_id TEXT PRIMARY KEY,
-    max_at REAL NOT NULL
-);
-
-CREATE TABLE timeline_input_times (
-    run_id TEXT NOT NULL REFERENCES dispatch_jobs(job_id),
-    input_index INTEGER NOT NULL,
-    written_at TEXT NOT NULL,
-    PRIMARY KEY(run_id,input_index)
 );
 
 CREATE TABLE tool_batch_calls (

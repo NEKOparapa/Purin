@@ -26,9 +26,12 @@ from purin.events.core.perception_rules import (
 )
 from purin.events.core.types import Identifier
 from purin.events.ingress import EventGateway
-from purin.events.slices.image import MAX_IMAGE_BYTES
-from purin.interfaces.image import validate_jpeg
-from purin.interfaces.media_file import desktop_frame_directory, save_media
+from purin.interfaces.media_file import (
+    MAX_IMAGE_BYTES,
+    desktop_frame_directory,
+    save_media,
+    validate_jpeg,
+)
 
 _MAX_BASE64 = 4 * ((MAX_IMAGE_BYTES + 2) // 3)
 _MAX_REQUEST = 4 * _MAX_BASE64 + 256 * 1024
@@ -456,7 +459,11 @@ class DesktopWindowUploads:
                 occurred_at=datetime.fromisoformat(span.occurred_at),
                 correlation_id=fingerprint,
             )
-            self.wake.set()
+            if (
+                not receipt.duplicate
+                and receipt.event.payload.get("image_recognition") == "pending"
+            ):
+                self.wake.set()
         except DuplicateEventError:
             raced = self._receipt(binding, span, fingerprint, frames)
             if raced is not None:

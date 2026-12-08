@@ -31,7 +31,6 @@ class EventGateway:
         self.conversation = ConversationIngress(self)
         self.notification = NotificationIngress(self)
         self.perception = PerceptionIngress(self)
-        self.slice = SliceIngress(self)
         self.record = RecordIngress(self)
 
     def register_device(self, device: Device) -> None:
@@ -198,7 +197,7 @@ class ConversationEndpoint(DeviceEndpoint):
 
 
 class PerceptionEndpoint(DeviceEndpoint):
-    """接收上游处理好的状态或活动事件，不处理原始媒体流。"""
+    """接收设备状态、活动或已落盘的音频分段引用。"""
 
     async def observe(
         self,
@@ -211,7 +210,7 @@ class PerceptionEndpoint(DeviceEndpoint):
         occurred_at: datetime | None = None,
         source_seq: int | None = None,
     ) -> Receipt:
-        payload = {
+        payload: dict[str, Any] = {
             "subject": f"device:{self.device_id}" if subject is None else subject,
             "state_key": state_key,
             "value": value,
@@ -221,6 +220,27 @@ class PerceptionEndpoint(DeviceEndpoint):
         return await self.publish(
             "state.observed",
             payload,
+            producer_event_id=producer_event_id,
+            occurred_at=occurred_at,
+            source_seq=source_seq,
+        )
+
+    async def observe_audio(
+        self,
+        audio: dict[str, Any],
+        *,
+        producer_event_id: str | None = None,
+        occurred_at: datetime | None = None,
+        source_seq: int | None = None,
+    ) -> Receipt:
+        return await self.publish(
+            "state.observed",
+            {
+                "subject": f"device:{self.device_id}",
+                "state_key": "audio.recording",
+                "value": audio,
+                "audio_transcription": "pending",
+            },
             producer_event_id=producer_event_id,
             occurred_at=occurred_at,
             source_seq=source_seq,
@@ -241,68 +261,6 @@ class ConversationIngress:
             conversation_id=conversation_id,
             source_id=source_id,
             reply_device_id=device_id,
-        )
-
-
-class SliceEndpoint(DeviceEndpoint):
-    """接收文字切片或已经落盘的音频引用，原始资料在压缩前保留。"""
-
-    async def record_audio(
-        self,
-        audio: dict[str, Any],
-        *,
-        producer_event_id: str | None = None,
-        occurred_at: datetime | None = None,
-        source_seq: int | None = None,
-    ) -> Receipt:
-        return await self.publish(
-            "slice.audio",
-            {"audio": audio},
-            producer_event_id=producer_event_id,
-            occurred_at=occurred_at,
-            source_seq=source_seq,
-        )
-
-    async def record(
-        self,
-        text: str,
-        *,
-        producer_event_id: str | None = None,
-        occurred_at: datetime | None = None,
-        source_seq: int | None = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> Receipt:
-        payload: dict[str, Any] = {"text": text}
-        if metadata is not None:
-            payload["metadata"] = metadata
-        return await self.publish(
-            "slice.recorded",
-            payload,
-            producer_event_id=producer_event_id,
-            occurred_at=occurred_at,
-            source_seq=source_seq,
-        )
-
-
-class SliceIngress:
-    """将多个设备和来源接入切片层，不产生主 Agent 执行任务。"""
-
-    def __init__(self, gateway: EventGateway) -> None:
-        self.gateway = gateway
-
-    def connect(
-        self,
-        device_id: str,
-        *,
-        conversation_id: str | None = None,
-        source_id: str = "default",
-    ) -> SliceEndpoint:
-        return SliceEndpoint(
-            self.gateway,
-            device_id,
-            "slice",
-            conversation_id=conversation_id,
-            source_id=source_id,
         )
 
 

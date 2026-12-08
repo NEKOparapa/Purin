@@ -1,4 +1,4 @@
-"""设备感知、音频、图像和文字切片。"""
+"""多端设备状态、窗口/应用停留与录音感知采集入口。"""
 
 import json
 from collections.abc import Awaitable
@@ -10,11 +10,12 @@ from pydantic import AwareDatetime, JsonValue, field_validator
 
 from purin.config.models import HTTPDeviceBinding
 from purin.events.core import DuplicateEventError, EventError, Receipt
+from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY
 from purin.events.core.desktop import WINDOW_SPAN_STATE_KEY
 from purin.events.ingress import EventGateway
 from purin.interfaces.desktop_window import DIGEST_PREFIX, DesktopSpan
 
-from .common import HTTP_INTERFACE, ClientId, HTTPError, HTTPInput, NonblankText, read_input
+from .common import HTTP_INTERFACE, ClientId, HTTPError, HTTPInput, read_input
 
 routes = web.RouteTableDef()
 
@@ -41,26 +42,13 @@ class _DesktopPerceptionInput(_CaptureInput):
     value: DesktopSpan
 
 
-class _SliceInput(_CaptureInput):
-    text: NonblankText
-    metadata: dict[str, JsonValue] | None = None
-
-
-def _slice_binding(request: web.Request) -> HTTPDeviceBinding:
-    interface = request.app[HTTP_INTERFACE]
-    binding = interface.authenticate(request)
-    if binding.is_desktop:
-        raise HTTPError(410, "desktop_slice_removed")
-    return binding
-
-
 @routes.post("/v1/perceptions")
 async def perception(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     binding = interface.authenticate(request)
     data = await read_input(request, _PerceptionInput, "invalid_perception")
-    if data.state_key in {"desktop.activity", "browser.page"} and binding.is_desktop:
-        raise HTTPError(410, "desktop_observation_removed")
+    if data.state_key == AUDIO_RECORDING_STATE_KEY:
+        raise HTTPError(400, "event_rejected")
     return await _activity_receipt(_observe(interface.gateway, binding, data))
 
 
@@ -115,9 +103,7 @@ async def _observe(
                 and isinstance(data.value, dict)
                 and "device_name" not in data.value
             ):
-                base.pop(
-                    "device_name", None
-                )  # May have been supplied by the paired-device profile.
+                base.pop("device_name", None)
             if json.dumps(data.value, sort_keys=True) != json.dumps(base, sort_keys=True):
                 raise
             return Receipt(event=old, duplicate=True)
@@ -136,24 +122,6 @@ async def _activity_receipt(submission: Awaitable[Receipt]) -> web.Response:
     )
 
 
-@routes.post("/v1/slices")
-async def text_slice(request: web.Request) -> web.Response:
-    interface = request.app[HTTP_INTERFACE]
-    binding = _slice_binding(request)
-    data = await read_input(request, _SliceInput, "invalid_slice")
-    endpoint = interface.gateway.slice.connect(
-        binding.device_id, conversation_id=binding.conversation_id
-    )
-    return await _activity_receipt(
-        endpoint.record(
-            data.text,
-            producer_event_id=data.event_id,
-            occurred_at=data.occurred_at,
-            metadata=data.metadata,
-        )
-    )
-
-
 @routes.post("/v1/perceptions/desktop-window/batches")
 @routes.post("/v1/perceptions/desktop-window")
 @routes.post("/v1/perceptions/mobile-app")
@@ -162,34 +130,30 @@ async def desktop_window(request: web.Request) -> web.Response:
     return await interface.desktop_windows.submit(request, interface.authenticate(request))
 
 
-@routes.post("/v1/audio/slices")
+@routes.post("/v1/perceptions/audio")
 async def audio_submit(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
-    return await interface.audio.submit(request, _slice_binding(request))
+    binding = interface.authenticate(request)
+    if binding.device_type != "esp32":
+        raise HTTPError(403, "audio_device_forbidden")
+    return await interface.audio.submit(request, binding)
 
 
-@routes.post("/v1/image/slices")
-async def image_submit(request: web.Request) -> web.Response:
+@routes.get("/v1/perceptions/audio/{event_id}")
+async def audio_status(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
-    return await interface.images.submit(request, _slice_binding(request))
-
-
-@routes.get("/v1/audio/slices/{event_id}")
-@routes.get("/v1/image/slices/{event_id}")
-async def media_status(request: web.Request) -> web.Response:
-    interface = request.app[HTTP_INTERFACE]
-    binding = _slice_binding(request)
+    binding = interface.authenticate(request)
     event_id = request.match_info["event_id"]
     try:
         event = interface.gateway.store.get_event(event_id, user_id=binding.user_id)
     except EventError:
         raise HTTPError(404, "not_found") from None
-    expected = "slice.audio" if request.path.startswith("/v1/audio/") else "slice.image"
     if (
-        event.type != expected
+        event.layer != "perception"
+        or event.payload.get("state_key") != AUDIO_RECORDING_STATE_KEY
         or event.device_id != binding.device_id
         or event.conversation_id != binding.conversation_id
     ):
         raise HTTPError(404, "not_found")
-    status = interface.gateway.store.slices.get_slice_status(event_id, user_id=binding.user_id)
-    return web.json_response(status.model_dump(mode="json"))
+    status = interface.gateway.store.perception_audio_status(event_id, user_id=binding.user_id)
+    return web.json_response(status)

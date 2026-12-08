@@ -1,9 +1,10 @@
-"""活动投影和会话合并时间线。"""
+"""设备感知活动投影与积分计算。"""
 
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from purin.events.core.activity import (
+    AUDIO_RECORDING_STATE_KEY,
     ActivityItem,
     timeline_line,
 )
@@ -13,10 +14,8 @@ from purin.events.core.perception_rules import (
 )
 from purin.events.core.perception_tokens import count_tokens
 from purin.events.core.presentation import body_value, timestamp_text
-from purin.events.storage import merged_timeline
-from purin.events.storage.codec import (
-    encode_json,
-)
+from purin.events.core.salience import score_activity_item
+from purin.events.storage.codec import encode_json
 
 if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
@@ -32,7 +31,7 @@ class TimelineStore:
         *,
         source_seq: int | None = None,
     ) -> bool:
-        """在事务内投影活动，并返回是否新增了感知 Agent 可读的变化。"""
+        """在事务内投影感知活动，并返回是否新增了感知 Agent 可读的变化。"""
         content = encode_json(body_value(item.content))
         if item.valid_until is not None:
             content = encode_json([body_value(item.content), timestamp_text(item.valid_until)])
@@ -42,7 +41,7 @@ class TimelineStore:
             (item.user_id, item.activity_key),
         ).fetchone()
         instant = item.occurred_at.timestamp()
-        if head is not None and item.kind == "perception":
+        if head is not None:
             if source_seq is not None and head["source_seq"] is not None:
                 if source_seq <= head["source_seq"]:
                     return False
@@ -87,28 +86,33 @@ class TimelineStore:
                 (conversation, cursor.lastrowid, item.activity_key),
             )
         assert cursor.lastrowid is not None
-        if item.kind == "perception":
-            line, threshold, deduct_short = self._perception_line(item)
+        line, threshold, deduct_short = self._perception_line(item)
+        if changed and line.strip():
+            raw_points, is_urgent = score_activity_item(item)
+            credited_points = 0 if raw_points == 0 else None
         else:
-            line, threshold, deduct_short = timeline_line(item), SHORT_DWELL_SECONDS, True
+            raw_points, is_urgent, credited_points = 0, False, 0
         self._store._connection.execute(
-            "INSERT INTO activity_projections(activity_seq,is_slice,dwell_threshold,deduct_short,"
-            "perception_tokens,perception_line) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO activity_projections(activity_seq,dwell_threshold,deduct_short,"
+            "perception_tokens,perception_line,raw_points,is_urgent,credited_points) "
+            "VALUES(?,?,?,?,?,?,?,?)",
             (
                 cursor.lastrowid,
-                item.kind == "slice",
                 threshold,
                 deduct_short,
                 count_tokens(line),
-                line if item.kind == "perception" else None,
+                line,
+                raw_points,
+                int(is_urgent),
+                credited_points,
             ),
         )
-        for target in targets:
-            room = target["conversation_id"]
-            merged_timeline.add(self._store._connection, room, cursor.lastrowid, item, line)
-        return changed
+        return changed and bool(line.strip())
 
     def _perception_line(self, item: ActivityItem) -> tuple[str, int, bool]:
+        zone = ZoneInfo(self._store.timezone)
+        if item.event_type == AUDIO_RECORDING_STATE_KEY:
+            return timeline_line(item, zone=zone), SHORT_DWELL_SECONDS, True
         source = (
             self._store.get_event(item.source_event_ids[0])
             if item.event_type == "desktop.visual" and isinstance(item.content, str)
@@ -130,7 +134,7 @@ class TimelineStore:
             source,
             threshold=threshold,
             deduct_short=deduct_short,
-            zone=ZoneInfo(self._store.timeline_policy.timezone),
+            zone=zone,
         )
         return line, threshold, deduct_short
 

@@ -12,18 +12,19 @@ from typing import TYPE_CHECKING, Self
 
 from aiohttp import web
 
+from purin.agent import Model
 from purin.config.models import (
     DEVICE_PLATFORM_TYPES,
-    AudioSliceSettings,
+    AudioPerceptionSettings,
     HTTPDeviceBinding,
     HTTPSettings,
-    ImageSliceSettings,
+    ImagePerceptionSettings,
 )
+from purin.events.asr import DeepSeekASR
+from purin.events.core.salience import BUCKET_THRESHOLD
 from purin.events.ingress import EventGateway
 from purin.events.integrations.connectors import ConnectorManager
 from purin.events.integrations.devices import DeviceCapabilities
-from purin.events.slices.asr import DeepSeekASR
-from purin.events.slices.image import ImageSliceProcessor
 from purin.events.storage.repositories.devices import DeviceIdentityConflict
 from purin.interfaces.audio import AudioUploadError, AudioUploads
 from purin.interfaces.desktop_window import DesktopWindowUploads
@@ -47,7 +48,6 @@ from purin.interfaces.http_routes.common import HTTP_INTERFACE, HTTPError
 from purin.interfaces.http_routes.common import key_transport_allowed as _key_transport_allowed
 from purin.interfaces.http_routes.terminal_tools import ClaimInput as ClaimInput
 from purin.interfaces.http_routes.terminal_tools import ResultInput as ResultInput
-from purin.interfaces.image import ImageUploads
 from purin.interfaces.photon import MobileGeocoder
 from purin.logging import get_logger
 from purin.memory import MemoryVault
@@ -73,9 +73,11 @@ class HTTPInterface:
         *,
         api_keys: "APIKeyRegistry | None" = None,
         environ: Mapping[str, str] | None = None,
-        audio_settings: AudioSliceSettings | None = None,
-        image_settings: ImageSliceSettings | None = None,
-        desktop_vision: ImageSliceProcessor | None = None,
+        audio_settings: AudioPerceptionSettings | None = None,
+        image_settings: ImagePerceptionSettings | None = None,
+        image_model: Model | None = None,
+        retry_delay: float = 5.0,
+        bucket_threshold: int = BUCKET_THRESHOLD,
         memory_vaults: Mapping[str, MemoryVault] | None = None,
         agent_architecture: "AgentArchitecture | None" = None,
         base_dir: str | Path = ".",
@@ -86,30 +88,43 @@ class HTTPInterface:
         if self.settings.admin.enabled:
             from purin.interfaces.admin.routes import AdminPanel
 
-            self._admin = AdminPanel(self.settings.admin, environ)
+            self._admin = AdminPanel(
+                self.settings.admin, environ, bucket_threshold=bucket_threshold
+            )
         self.gateway = gateway
         self.agent_architecture = agent_architecture
         self.geocoder = MobileGeocoder(gateway.store, partial(gateway.wakeup, "perception"))
         self.api_keys = api_keys
         self.device_capabilities = DeviceCapabilities()
         self.connectors = ConnectorManager()
-        self.images = ImageUploads(image_settings or ImageSliceSettings(), gateway, base_dir)
+        image = image_settings or ImagePerceptionSettings()
+        image_directory = (
+            Path(base_dir).resolve() / Path(image.storage_path).expanduser()
+        ).resolve()
+        vision_model = image_model if image.enabled else None
+        vision_timeout = image.model.timeout if image.enabled and image.model is not None else 60
         self.desktop_windows = DesktopWindowUploads(
             gateway,
-            self.images.directory,
-            desktop_vision.model if desktop_vision else None,
-            timeout=desktop_vision.timeout if desktop_vision else 60,
+            image_directory,
+            vision_model,
+            timeout=vision_timeout,
         )
-        audio = audio_settings or AudioSliceSettings()
-        self.audio = AudioUploads(audio, gateway, base_dir=base_dir)
+        audio = audio_settings or AudioPerceptionSettings()
         self.asr_key = api_keys.provider("asr") if api_keys else audio.asr.resolve_api_key
+        self.audio = AudioUploads(
+            audio,
+            gateway,
+            base_dir=base_dir,
+            api_key=self.asr_key,
+            retry_delay=retry_delay,
+        )
         self.chat_asr = DeepSeekASR(
             endpoint=audio.asr.endpoint,
             timeout=audio.asr.timeout,
             api_key=self.asr_key,
         )
         self.chat_media_slots = asyncio.Semaphore(4)
-        self.history_files = HistoryFiles(self.images.directory, self.audio.directory)
+        self.history_files = HistoryFiles(image_directory, self.audio.directory)
         self.memory_vaults = dict(memory_vaults or {})
         self.devices = HTTPDevices(gateway.store, self.settings.devices, environ)
         self._app: web.Application | None = None
@@ -287,6 +302,7 @@ class HTTPInterface:
         app.on_startup.append(self.desktop_windows.recover)
         app.on_startup.append(records.recover_payloads)
         app.cleanup_ctx.append(self.desktop_windows.lifetime)
+        app.cleanup_ctx.append(self.audio.lifetime)
         app.cleanup_ctx.append(self.geocoder.lifetime)
         app.cleanup_ctx.append(terminal_tools.lifetime)
         app.router.add_get("/health", self._health)

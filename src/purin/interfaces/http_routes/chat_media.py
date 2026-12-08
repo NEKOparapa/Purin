@@ -9,8 +9,8 @@ from aiohttp import web
 from pydantic import Field
 
 from purin.config import ConfigError
-from purin.events.slices.asr import AudioTranscriptionError
-from purin.interfaces.image import validate_jpeg
+from purin.events.asr import AudioTranscriptionError
+from purin.interfaces.media_file import validate_jpeg
 
 from .chat_documents import WithDocuments, filename
 from .common import HTTP_INTERFACE, ClientId, HTTPError, read_input

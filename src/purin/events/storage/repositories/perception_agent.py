@@ -1,22 +1,21 @@
 """感知 Agent 的独立水位、显著性积分桶持久化与只读活动检索。"""
 
 import asyncio
-import json
 import sqlite3
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from purin.events.core.activity import ActivityItem, timeline_line
+from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY, ActivityItem, timeline_line
 from purin.events.core.perception_rules import perception_line
+from purin.events.core.presentation import timestamp_text
 from purin.events.core.salience import (
     BUCKET_THRESHOLD,
     ROUTINE_BATCH_CAP,
-    activity_points,
 )
-from purin.events.storage.merged_timeline import entry_text
 
 if TYPE_CHECKING:
     from purin.events.storage.repositories.agent_runs import AgentRun
@@ -25,9 +24,36 @@ if TYPE_CHECKING:
 _SCAN_PAGE_SIZE = 64
 
 
+def update_trigger_cutoffs(db: sqlite3.Connection, *, run_id: int | None = None) -> None:
+    # Both timestamps are UTC ISO strings. Drop Z so a whole second sorts before its fractions.
+    # A visual credit is anchored to the original visit, which may end after the screenshot.
+    scope = "WHERE t.run_id=?" if run_id is not None else ""
+    db.execute(
+        "INSERT INTO perception_agent_state(user_id,trigger_cutoff_utc) "
+        "SELECT r.user_id,MAX(rtrim(COALESCE(json_extract(e.data,'$.occurred_at'),"
+        "r.started_at),'Z')) FROM perception_run_triggers t "
+        "JOIN agent_runs r ON r.id=t.run_id "
+        "LEFT JOIN activity_items i ON i.seq=t.anchor_seq AND t.is_continuation=0 "
+        "LEFT JOIN perception_events e ON e.event_id=json_extract(i.data,'$.source_event_ids[0]') "
+        f"{scope} GROUP BY r.user_id "
+        "ON CONFLICT(user_id) DO UPDATE SET trigger_cutoff_utc="
+        "MAX(perception_agent_state.trigger_cutoff_utc,excluded.trigger_cutoff_utc)",
+        (run_id,) if run_id is not None else (),
+    )
+
+
+def _entry_text(item: ActivityItem, line: str) -> str:
+    instant = timestamp_text(item.occurred_at)
+    if not line or line.startswith(instant):
+        return line
+    return f"{instant} | 感知 · {item.device_id} | {line}"
+
+
 @dataclass(frozen=True, slots=True)
 class PerceptionAgentState:
     user_id: str
+    bucket_start_seq: int = 0
+    active_threshold: int | None = None
     processed_seq: int = 0
     scored_seq: int = 0
     bucket_score: int = 0
@@ -49,17 +75,26 @@ class PerceptionAgentStore:
     def __init__(self, store: "SQLiteStore") -> None:
         self._store = store
 
+    def before_trigger(self, user_id: str, occurred_at: datetime) -> bool:
+        return self._store._connection.execute(
+            "SELECT 1 FROM perception_agent_state WHERE user_id=? AND trigger_cutoff_utc>?",
+            (user_id, timestamp_text(occurred_at).removesuffix("Z")),
+        ).fetchone() is not None
+
     def get_state(self, user_id: str) -> PerceptionAgentState:
         self._store._ensure_open()
         row = self._store._connection.execute(
-            "SELECT user_id,processed_seq,scored_seq,bucket_score,urgent_pending,"
-            "pending_since,last_run_at FROM perception_agent_state WHERE user_id=?",
+            "SELECT user_id,bucket_start_seq,processed_seq,scored_seq,bucket_score,urgent_pending,"
+            "pending_since,last_run_at,active_threshold FROM perception_agent_state "
+            "WHERE user_id=?",
             (user_id,),
         ).fetchone()
         if row is None:
             return PerceptionAgentState(user_id=user_id)
         return PerceptionAgentState(
             user_id=str(row["user_id"]),
+            bucket_start_seq=int(row["bucket_start_seq"]),
+            active_threshold=row["active_threshold"],
             processed_seq=int(row["processed_seq"]),
             scored_seq=int(row["scored_seq"]),
             bucket_score=int(row["bucket_score"]),
@@ -67,22 +102,6 @@ class PerceptionAgentStore:
             pending_since=float(row["pending_since"]) if row["pending_since"] is not None else None,
             last_run_at=float(row["last_run_at"]) if row["last_run_at"] is not None else None,
         )
-
-    def _slice_types(self, items: list[ActivityItem]) -> dict[str, str]:
-        event_ids = [
-            event_id
-            for item in items
-            if item.kind == "slice"
-            for event_id in item.source_event_ids
-        ]
-        if not event_ids:
-            return {}
-        rows = self._store._connection.execute(
-            "SELECT event_id,json_extract(data,'$.type') FROM slice_events "
-            "WHERE event_id IN (SELECT value FROM json_each(?))",
-            (json.dumps(event_ids),),
-        ).fetchall()
-        return {str(row[0]): str(row[1]) for row in rows if row[1] is not None}
 
     async def refresh_bucket(
         self,
@@ -92,25 +111,39 @@ class PerceptionAgentStore:
         threshold: int = BUCKET_THRESHOLD,
         owner_id: str | None = None,
     ) -> PerceptionAgentState:
-        """扫描 scored_seq 之后的新活动计入积分桶，每条活动仅计分一次。"""
+        """扫描 scored_seq 之后的新活动计入积分桶，并记录每条活动的实际入桶分。"""
         current = self.get_state(user_id)
+        # Keep the trigger and page boundary stable until all pages commit, including retries.
+        if current.active_threshold is not None:
+            return current
         target = self._store._connection.execute(
             "SELECT MAX(seq) FROM activity_items WHERE user_id=?", (user_id,)
-        ).fetchone()[0]
+        ).fetchone()[0] or current.scored_seq
         cursor = current.scored_seq
-        if target is None or target <= cursor:
+        above_threshold = current.bucket_score >= threshold
+        if target <= cursor and above_threshold == (current.pending_since is not None):
             return current
         routine = urgent = 0
+        routine_budget = routine_batch_cap
+        credits: list[tuple[int, int | None, int]] = []
         while cursor < target:
             rows = self._activity_rows(user_id, cursor, target, _SCAN_PAGE_SIZE)
-            items = [
-                ActivityItem.model_validate_json(row["data"]) for row in rows
-                if row["canonical_change"]
-            ]
-            page_routine, page_urgent = activity_points(items, slice_types=self._slice_types(items))
-            routine += page_routine
-            urgent += page_urgent
-            cursor = rows[-1]["seq"]
+            for row in rows:
+                seq = int(row["seq"])
+                raw_points = int(row["raw_points"]) if row["canonical_change"] else 0
+                is_urgent = bool(row["is_urgent"]) and raw_points > 0
+                if raw_points <= 0:
+                    credited = 0
+                elif is_urgent:
+                    credited = raw_points
+                    urgent += credited
+                else:
+                    credited = min(raw_points, routine_budget)
+                    routine_budget -= credited
+                    routine += credited
+                applied_cap = routine_batch_cap if credited < raw_points else None
+                credits.append((credited, applied_cap, seq))
+            cursor = int(rows[-1]["seq"])
             if cursor < target:
                 await asyncio.sleep(0)
         with self._store._transaction():
@@ -120,10 +153,16 @@ class PerceptionAgentStore:
             if latest != current:
                 # Another scan/consumer already advanced the bucket. The next poll can retry.
                 return latest
-            new_score = current.bucket_score + min(routine, routine_batch_cap) + urgent
+            if credits:
+                self._store._connection.executemany(
+                    "UPDATE activity_projections SET credited_points=?,applied_batch_cap=? "
+                    "WHERE activity_seq=?",
+                    credits,
+                )
+            new_score = current.bucket_score + routine + urgent
             new_urgent = current.urgent_pending or urgent > 0
             now_ts = self._store._now().timestamp()
-            pending_since = current.pending_since
+            pending_since = current.pending_since if above_threshold else None
             if new_score >= threshold and pending_since is None:
                 pending_since = now_ts
             self._store._connection.execute(
@@ -152,10 +191,28 @@ class PerceptionAgentStore:
         self, user_id: str, after_seq: int, through_seq: int, limit: int
     ) -> list[sqlite3.Row]:
         return self._store._connection.execute(
-            "SELECT seq,data,canonical_change FROM activity_items "
-            "WHERE user_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?",
+            "SELECT i.seq,i.canonical_change,COALESCE(p.raw_points,0) AS raw_points,"
+            "COALESCE(p.is_urgent,0) AS is_urgent "
+            "FROM activity_items i LEFT JOIN activity_projections p ON p.activity_seq=i.seq "
+            "WHERE i.user_id=? AND i.seq>? AND i.seq<=? ORDER BY i.seq LIMIT ?",
             (user_id, after_seq, through_seq, limit),
         ).fetchall()
+
+    def threshold_anchor(self, state: PerceptionAgentState, threshold: int) -> int | None:
+        """Find the first activity whose persisted credit filled this bucket."""
+        if state.bucket_score < threshold:
+            return None
+        remaining = threshold
+        for seq, credit in self._store._connection.execute(
+            "SELECT i.seq,p.credited_points FROM activity_items i "
+            "JOIN activity_projections p ON p.activity_seq=i.seq "
+            "WHERE i.user_id=? AND i.seq>? AND i.seq<=? AND p.credited_points>0 ORDER BY i.seq",
+            (state.user_id, state.bucket_start_seq, state.scored_seq),
+        ):
+            remaining -= credit
+            if remaining <= 0:
+                return int(seq)
+        return None
 
     def pending_page(
         self,
@@ -166,18 +223,13 @@ class PerceptionAgentStore:
         timezone: str,
         limit: int = 120,
     ) -> tuple[int, tuple[IndexedActivity, ...]]:
-        """Select a contiguous receipt range and present the original lines in event-time order."""
+        """Select a contiguous receipt range and order its perception lines by event time."""
         self._store._ensure_open()
         rows = self._store._connection.execute(
-            "SELECT i.seq,i.data,p.is_slice,p.perception_line,"
-            "EXISTS(SELECT 1 FROM slice_revisions WHERE replacement_id=i.activity_id) "
-            "revised FROM activity_items i "
+            "SELECT i.seq,i.data,p.perception_line FROM activity_items i "
             "JOIN activity_projections p ON p.activity_seq=i.seq "
             "WHERE i.user_id=? AND i.seq>? AND i.seq<=? AND i.canonical_change "
-            "AND (p.is_slice OR p.perception_line!='') AND (NOT p.is_slice OR "
-            "NOT EXISTS(SELECT 1 FROM activity_items newer WHERE newer.user_id=i.user_id "
-            "AND newer.activity_key=i.activity_key AND newer.canonical_change "
-            "AND newer.seq>i.seq)) ORDER BY i.seq LIMIT ?",
+            "AND p.perception_line!='' ORDER BY i.seq LIMIT ?",
             (user_id, after_seq, through_seq, self._store._limit(limit)),
         ).fetchall()
         if not rows:
@@ -192,10 +244,7 @@ class PerceptionAgentStore:
             if selected and local_day != day:
                 break
             day = local_day
-            raw = timeline_line(item) if row["is_slice"] else row["perception_line"]
-            line = entry_text(item, raw)
-            if row["revised"]:
-                line = "切片修订 · " + line
+            line = _entry_text(item, row["perception_line"])
             selected.append(IndexedActivity(row["seq"], item, line))
 
         # Advance in receipt order even if a device reports an older event late.
@@ -227,11 +276,42 @@ class PerceptionAgentStore:
             )
 
     def track_page(
-        self, user_id: str, *, after_seq: int, through_seq: int, owner_id: str | None = None,
+        self,
+        user_id: str,
+        *,
+        after_seq: int,
+        through_seq: int,
+        bucket_score: int | None = None,
+        threshold: int | None = None,
+        anchor_seq: int | None = None,
+        is_continuation: bool = False,
+        owner_id: str | None = None,
     ) -> AbstractContextManager["AgentRun"]:
-        """Commit this cursor together with the successful run and its tool receipts."""
+        """Commit this cursor together with the successful run, trigger snapshot, and receipts."""
+
+        def record_trigger(run_id: int) -> None:
+            if bucket_score is not None and threshold is not None:
+                self._store._connection.execute(
+                    "UPDATE perception_agent_state SET active_threshold=? WHERE user_id=? "
+                    "AND active_threshold IS NULL",
+                    (threshold, user_id),
+                )
+                self._store._connection.execute(
+                    "INSERT INTO perception_run_triggers("
+                    "run_id,bucket_score,threshold,is_continuation,after_seq,through_seq,anchor_seq"
+                    ") VALUES(?,?,?,?,?,?,?)",
+                    (run_id, bucket_score, threshold, int(is_continuation),
+                     after_seq, through_seq, anchor_seq),
+                )
+                update_trigger_cutoffs(self._store._connection, run_id=run_id)
+
         return self._store.agent_runs.track(
-            user_id, "perception", "activity", batch_key=str(after_seq), owner_id=owner_id,
+            user_id,
+            "perception",
+            "activity",
+            batch_key=str(after_seq),
+            owner_id=owner_id,
+            on_created=record_trigger,
             commit_progress=partial(self._advance_cursor, user_id, through_seq),
         )
 
@@ -249,7 +329,8 @@ class PerceptionAgentStore:
             (through_seq, user_id, through_seq, through_seq),
         )
         self._store._connection.execute(
-            "UPDATE perception_agent_state SET bucket_score=0,urgent_pending=0,"
+            "UPDATE perception_agent_state SET bucket_start_seq=scored_seq,active_threshold=NULL,"
+            "bucket_score=0,urgent_pending=0,"
             "pending_since=NULL,last_run_at=? WHERE user_id=? AND scored_seq=?",
             (self._store._now().timestamp(), user_id, through_seq),
         )
@@ -263,7 +344,7 @@ class PerceptionAgentStore:
         query: str | None = None,
         limit: int = 30,
     ) -> tuple[IndexedActivity, ...]:
-        """供感知和记忆 Agent 按时间窗或关键词检索独立的原始活动明细。"""
+        """供感知和记忆 Agent 按时间窗或关键词检索独立的原始感知活动明细。"""
         self._store._ensure_open()
         zone = ZoneInfo(timezone)
         params: list[object] = [user_id]
@@ -302,15 +383,15 @@ class PerceptionAgentStore:
         for row in rows:
             seq = int(row["seq"])
             item = ActivityItem.model_validate_json(row["data"])
-            if item.kind == "perception":
+            if item.event_type == AUDIO_RECORDING_STATE_KEY:
+                line = timeline_line(item, zone=zone)
+            else:
                 source = (
                     self._store.get_event(item.source_event_ids[0])
                     if item.event_type == "desktop.visual" and isinstance(item.content, str)
                     else None
                 )
                 line = perception_line(item, source, zone=zone)
-            else:
-                line = timeline_line(item, zone=zone)
             if not line.strip():
                 continue
             stamp = item.occurred_at.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")

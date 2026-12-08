@@ -2,7 +2,7 @@
 
 一个逐渐理解你的个人 AI 执事。项目以可复用的 `AgentRunner` 和分层事件运行层为基础，后续继续完善长期记忆、人格和更多设备。
 
-当前已实现 Python 异步 Agent 核心、文件与命令基础工具、前台和后台子 Agent、主/子 Agent 上下文管理、支持多设备和 SQLite 持久化的五层事件入口、按采集时间记录的切片流，以及按发生时间展示感知、切片和感知 Agent 运行的合并线、分目录记忆档案与独立后台记忆 Agent、历史记录导入、可配置的 HTTP 交流接口、JSON 配置与结构化日志，以及 OpenAI 兼容 Responses / Chat Completions 适配器。默认使用 **Responses API**，保留异步流式输出和工具调用。项目由 [uv](https://docs.astral.sh/uv/) 管理，要求 **Python >= 3.12**，默认开发版本为 3.12。
+当前已实现 Python 异步 Agent 核心、文件与命令基础工具、前台和后台子 Agent、主/子 Agent 上下文管理、支持多设备和 SQLite 持久化的四层事件入口（交流层、通知层、感知层、记录层）、带确定性显著性积分桶与触发节点的感知活动时间轴、分目录记忆档案与独立后台记忆 Agent、历史记录导入、可配置的 HTTP 交流接口、JSON 配置与结构化日志，以及 OpenAI 兼容 Responses / Chat Completions 适配器。默认使用 **Responses API**，保留异步流式输出和工具调用。项目由 [uv](https://docs.astral.sh/uv/) 管理，要求 **Python >= 3.12**，默认开发版本为 3.12。
 
 ## 快速开始
 
@@ -42,7 +42,7 @@ uv run python -m purin --config config/settings.json
 | `web/` | `web_search` 搜索互联网并返回来源链接和摘要，`web_fetch` 读取指定网页的 Markdown 正文。 |
 | `connectors/` | `listing.py` 查询连接器，`setup.py` 登记服务，`credentials.py` 保存凭据，`mcp.py` 发现并调用工具。设备连接器的参数、任务队列和回执也在此目录。 |
 | `memory/` | `read.py` 查询记忆，`write.py` 更新记忆，`parameters.py` 定义参数。主会话和后台记忆 Agent 共用这组工具，写入权限按调用方传入。 |
-| `perception/` | 感知 Agent 和记忆 Agent 可调用 `perception_read`，按时间或关键词查询当前账号的感知与切片细节。 |
+| `perception/` | 感知 Agent 和记忆 Agent 可调用 `perception_read`，按时间或关键词查询当前账号的多端感知细节。 |
 | `subagent/` | `subagent_status` 查询后台任务和结果，`subagent_control` 启动或取消任务。 |
 
 `quick_reply({"messages":["我先查一下备份记录。","如果失败，我再核对重试结果。"]})` 按顺序把每段发言写入聊天并提交投递，主 Agent 随后继续工作。收到后台通知后，主 Agent 可以先调用工具调查，也可以直接调用 `end_session({})`。终止成功回执进入执行记录，同批剩余调用会跳过，本轮静默结束。新到的消息可以开启下一轮。
@@ -85,7 +85,7 @@ uv run python -m purin --config config/settings.json
 
 桌面和手机首次安装时生成持久设备 ID，ESP32 默认从出厂 MAC 生成。可在管理面板登记设备，也可在 `interfaces.http.devices` 中配置。每次请求使用 `X-Device-ID` 和 Bearer 令牌认证。客户端通过 `X-Device-Instance` 标记安装实例，以 Base64 编码的 UTF-8 在 `X-Device-Name` 上报名称。`POST /v1/devices/self` 保存新名称。已有安装绑定的 ID 被另一安装复用时，后端返回 `409 device_id_in_use`。
 
-后端配置和接口使用 `device_id`，桌面和移动客户端代码使用 `deviceId`。静态设备配置需指定 `device_type`（`desktop`、`mobile` 或 `esp32`），请求使用 `X-Device-ID` 标识设备。新建事件数据库的版本为 52，已有的版本 41 至 51 会在启动时自动升级。
+后端配置和接口使用 `device_id`，桌面和移动客户端代码使用 `deviceId`。静态设备配置需指定 `device_type`（`desktop`、`mobile` 或 `esp32`），请求使用 `X-Device-ID` 标识设备。事件数据库结构版本为 56。版本 55 会在启动时根据已有触发节点原地升级。更早版本的部署需保留原库，并将 `events.database_path` 指向新库启动。
 
 ## Web 管理面板
 
@@ -98,7 +98,7 @@ uv run python -m purin --config config/settings.json
 
 「Agent 架构」可查看主 Agent、感知 Agent、记忆 Agent 和已配置的子 Agent。点击架构图中的节点能查看系统提示词全文、模型配置、工具说明和参数，以及当前正在执行的工具。首次调用模型前显示配置预览，调用后显示该角色最近一次模型请求实际使用的提示词和工具。页面每 2 秒刷新，动画随模型请求和工具执行更新。运行数按角色跨会话汇总，每个角色保留本次服务启动后最近 32 条活动。
 
-从主导航打开「Agent运行」可切换主 Agent、感知 Agent 和记忆 Agent，沿时间线查看输入、回复、工具调用和回执。「事件记录」包括交流层、通知层、感知层、切片层、记录层和合并线。感知层可追溯设备事件的过滤结果及来源。合并线按发生时间展示感知与切片原文，展开感知 Agent 的运行节点可查看该轮读取的批次和通过 `perception_read` 回查的内容。记录层按账号展示导入资料，支持类型筛选和分段读取长原文。原有历史记录链接会跳转到对应页面。
+从主导航打开「Agent运行」可切换主 Agent、感知 Agent 和记忆 Agent，沿时间线查看输入、模型回复、工具调用和回执。「事件记录」包括交流层、通知层、感知层和记录层。感知时间轴显示每条活动的过滤结果、转写和实际入桶积分。触发标记紧邻让积分达到配置阈值的活动。展开标记可以查看实际启动时间、本轮消费的活动和 `perception_read` 回查记录，也可以直接打开这次运行。记录层按账号展示导入资料，支持类型筛选和分段读取长原文。原有历史记录链接会跳转到对应页面。
 
 「感知 Agent 运行」和「记忆 Agent 运行」按当前会话所属账号展示后台历史。每次运行会记录输入、模型回复、工具调用与回执，并显示起止时间和状态。失败后可以查看错误信息。
 
@@ -116,13 +116,15 @@ uv run python -m purin --config config/settings.json
 
 主会话会读取角色、画像和自动生成的笔记索引，并通过 `memory_read` / `memory_write` 按需查阅和更新记忆。记录层收到新资料后会立即唤醒对应账号的记忆 Agent。同一账号正在整理时，新资料排队接续处理。计划到点后先处理积压对话，再启动一次「定时记忆整理」。这次运行一起读取到期日记和相关笔记，按目标文件合并修改。模型可用 `events.memory.model` 单独配置，默认使用主模型。索引和提示词有独立的字节预算，超限时截断，后台在计划执行时优先精简。
 
-在后台「其他设置 → 记忆整理计划」修改整理间隔、时间地区或触发时间，每项修改都会自动保存。默认每天 03:00，初始时区取自 `events.slices.timezone`。保存后按所选地区的当地时间触发。新计划从最近一次尚未到达的设定时刻开始，之后每隔指定的日历天数运行。计划到点时，若该账号仍在处理提前到达的记录，跳过本次计划，继续处理记录；下一次仍按原周期启动。服务停机错过多次时，恢复后补跑一次。记忆整理可与主会话、感知 Agent 及其他账号的任务同时运行。
+在后台「其他设置 → 记忆整理计划」修改整理间隔、时间地区或触发时间，每项修改都会自动保存。默认每天 03:00，初始时区取自 `events.perception.timezone`。保存后按所选地区的当地时间触发。新计划从最近一次尚未到达的设定时刻开始，之后每隔指定的日历天数运行。计划到点时，若该账号仍在处理提前到达的记录，跳过本次计划，继续处理记录；下一次仍按原周期启动。服务停机错过多次时，恢复后补跑一次。记忆整理可与主会话、感知 Agent 及其他账号的任务同时运行。
 
 记忆配置统一使用 `events.memory`。旧的 `profile_files`、`profile_dreaming` 配置和单文件整理流程已移除，请使用更新后的示例配置。
 
-感知 Agent 在活动积分达到阈值后，从上次成功处理的位置继续读取合并线。每批按活动的本地日期和记录条数分页，每条活动的合并线文本完整送入模型。
+感知 Agent 在活动积分桶达到阈值（默认 100 分）后，从上次成功处理的位置继续读取有效感知活动。每批按活动的本地日期和记录条数分页，每条活动的感知文本完整送入模型。
 
-每次感知运行都建立一个新会话，只从 `blackboard/shared.md` 的正文和 `note/daily/YYYY-MM-DD.md` 的完整当日记录继承信息。新的合并线条目和新到的感知工具回执作为本次输入，当前调用的同步结果供本轮继续使用。完成后一并更新黑板和当日记录。运行时使用 `events.slices.timezone` 确定当天日期，跨日补报的活动在当天记录中注明实际发生日期。
+同一账号后补的感知事件若早于时间轴上已有的触发节点，只保留原始记录与附件，并在历史中显示过滤原因和 0 分。首次满桶节点按触发活动的发生时间定位，分页续跑节点按实际启动时间定位。发生时间恰好等于节点的事件仍按通常规则处理。已接收事件的异步识别和已启动批次的失败恢复继续完成。
+
+每次感知运行都建立一个新会话，只从 `blackboard/shared.md` 的正文和 `note/daily/YYYY-MM-DD.md` 的完整当日记录继承信息。新的感知活动条目和新到的感知工具回执作为本次输入，当前调用的同步结果供本轮继续使用。完成后一并更新黑板和当日记录。运行时使用 `events.perception.timezone` 确定当天日期，跨日补报的活动在当天记录中注明实际发生日期。
 
 感知批次把待写入的黑板和日记与读取进度一起提交。写文件时中断，恢复后会补写，同一条日记只追加一次。记忆 Agent 分页复盘长日记，读完整个版本后才能将它归档。
 
@@ -143,7 +145,7 @@ HTTP 接口沿用 `X-Device-ID` 和 `Authorization: Bearer ...` 认证，仅访�
 
 手机每 20 分钟通过 mobile.location 上报 WGS84 经纬度与水平误差。开启「定时采集网络」后，同一次采样附带 Wi-Fi 状态和可读取的名称。感知层先保存原始采样，再按设备和会话与上一有效位置比较。首次或移动达到 300 米时，通过 Photon 公共接口解析地点并生成定时位置文本。地图数据来自 [OpenStreetMap](https://www.openstreetmap.org/copyright)。
 
-聊天语音使用 `events.slices.audio.asr` 配置，默认从 `DEEPSEEK_API_KEY` 读取密钥，可独立于后台音频采集使用。图片随对话发给配置的主模型。使用 DeepSeek 时，主模型可设为 `deepseek-flash`，服务地址为 `https://api.deepseek.com`。[语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/) · [图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)
+聊天语音使用 `events.perception.audio.asr` 配置，默认从 `DEEPSEEK_API_KEY` 读取密钥，可独立于后台录音感知采集使用。图片随对话发给配置的主模型。使用 DeepSeek 时，主模型可设为 `deepseek-flash`，服务地址为 `https://api.deepseek.com`。[语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/) · [图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)
 
 安装 HTTP 接口依赖时会一并安装 MarkItDown 的本地文档转换器。上传文件在独立进程解析，音频附件使用同一个 ASR 服务。后端按用户、会话、内容和扩展名缓存原文件与 Markdown，支持重试和重启后复用。每个文档的文件名和完整 Markdown 会随消息进入聊天上下文，后续追问可复用同一份正文。应用不按字符数截断文档，整轮输入仍受所用模型的上下文窗口限制。会话历史的 `files` 字段提供原文件下载 ID。[MarkItDown 支持的格式](https://github.com/microsoft/markitdown)
 
@@ -166,6 +168,6 @@ HTTP 接口沿用 `X-Device-ID` 和 `Authorization: Bearer ...` 认证，仅访�
 
 所有人工和 Agent 写入均经过路径、权限、凭据检测和审计。程序维护 `log/`，记录整理只能修改用户画像和笔记。可选 `git_snapshot_enabled` 会在记忆目录内保存本地版本快照，默认关闭。
 
-笔记支持严格的 Markdown Frontmatter：`title`、`summary`、`tags`、`status`、`updated_at`、`review_at`、`expires_at`、`sources`。归档和过期笔记不进入常驻索引，仍可搜索。`about-user` 文件的 `expires_at` 和单行末尾的 `[expires_at: YYYY-MM-DD]` 可标注近期状态期限，过期后不再注入主会话。日期按 `events.slices.timezone` 计算。
+笔记支持严格的 Markdown Frontmatter：`title`、`summary`、`tags`、`status`、`updated_at`、`review_at`、`expires_at`、`sources`。归档和过期笔记不进入常驻索引，仍可搜索。`about-user` 文件的 `expires_at` 和单行末尾的 `[expires_at: YYYY-MM-DD]` 可标注近期状态期限，过期后不再注入主会话。日期按 `events.perception.timezone` 计算。
 
 开发验证：安装 `interfaces` 可选依赖后运行 `uv run ruff check src tests`、`uv run mypy`、`uv run pytest`。测试使用临时目录、模拟模型和本机 HTTP 服务，不需要模型 API 密钥。

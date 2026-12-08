@@ -109,7 +109,7 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
                 if settings.model is None
                 else await model_for(settings.model, subagent_slot(settings.name))
             )
-        image_settings = config.events.slices.image
+        image_settings = config.events.perception.image
         image_model = None
         if image_settings.enabled and image_settings.model is not None:
             image_model = await model_for(image_settings.model, "vision")

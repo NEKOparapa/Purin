@@ -1,8 +1,8 @@
 """事件信封、设备身份、持久化状态及公共异常。"""
 
 from purin.events.core.activity import ActivityItem
-from purin.events.core.slices import SliceProcessingStatus, SliceStreamItem
 from purin.events.core.types import (
+    AudioSegmentData,
     Device,
     DuplicateEventError,
     EventError,
@@ -20,6 +20,8 @@ from purin.events.core.types import (
 
 __all__ = [
     "ActivityItem",
+    "AudioSegmentData",
+    "Device",
     "DuplicateEventError",
     "EventError",
     "EventInput",
@@ -31,8 +33,5 @@ __all__ = [
     "OutputRecord",
     "Receipt",
     "SchedulerBusyError",
-    "SliceProcessingStatus",
-    "SliceStreamItem",
-    "Device",
     "WakePolicy",
 ]

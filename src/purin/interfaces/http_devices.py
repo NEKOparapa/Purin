@@ -15,9 +15,8 @@ if TYPE_CHECKING:
     from purin.events.storage.repositories.devices import HTTPCredential
 
 
-def _http_layers(binding: HTTPDeviceBinding) -> tuple[Layer, ...]:
-    layers: tuple[Layer, ...] = ("conversation", "perception", "record")
-    return layers if binding.is_desktop else (*layers, "slice")
+def _http_layers(_binding: HTTPDeviceBinding) -> tuple[Layer, ...]:
+    return ("conversation", "perception", "record")
 
 
 def _digest(token: str) -> bytes:
@@ -67,8 +66,6 @@ class HTTPDevices:
                 if device.user_id != binding.user_id or "conversation" not in device.allowed_layers:
                     raise ValueError("HTTP device conflicts with an existing registration")
                 allowed = tuple(dict.fromkeys((*device.allowed_layers, *layers)))
-                if binding.is_desktop:
-                    allowed = tuple(layer for layer in allowed if layer != "slice")
                 if allowed != device.allowed_layers:
                     registrations.append(device.model_copy(update={"allowed_layers": allowed}))
             try:

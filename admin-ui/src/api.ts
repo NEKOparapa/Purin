@@ -2,15 +2,16 @@ import type {
   HistoryPage,
   HistoryView,
   ImportedRecord,
-  OriginalDetail,
   PerceptionStages,
   RecordContent,
   RecordType,
   ResultsPage,
 } from './types'
 
-const conversation = document.getElementById('record-browser')?.dataset.conversation ?? ''
-const base = '/admin/records/c-' + encodeURIComponent(conversation)
+const browser = document.getElementById('record-browser')
+export const currentConversation = browser?.dataset.conversation ?? ''
+export const bucketThreshold = browser?.dataset.bucketThreshold
+const base = '/admin/records/c-' + encodeURIComponent(currentConversation)
 
 async function read<T>(path: string, params: Record<string, string> = {}): Promise<T> {
   const query = new URLSearchParams(params)
@@ -28,11 +29,10 @@ function pageParams(cursor?: string | null): Record<string, string> {
   return cursor ? { cursor, limit: '40' } : { limit: '40' }
 }
 
-export function historyPage(view: HistoryView, group: string | null, cursor: string | null) {
+export function historyPage(view: HistoryView, cursor: string | null) {
   const params = pageParams(cursor)
-  if (group)
-    return read<HistoryPage>('/history/screenshot-groups/' + encodeURIComponent(group), params)
-  params.view = view === 'timeline' ? 'merged' : view
+  params.view = view
+  if (browser?.dataset.runId) params.run_id = browser.dataset.runId
   return read<HistoryPage>('/history', params)
 }
 
@@ -42,12 +42,6 @@ export function fileUrl(id: string) {
 
 export function perceptionStages(id: string) {
   return read<PerceptionStages>('/history/perceptions/' + encodeURIComponent(id) + '/stages')
-}
-
-export function originalSource(id: string, activity?: boolean, cursor?: string) {
-  const params = pageParams(cursor)
-  if (activity) params.activity = '1'
-  return read<OriginalDetail>('/history/compression/sources/' + encodeURIComponent(id), params)
 }
 
 export async function recordItems(

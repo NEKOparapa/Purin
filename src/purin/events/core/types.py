@@ -1,7 +1,6 @@
 """实时事件与历史记录入口共享的信封、设备身份和持久化状态。"""
 
 import json
-import unicodedata
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Self
 
@@ -20,7 +19,7 @@ from purin.agent import UserMessage
 from purin.agent.core.types import ImageMessage, background_result_text
 from purin.events.core.presentation import body_text, body_value, origin_text, timestamp_text
 
-type Layer = Literal["conversation", "notification", "perception", "slice", "record"]
+type Layer = Literal["conversation", "notification", "perception", "record"]
 type WakePolicy = Literal["checkpoint", "when_idle", "piggyback"]
 type JobWakePolicy = Literal["immediate", "checkpoint", "when_idle", "piggyback"]
 type JobStatus = Literal[
@@ -56,7 +55,7 @@ class Device(_Record):
     device_id: Identifier
     user_id: Identifier
     allowed_layers: tuple[Layer, ...] = (
-        "conversation", "notification", "perception", "slice", "record"
+        "conversation", "notification", "perception", "record"
     )
 
     @field_validator("allowed_layers")
@@ -67,7 +66,7 @@ class Device(_Record):
         return value
 
 
-class AudioSliceData(_Record):
+class AudioSegmentData(_Record):
     """不可变音频分段引用；不接收任意本机路径或远程 URL。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, validate_default=True)
@@ -90,28 +89,6 @@ class AudioSliceData(_Record):
             raise ValueError("Audio filename must match its digest")
         if self.start_sample + self.samples > 120 * 60 * 16000:
             raise ValueError("Audio segment must fall within the first two recording hours")
-        return self
-
-
-class ScreenshotContext(_Record):
-    """Device-observed usage accompanying a periodic screenshot."""
-
-    platform: Literal["android", "ios"]
-    app: Identifier | None = None
-    package: Identifier | None = None
-    title: Annotated[str, StringConstraints(min_length=1, max_length=512)] | None = None
-    start: Annotated[int, Field(strict=True, ge=0, le=253402300799999)] | None = None
-    activity_id: Identifier | None = None
-
-    @model_validator(mode="after")
-    def validate_observation(self) -> Self:
-        if not self.app and self.platform != "ios":
-            raise ValueError("A foreground application is required")
-        for value in (self.app, self.title, self.package, self.activity_id):
-            if value is not None and (
-                not value.strip() or any(unicodedata.category(c) in {"Cc", "Cs"} for c in value)
-            ):
-                raise ValueError("Invalid capture metadata")
         return self
 
 
@@ -168,29 +145,6 @@ class EventInput(_Record):
                 raise ValueError("user.message requires nonempty payload.text")
         elif self.layer == "notification" and self.conversation_id is None:
             raise ValueError("Notification input requires a target conversation_id")
-        elif self.layer == "slice":
-            if self.type == "slice.audio":
-                if set(self.payload) != {"audio"}:
-                    raise ValueError("slice.audio requires only payload.audio")
-                AudioSliceData.model_validate(self.payload.get("audio"))
-            elif self.type == "slice.image":
-                digest = self.payload.get("sha256")
-                if (
-                    set(self.payload) - {"sha256", "capture"}
-                    or not isinstance(digest, str)
-                    or len(digest) != 64
-                    or any(c not in "0123456789abcdef" for c in digest)
-                ):
-                    raise ValueError("slice.image requires a SHA-256 digest")
-            elif self.type == "slice.recorded":
-                text = self.payload.get("text")
-                if not isinstance(text, str) or not text.strip():
-                    raise ValueError("slice.recorded requires nonempty payload.text")
-            else:
-                raise ValueError("Unsupported slice type")
-            metadata = self.payload.get("metadata")
-            if metadata is not None and not isinstance(metadata, dict):
-                raise ValueError("slice.recorded payload.metadata must be an object")
         if self.layer == "perception" and self.type == "state.observed":
             for key in ("subject", "state_key"):
                 item = self.payload.get(key)
@@ -198,6 +152,8 @@ class EventInput(_Record):
                     raise ValueError(f"state.observed requires payload.{key}")
             if "value" not in self.payload:
                 raise ValueError("state.observed requires payload.value")
+            if self.payload.get("state_key") == "audio.recording":
+                AudioSegmentData.model_validate(self.payload.get("value"))
         if self.layer == "perception" and self.payload.get("valid_until") is not None:
             valid_until = self.payload["valid_until"]
             if not isinstance(valid_until, str):

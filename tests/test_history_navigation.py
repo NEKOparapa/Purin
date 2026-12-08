@@ -24,7 +24,7 @@ def test_history_navigation(tmp_path: Path) -> None:
         }),
         "/admin/events": ("事件记录", {
             "conversation": "交流层", "notification": "通知层", "perception": "感知层",
-            "slice": "切片层", "record": "记录层", "timeline": "合并线",
+            "record": "记录层",
         }),
     }
 
@@ -117,8 +117,10 @@ def test_history_navigation(tmp_path: Path) -> None:
             for url, status in (
                 ("/admin/agent-runs?view=conversation", 400),
                 ("/admin/events?view=chat", 400),
+                ("/admin/events?view=slice", 400),
+                ("/admin/events?view=timeline", 400),
                 ("/admin/records?view=unknown", 400),
-                ("/admin/events?view=slice&view=timeline", 400),
+                ("/admin/events?view=perception&view=record", 400),
                 ("/admin/agent-runs?conversation=missing", 404),
             ):
                 async with client.get(url, headers=headers, allow_redirects=False) as response:

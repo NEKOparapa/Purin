@@ -1,4 +1,4 @@
-"""按相对时间窗或关键词检索已落盘的多端感知与切片记录。"""
+"""按相对时间窗或关键词检索已落盘的多端感知记录。"""
 
 import json
 from collections.abc import Callable
@@ -23,7 +23,7 @@ class PerceptionReadRequest(BaseModel):
         default=None,
         min_length=1,
         max_length=120,
-        description="可选关键词过滤（匹配应用名、窗口标题、输入文本或切片摘要）。",
+        description="可选关键词过滤（匹配应用名、窗口标题、输入文本、阅读进度或录音转写）。",
     )
     limit: int = Field(
         default=20,
@@ -59,7 +59,7 @@ def create_perception_read_tool(
 
     return Tool(
         "perception_read",
-        "按时间窗或关键词只读检索用户多端原始感知与切片细节（窗口停留、输入片段、手机使用、语音/截图切片）。"
+        "按时间窗或关键词只读检索用户多端原始感知细节（窗口停留、输入片段、手机使用、阅读进度、录音转写与截图识别）。"
         "整理资料时按需核实时间、来源或观察细节。查询范围为当前账号。",
         PerceptionReadRequest,
         execute,

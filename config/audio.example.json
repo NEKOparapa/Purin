@@ -16,8 +16,7 @@
   },
   "events": {
     "database_path": "../data/events.sqlite3",
-    "slices": {
-      "enabled": true,
+    "perception": {
       "timezone": "Asia/Shanghai",
       "image": {
         "enabled": true,

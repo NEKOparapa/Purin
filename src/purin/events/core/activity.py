@@ -1,9 +1,7 @@
-"""将设备观测和已完成的切片投影成可比较、有来源的会话消息。"""
+"""将设备观测与已完成转写/识别的媒体感知投影成可比较、有来源的活动条目。"""
 
 import json
-from collections.abc import Sequence
 from datetime import datetime, timedelta, tzinfo
-from typing import Literal
 
 from pydantic import AwareDatetime, JsonValue
 
@@ -15,10 +13,11 @@ from purin.events.core.desktop import (
     visit_rows,
 )
 from purin.events.core.presentation import body_text, origin_text, timestamp_text
-from purin.events.core.slices import SliceStreamItem
-from purin.events.core.types import AudioSliceData, EventRecord, Identifier, _Record
+from purin.events.core.types import AudioSegmentData, EventRecord, Identifier, _Record
 
 MOBILE_USAGE_STATE_KEY = "mobile.app_usage"
+AUDIO_RECORDING_STATE_KEY = "audio.recording"
+READER_PROGRESS_STATE_KEY = "reader.progress"
 
 
 class ActivityItem(_Record):
@@ -29,7 +28,6 @@ class ActivityItem(_Record):
     conversation_id: Identifier | None
     device_id: Identifier
     source_id: Identifier
-    kind: Literal["perception", "slice"]
     activity_key: str
     content: JsonValue
     event_type: str
@@ -45,12 +43,26 @@ def _key(*parts: object) -> str:
     return json.dumps(parts, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
+def perception_subject(event: EventRecord) -> str | None:
+    subject = event.payload.get("subject")
+    if not isinstance(subject, str):
+        return None
+    if event.payload.get("state_key") == READER_PROGRESS_STATE_KEY:
+        # The reader queues each book independently and can upload them out of time order.
+        value = event.payload.get("value")
+        if isinstance(value, dict):
+            return _key(subject, value.get("format"), value.get("book_id"))
+    return subject
+
+
 def perception_activity(event: EventRecord) -> ActivityItem:
     payload = event.payload
     if event.type == "state.observed":
         content = {key: payload[key] for key in ("subject", "state_key", "value")}
         if payload.get("state_key") == "mobile.location" and "map_location" in payload:
             content["map_location"] = payload["map_location"]
+        if payload.get("state_key") == AUDIO_RECORDING_STATE_KEY and "transcript" in payload:
+            content["transcript"] = payload["transcript"]
     else:
         content = {key: value for key, value in payload.items() if key != "valid_until"}
     expiry = payload.get("valid_until")
@@ -60,14 +72,13 @@ def perception_activity(event: EventRecord) -> ActivityItem:
         conversation_id=event.conversation_id,
         device_id=event.device_id,
         source_id=event.source_id,
-        kind="perception",
         activity_key=_key(
             "perception",
             event.conversation_id,
             event.device_id,
             event.source_id,
             event.type,
-            payload.get("subject"),
+            perception_subject(event),
             payload.get("state_key"),
         ),
         content=content,
@@ -79,30 +90,37 @@ def perception_activity(event: EventRecord) -> ActivityItem:
     )
 
 
-def slice_activity(
-    item: SliceStreamItem, sources: Sequence[EventRecord], *, known_at: datetime
+def audio_recording_activity(
+    event: EventRecord, transcript: str, *, known_at: datetime
 ) -> ActivityItem:
-    ended_at = item.ended_at
-    if len(sources) == 1 and sources[0].type == "slice.audio":
-        audio = AudioSliceData.model_validate(sources[0].payload["audio"])
-        group: tuple[object, ...] = ("audio", audio.recording_id, audio.sequence)
-        ended_at = item.started_at + timedelta(seconds=audio.samples / audio.sample_rate)
-    else:
-        group = ("events", sorted(item.source_event_ids))
+    audio = AudioSegmentData.model_validate(event.payload["value"])
+    ended_at = event.occurred_at + timedelta(seconds=audio.samples / audio.sample_rate)
     return ActivityItem(
-        activity_id=item.item_id,
-        user_id=item.user_id,
-        conversation_id=item.conversation_id,
-        device_id=item.device_id,
-        source_id=item.source_id,
-        kind="slice",
-        activity_key=_key("slice", item.conversation_id, item.device_id, item.source_id, *group),
-        content={"text": item.text},
-        event_type="slice.summary",
-        occurred_at=item.started_at,
+        activity_id=event.event_id,
+        user_id=event.user_id,
+        conversation_id=event.conversation_id,
+        device_id=event.device_id,
+        source_id=event.source_id,
+        activity_key=_key(
+            "perception",
+            event.conversation_id,
+            event.device_id,
+            event.source_id,
+            AUDIO_RECORDING_STATE_KEY,
+            audio.recording_id,
+            audio.sequence,
+        ),
+        content={
+            "state_key": AUDIO_RECORDING_STATE_KEY,
+            "transcript": transcript,
+            "recording_id": audio.recording_id,
+            "sequence": audio.sequence,
+        },
+        event_type=AUDIO_RECORDING_STATE_KEY,
+        occurred_at=event.occurred_at,
         ended_at=ended_at,
         known_at=known_at,
-        source_event_ids=item.source_event_ids,
+        source_event_ids=(event.event_id,),
     )
 
 
@@ -282,48 +300,57 @@ def activity_message(item: ActivityItem) -> UserMessage:
     if (item.ended_at or item.occurred_at) > item.known_at:
         timestamp += "（来源报告的时间晚于接收时间，待确认）"
     content = item.content
-    if item.kind == "slice" and isinstance(content, dict):
-        # 单条切片的正文可能已经带有与时间字段相同的前缀。
-        prefix = item.occurred_at.isoformat(timespec="seconds") + " "
-        text = body_text(content["text"])
-        if item.ended_at == item.occurred_at and len(item.source_event_ids) == 1:
-            text = text.removeprefix(prefix)
-        source = "录音" if item.source_id.startswith("recording:") else item.source_id
-        origin = origin_text("活动更新 · 切片", item.device_id, source)
-    else:
-        origin = origin_text("活动更新 · 感知", item.device_id, item.source_id)
-        if item.event_type == "state.observed" and isinstance(content, dict):
-            subject = content.get("subject")
-            span = _app_span(content, item.device_id)
-            text = span[0] if span else f"{content['state_key']}：{body_text(content['value'])}"
-            if content["state_key"] == "mobile.location" and isinstance(
-                fix := content["value"], dict
-            ):
-                place = content.get("map_location")
-                address = (
-                    (place.get("address") or "未找到地图地址")
-                    if isinstance(place, dict)
-                    else "等待地点解析"
-                )
-                verb = {"arrival": "到达", "departure": "离开"}.get(str(fix.get("kind")), "位置")
-                accuracy = fix.get("accuracy_m")
-                text = f"{verb}：{address}"
-                if isinstance(accuracy, (int, float)):
-                    text += f"（定位误差约 {accuracy:.0f} 米）"
-            if subject and subject != f"device:{item.device_id}":
-                text = f"{subject} · {text}"
-        elif item.event_type == "desktop.visual" and isinstance(content, str):
-            text = content
+    source = "录音" if item.source_id.startswith("recording:") else item.source_id
+    origin = origin_text("活动更新 · 感知", item.device_id, source)
+    if item.event_type == AUDIO_RECORDING_STATE_KEY and isinstance(content, dict):
+        text = "录音转写：" + body_text(content.get("transcript", ""))
+    elif item.event_type == "state.observed" and isinstance(content, dict):
+        subject = content.get("subject")
+        state_key = content.get("state_key")
+        value = content.get("value")
+        span = _app_span(content, item.device_id)
+        if span:
+            text = span[0]
+        elif state_key == AUDIO_RECORDING_STATE_KEY:
+            transcript = content.get("transcript")
+            if isinstance(transcript, str):
+                text = f"录音转写：{transcript}" if transcript.strip() else "录音片段未识别到语音"
+            else:
+                text = "录音片段等待转写"
+        elif (
+            state_key == READER_PROGRESS_STATE_KEY
+            and isinstance(value, dict)
+            and isinstance(summary := value.get("text"), str)
+            and summary.strip()
+        ):
+            text = summary.strip()
         else:
-            text = f"{item.event_type}：{body_text(content)}"
+            text = f"{state_key}：{body_text(value)}"
+        if state_key == "mobile.location" and isinstance(fix := value, dict):
+            place = content.get("map_location")
+            address = (
+                (place.get("address") or "未找到地图地址")
+                if isinstance(place, dict)
+                else "等待地点解析"
+            )
+            verb = {"arrival": "到达", "departure": "离开"}.get(str(fix.get("kind")), "位置")
+            accuracy = fix.get("accuracy_m")
+            text = f"{verb}：{address}"
+            if isinstance(accuracy, (int, float)):
+                text += f"（定位误差约 {accuracy:.0f} 米）"
+        if subject and subject != f"device:{item.device_id}":
+            text = f"{subject} · {text}"
+    elif item.event_type == "desktop.visual" and isinstance(content, str):
+        text = content
+    else:
+        text = f"{item.event_type}：{body_text(content)}"
     return UserMessage(text, "timeline", timestamp, origin)
 
 
 def timeline_line(item: ActivityItem, *, zone: tzinfo | None = None) -> str:
     content = item.content
     if (
-        item.kind == "perception"
-        and item.event_type == "state.observed"
+        item.event_type == "state.observed"
         and isinstance(content, dict)
         and content.get("subject") in (None, f"device:{item.device_id}")
         and item.source_id == "default"

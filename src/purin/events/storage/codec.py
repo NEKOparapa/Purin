@@ -15,14 +15,12 @@ from purin.agent.core.types import (
 from purin.events.core.types import (
     EventError,
     EventInput,
-    Layer,
 )
 
-EVENT_TABLES: dict[Layer, str] = {
+EVENT_TABLES: dict[str, str] = {
     "conversation": "conversation_events",
     "notification": "notification_events",
     "perception": "perception_events",
-    "slice": "slice_events",
 }
 
 

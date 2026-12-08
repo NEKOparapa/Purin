@@ -1,16 +1,22 @@
-"""Authenticated device audio ingestion; immutable files precede durable slice receipts."""
+"""Authenticated device audio perception ingestion and background ASR worker."""
 
 import asyncio
+import hashlib
+import logging
 import re
-from datetime import UTC, datetime, timedelta
+from collections.abc import AsyncIterator, Callable
+from datetime import timedelta
 from pathlib import Path
 
 from aiohttp import web
 
-from purin.config.models import AudioSliceSettings, HTTPDeviceBinding
-from purin.events.core import DuplicateEventError, EventError
+from purin.config.models import AudioPerceptionSettings, HTTPDeviceBinding
+from purin.events.asr import AudioTranscriber, DeepSeekASR
+from purin.events.core import AudioSegmentData, DuplicateEventError, EventError
 from purin.events.ingress import EventGateway
 from purin.interfaces.media_file import save_media
+
+logger = logging.getLogger(__name__)
 
 
 class AudioUploadError(Exception):
@@ -129,13 +135,32 @@ def _save_recording(directory: Path, data: bytes, samples: int) -> str:
 
 class AudioUploads:
     def __init__(
-        self, settings: AudioSliceSettings, gateway: EventGateway, *, base_dir: str | Path
+        self,
+        settings: AudioPerceptionSettings,
+        gateway: EventGateway,
+        *,
+        base_dir: str | Path,
+        api_key: str | Callable[[], str] | None = None,
+        retry_delay: float = 5.0,
+        transcriber: AudioTranscriber | None = None,
     ) -> None:
         self.settings = settings.model_copy(deep=True)
         self.gateway = gateway
         path = Path(settings.storage_path).expanduser()
         self.directory = (Path(base_dir).resolve() / path).resolve()
+        self.retry_delay = retry_delay
         self._slots = asyncio.Semaphore(2)
+        self._process_lock = asyncio.Lock()
+        self.wake = asyncio.Event()
+        self._transcriber = transcriber
+        if self._transcriber is None and self.settings.enabled:
+            resolved_key = api_key if api_key is not None else self.settings.asr.resolve_api_key
+            self._transcriber = DeepSeekASR(
+                endpoint=self.settings.asr.endpoint,
+                api_key=resolved_key,
+                timeout=self.settings.asr.timeout,
+                max_audio_bytes=self.settings.max_segment_bytes,
+            )
 
     @staticmethod
     def _header(request: web.Request, name: str) -> str:
@@ -150,6 +175,65 @@ class AudioUploads:
         if re.fullmatch(r"[0-9]{1,16}", value) is None or not low <= int(value) <= high:
             raise AudioUploadError(400, "invalid_audio_metadata")
         return int(value)
+
+    def _verified_path(self, audio: AudioSegmentData) -> Path:
+        path = (self.directory / audio.file).resolve()
+        if path.parent != self.directory or not path.is_file():
+            raise ValueError("Audio file is outside configured storage or missing")
+        if path.stat().st_size != audio.bytes or audio.bytes > self.settings.max_segment_bytes:
+            raise ValueError("Audio file size differs from its persisted reference")
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if digest != audio.sha256:
+            raise ValueError("Audio file digest differs from its persisted reference")
+        return path
+
+    async def process_once(self) -> bool:
+        """Transcribe at most one queued audio perception segment."""
+        if self._transcriber is None:
+            return False
+        async with self._process_lock:
+            store = self.gateway.store
+            job = store.next_perception_audio()
+            if job is None:
+                return False
+            event, attempts = job
+            try:
+                audio = AudioSegmentData.model_validate(event.payload["value"])
+                path = await asyncio.to_thread(self._verified_path, audio)
+                transcript = await self._transcriber.transcribe(path)
+                if store.finish_perception_audio(event.event_id, transcript):
+                    self.gateway.wakeup("perception", event.user_id)
+            except Exception as exc:
+                delay = min(3600.0, self.retry_delay * (2 ** min(attempts, 10)))
+                store.retry_perception_audio(event.event_id, type(exc).__name__, delay)
+                logger.warning("录音感知转写待重试", extra={"error_type": type(exc).__name__})
+            return True
+
+    async def _run(self) -> None:
+        while True:
+            self.wake.clear()
+            if await self.process_once():
+                continue
+            try:
+                async with asyncio.timeout(5):
+                    await self.wake.wait()
+            except TimeoutError:
+                pass
+
+    async def lifetime(self, _: web.Application) -> AsyncIterator[None]:
+        if not self.settings.enabled or self._transcriber is None:
+            yield
+            return
+        task = asyncio.create_task(self._run(), name="purin-audio-perception")
+        try:
+            yield
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     async def submit(self, request: web.Request, binding: HTTPDeviceBinding) -> web.Response:
         if not self.settings.enabled:
@@ -175,7 +259,7 @@ class AudioUploads:
             elapsed = self._number(
                 request, "X-Recording-Elapsed-Samples", start + samples, 365 * 86400 * rate
             )
-        occurred_at = datetime.now(UTC) - timedelta(seconds=(elapsed - start) / rate)
+        occurred_at = self.gateway.store.now_utc() - timedelta(seconds=(elapsed - start) / rate)
         limit = self.settings.max_segment_bytes
         if request.content_length is not None and request.content_length > limit:
             raise AudioUploadError(413, "audio_too_large")
@@ -211,11 +295,11 @@ class AudioUploads:
                 "samples": samples,
             }
             try:
-                receipt = await self.gateway.slice.connect(
+                receipt = await self.gateway.perception.connect(
                     binding.device_id,
                     conversation_id=binding.conversation_id,
                     source_id="recording:" + recording,
-                ).record_audio(
+                ).observe_audio(
                     audio,
                     producer_event_id=f"audio:{recording}:{sequence}",
                     occurred_at=occurred_at,
@@ -225,12 +309,14 @@ class AudioUploads:
                 raise AudioUploadError(409, "audio_id_conflict") from None
             except EventError:
                 raise AudioUploadError(400, "audio_event_rejected") from None
-        status = self.gateway.store.slices.get_slice_status(receipt.event.event_id)
+        status = self.gateway.store.perception_audio_status(receipt.event.event_id)
+        if not receipt.duplicate and status["status"] == "pending":
+            self.wake.set()
         return web.json_response(
             {
                 "event_id": receipt.event.event_id,
                 "duplicate": receipt.duplicate,
-                "status": status.status,
+                "status": status["status"],
             },
             status=202,
         )

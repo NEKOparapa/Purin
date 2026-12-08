@@ -4,7 +4,22 @@ import hashlib
 import json
 import os
 import tempfile
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image
+
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+
+
+def validate_jpeg(data: bytes) -> None:
+    try:
+        with Image.open(BytesIO(data), formats=["JPEG"]) as image:
+            if image.width * image.height > 12_000_000:
+                raise ValueError("Screenshot too large")
+            image.load()
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("Invalid JPEG") from exc
 
 
 def desktop_frame_directory(

@@ -19,8 +19,8 @@ from markitdown import (
 )
 from markitdown.converters import AudioConverter
 
-from purin.events.slices.asr import DeepSeekASR
-from purin.events.slices.asr_audio import pcm_wav_parts
+from purin.events.asr import DeepSeekASR
+from purin.events.asr_audio import pcm_wav_parts
 
 
 def check_archive(data: bytes) -> None:

@@ -1,4 +1,4 @@
-"""独立感知 Agent：消费确定性感知/切片批次，自由编写共享黑板并维护今日行为档案。"""
+"""独立感知 Agent：消费确定性感知活动批次，自由编写共享黑板并维护今日行为档案。"""
 
 import asyncio
 import re
@@ -40,7 +40,7 @@ _BLACKBOARD_META_RE = re.compile(
 
 PERCEPTION_SYSTEM_PROMPT = """你是 Purin 的独立后台感知 Agent。
 每次运行均从空白会话开始。跨次延续的信息只来自共享黑板和今日活动记录。
-结合这两份文档与本批新到的感知、切片资料，产出更新后的两份 Markdown 文档：
+结合这两份文档与本批新到的感知资料，产出更新后的两份 Markdown 文档：
 1. 「共享黑板」（blackboard/shared.md）：供前台主 Agent 在对话时快速了解用户当下处境与近期上下文。
    - 使用自由、清晰的 Markdown 排版（无需死板填表，按当前真实情境灵活使用小标题、列表或简短摘录）；
    - 控制在精炼篇幅内（不超过 {max_chars} 字），新状态直接覆盖已过时的旧细节；
@@ -350,7 +350,7 @@ class PerceptionAgentRunner:
             f"{current_bb.body or '（空）'}\n\n"
             f"【今日活动记录（{daily_path}）】\n"
             f"{daily_reference(existing_daily or '') or '（今日尚无记录）'}\n\n"
-            f"【本批合并线（感知与切片，共 {len(activities)} 条）】\n{activity_lines}"
+            f"【本批感知活动（共 {len(activities)} 条）】\n{activity_lines}"
         )
         if tool_receipts:
             prompt += "\n\n【新到的感知工具回执】\n" + "\n".join(tool_receipts)

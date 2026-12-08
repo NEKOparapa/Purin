@@ -35,9 +35,7 @@ _RECORD_PAGES = {
         "conversation": "交流层",
         "notification": "通知层",
         "perception": "感知层",
-        "slice": "切片层",
         "record": "记录层",
-        "timeline": "合并线",
     }),
 }
 _MEMORY_AREAS = {
@@ -65,7 +63,13 @@ def _elapsed(seconds: int) -> str:
 
 
 class AdminPanel:
-    def __init__(self, settings: HTTPAdminSettings, environ: Mapping[str, str] | None) -> None:
+    def __init__(
+        self,
+        settings: HTTPAdminSettings,
+        environ: Mapping[str, str] | None,
+        *,
+        bucket_threshold: int,
+    ) -> None:
         self.auth = AdminAuth(settings, environ)
         self.templates = Environment(
             loader=PackageLoader("purin.interfaces.admin"),
@@ -73,6 +77,7 @@ class AdminPanel:
         )
         self.templates.filters["elapsed"] = _elapsed
         self.templates.globals["record_pages"] = _RECORD_PAGES
+        self.templates.globals["bucket_threshold"] = bucket_threshold
 
     def add_routes(self, app: web.Application) -> None:
         router = app.router
@@ -97,10 +102,7 @@ class AdminPanel:
         scoped = _RECORDS + "/c-{admin_conversation}"
         for path, handler in (
             ("/history", record_data.history),
-            ("/history/screenshot-groups/{group_id}", record_data.history),
-            ("/history/compression/sources/{source_id}", record_data.compression_sources),
             ("/history/perceptions/{event_id}/stages", record_data.perception_stages),
-            ("/history/traces/{target}", record_data.trace_members),
             ("/history/files/{id}", record_data.attachment),
             ("/items", record_data.list_items),
             ("/items/{item_id}", record_data.get_item_content),
@@ -153,9 +155,18 @@ class AdminPanel:
         conversation = request.query.get("conversation", scopes[0][1] if scopes else "")
         view = request.query.get("view", "conversation" if request.path == _EVENTS else "chat")
         path = next((p for p, (_, views) in _RECORD_PAGES.items() if view in views), None)
+        allowed = {"conversation", "view"}
+        if view in {"perceptionagent", "memoryagent"}:
+            allowed.add("run_id")
         if path is None or request.path not in (_RECORDS, path) or any(
-            key not in {"conversation", "view"} or len(request.query.getall(key)) != 1
+            key not in allowed or len(request.query.getall(key)) != 1
             for key in request.query
+        ):
+            raise HTTPError(400, "invalid_query")
+        run_id = request.query.get("run_id")
+        if run_id is not None and (
+            not run_id.isascii() or not run_id.isdecimal() or len(run_id) > 19
+            or not 1 <= int(run_id) <= 2**63 - 1
         ):
             raise HTTPError(400, "invalid_query")
         if "conversation" in request.query and not any(c == conversation for _, c in scopes):
@@ -171,6 +182,7 @@ class AdminPanel:
             record_title=title,
             views=views,
             view=view,
+            run_id=run_id,
         )
 
     async def login(self, request: web.Request) -> web.Response:

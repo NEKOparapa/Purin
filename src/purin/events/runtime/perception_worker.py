@@ -110,14 +110,15 @@ class PerceptionWorker:
                 threshold=self.settings.bucket_threshold,
             )
             now = self.store.now_utc()
-            if not force:
+            threshold = state.active_threshold or self.settings.bucket_threshold
+            if not force and state.active_threshold is None:
                 decision = evaluate_bucket(
                     bucket_score=state.bucket_score,
                     urgent_pending=state.urgent_pending,
                     pending_since=state.pending_since,
                     last_run_at=state.last_run_at,
                     now=now.timestamp(),
-                    threshold=self.settings.bucket_threshold,
+                    threshold=threshold,
                     debounce_seconds=self.settings.debounce_seconds,
                     cooldown_seconds=self.settings.cooldown_seconds,
                 )
@@ -125,6 +126,8 @@ class PerceptionWorker:
                     return False, decision.wait_seconds
 
             worked = False
+            continuation = state.processed_seq > state.bucket_start_seq
+            anchor_seq = None if continuation else repository.threshold_anchor(state, threshold)
             through_seq = state.processed_seq
             while through_seq < state.scored_seq:
                 after_seq = through_seq
@@ -136,8 +139,16 @@ class PerceptionWorker:
                 )
                 if activities:
                     with repository.track_page(
-                        user, after_seq=after_seq, through_seq=through_seq, owner_id=owner_id,
+                        user,
+                        after_seq=after_seq,
+                        through_seq=through_seq,
+                        bucket_score=state.bucket_score,
+                        threshold=threshold,
+                        anchor_seq=None if continuation else anchor_seq,
+                        is_continuation=continuation,
+                        owner_id=owner_id,
                     ) as run:
+                        continuation = True
                         rooms = {activity.item.conversation_id for activity in activities}
                         room = next(iter(rooms)) if len(rooms) == 1 else None
                         tools, receipts = prepare_background_tools(

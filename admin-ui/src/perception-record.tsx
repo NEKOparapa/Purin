@@ -15,7 +15,10 @@ export function PerceptionRecord({ item }: { item: HistoryItem }) {
   return (
     <>
       {record(payload.map_location).provider === 'photon' && (
-        <p>地点由 Photon 解析。地图数据来自 <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap 贡献者</a>。</p>
+        <p>
+          地点由 Photon 解析。地图数据来自{' '}
+          <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap 贡献者</a>。
+        </p>
       )}
       {item.raw ? (
         <details className="stage-disclosure">
@@ -26,7 +29,7 @@ export function PerceptionRecord({ item }: { item: HistoryItem }) {
         <p>{item.text || '原始 JSON 未记录。'}</p>
       )}
       {files.length ? (
-        <details className="stage-disclosure">
+        <details className="stage-disclosure" open={payload.state_key === 'audio.recording'}>
           <summary>附件（{files.length}）</summary>
           {payload.image_recognition === 'pending' && <small role="status">正在识别截图</small>}
           {payload.image_recognition === 'retrying' && (
@@ -34,6 +37,10 @@ export function PerceptionRecord({ item }: { item: HistoryItem }) {
           )}
           {payload.image_recognition === 'awaiting_model' && (
             <small role="status">截图已保存，等待配置视觉模型</small>
+          )}
+          {payload.audio_transcription === 'pending' && <small role="status">正在转写录音</small>}
+          {payload.audio_transcription === 'retrying' && (
+            <small role="status">录音转写等待重试</small>
           )}
           {files.map((file) => {
             const index = /:frame:(\d+)$/.exec(file.id)

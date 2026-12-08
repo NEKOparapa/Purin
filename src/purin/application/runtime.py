@@ -1,24 +1,17 @@
-"""组装事件存储、媒体处理、记忆后台任务和会话调度器。"""
+"""组装事件存储、记忆后台任务、感知后台任务和会话调度器。"""
 
 from pathlib import Path
-from typing import Literal
 
 from purin.agent import Model
 from purin.application.paths import _memory_root, _path
-from purin.config.api_keys import APIKeyRegistry
 from purin.config.models import (
     ConfigError,
     EventSettings,
-    SliceSettings,
 )
-from purin.events.core.timeline_compression import TimelinePolicy
 from purin.events.ingress import EventGateway
 from purin.events.runtime import OutputRouter, RunnerFactory, RunScheduler
 from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.perception_worker import PerceptionWorker
-from purin.events.slices.audio import AudioSliceProcessor
-from purin.events.slices.image import ImageSliceProcessor
-from purin.events.slices.processor import SliceProcessor
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
 
@@ -29,35 +22,11 @@ def create_store(settings: EventSettings, *, base_dir: str | Path = ".") -> SQLi
     if settings.database_path != ":memory:":
         path = _path(settings.database_path, base_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
-    timeline = settings.timeline_compression
-    policy = TimelinePolicy(
-        delivery_tokens=timeline.delivery_tokens,
-        timezone=settings.slices.timezone,
-    )
     return SQLiteStore(
         path,
         max_event_bytes=settings.max_event_bytes,
-        timeline_policy=policy,
+        timezone=settings.perception.timezone,
         records_storage_path=_path(settings.memory.records_storage_path, base_dir),
-    )
-
-
-def create_image_processor(
-    settings: SliceSettings,
-    image_model: Model | None,
-    *,
-    base_dir: str | Path = ".",
-) -> ImageSliceProcessor | None:
-    image = settings.image
-    if not image.enabled:
-        return None
-    if image_model is None or image.model is None:
-        raise ConfigError("Screenshot description requires a separate image_model")
-    return ImageSliceProcessor(
-        image_model,
-        _path(image.storage_path, base_dir),
-        timeout=image.model.timeout,
-        max_chars=settings.max_output_chars,
     )
 
 
@@ -67,45 +36,12 @@ def create_scheduler(
     runner_factory: RunnerFactory,
     *,
     main_model: Model | None = None,
-    image_model: Model | None = None,
-    image_processor: ImageSliceProcessor | None = None,
     memory_model: Model | None = None,
     perception_model: Model | None = None,
-    api_keys: APIKeyRegistry | None = None,
     base_dir: str | Path = ".",
 ) -> RunScheduler:
     """将存储之外的事件运行参数集中应用到调度、资料组装和输出组件。"""
-    slices = settings.slices
-    processor: SliceProcessor | Literal[False] = False
-    if slices.enabled:
-        audio_processor = None
-        if slices.audio.enabled:
-            from purin.events.slices.asr import DeepSeekASR
-
-            audio = slices.audio
-            asr_key = api_keys.provider("asr") if api_keys else audio.asr.resolve_api_key
-            audio_processor = AudioSliceProcessor(
-                gateway.store,
-                DeepSeekASR(
-                    endpoint=audio.asr.endpoint,
-                    api_key=asr_key if api_keys and api_keys.can_provision else asr_key(),
-                    timeout=audio.asr.timeout,
-                    max_audio_bytes=audio.max_segment_bytes,
-                ),
-                storage_path=_path(audio.storage_path, base_dir),
-                max_segment_bytes=audio.max_segment_bytes,
-            )
-        if image_processor is None:
-            image_processor = create_image_processor(slices, image_model, base_dir=base_dir)
-        processor = SliceProcessor(
-            gateway.store,
-            timezone=slices.timezone,
-            batch_size=slices.batch_size,
-            max_output_chars=slices.max_output_chars,
-            retry_delay=slices.retry_delay,
-            audio_processor=audio_processor,
-            image_processor=image_processor,
-        )
+    timezone = settings.perception.timezone
     memory = settings.memory
     vaults: dict[str, MemoryVault] = {}
     if memory.enabled:
@@ -119,7 +55,7 @@ def create_scheduler(
             raise ConfigError("Memory directories must be separate and cannot overlap")
         for user, root in roots.items():
             vault = MemoryVault(
-                root, timezone=slices.timezone, git_snapshot_enabled=memory.git_snapshot_enabled
+                root, timezone=timezone, git_snapshot_enabled=memory.git_snapshot_enabled
             )
             vault.initialize()
             vault.retire_generated_activity()
@@ -138,7 +74,7 @@ def create_scheduler(
             vaults,
             model,
             memory,
-            timezone=slices.timezone,
+            timezone=timezone,
             keep_active_daily_days=settings.perception_agent.keep_active_daily_days,
         )
         perception_cfg = settings.perception_agent
@@ -153,7 +89,7 @@ def create_scheduler(
                 vaults,
                 p_model,
                 perception_cfg,
-                timezone=slices.timezone,
+                timezone=timezone,
             )
     return RunScheduler(
         gateway,
@@ -162,7 +98,6 @@ def create_scheduler(
         memory_worker=memory_worker,
         perception_worker=perception_worker,
         memory_prompt_budgets=memory.prompt_budgets,
-        slice_processor=processor,
         output_router=OutputRouter(gateway.store, delivery_timeout=settings.delivery_timeout),
         max_concurrency=settings.max_concurrency,
         poll_interval=settings.poll_interval,

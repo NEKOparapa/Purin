@@ -11,7 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Self
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -23,7 +23,6 @@ from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.output import OutputRouter
 from purin.events.runtime.perception_worker import PerceptionWorker
 from purin.events.runtime.session import SessionRun
-from purin.events.slices.processor import SliceProcessor
 from purin.logging import log_context
 from purin.memory import MemoryVault, build_memory_prompt
 
@@ -85,7 +84,6 @@ class RunScheduler:
         perception_worker: PerceptionWorker | None = None,
         memory_prompt_budgets: "MemoryPromptBudgetSettings | None" = None,
         output_router: OutputRouter | None = None,
-        slice_processor: SliceProcessor | Literal[False] | None = None,
         max_concurrency: int = 4,
         poll_interval: float = 0.1,
         lease_seconds: float = 30.0,
@@ -112,15 +110,6 @@ class RunScheduler:
         self.perception_worker = perception_worker
         self.memory_prompt_budgets = memory_prompt_budgets
         self.runner_factory = runner_factory
-        self.slice_processor = (
-            SliceProcessor(self.store)
-            if slice_processor is None
-            else None
-            if slice_processor is False
-            else slice_processor
-        )
-        if self.slice_processor is not None and self.slice_processor.store is not self.store:
-            raise ValueError("Slice processor must share the scheduler store instance")
         self.assembler = assembler if assembler is not None else ContextAssembler(self.store)
         self._context_for_run = (
             assembler.assemble if assembler is not None else self.assembler.prepare_run
@@ -146,7 +135,6 @@ class RunScheduler:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._dispatcher: asyncio.Task[None] | None = None
         self._delivery: asyncio.Task[int] | None = None
-        self._slice_task: asyncio.Task[int] | None = None
         self._deliveries: set[asyncio.Task[int]] = set()
         self._close_task: asyncio.Task[None] | None = None
         self._unsubscribe: Callable[[], None] | None = None
@@ -192,7 +180,7 @@ class RunScheduler:
         elif source in ("record", "memory_schedule"):
             if self.memory_worker is not None and user_id is not None:
                 self.memory_worker.wakeup(user_id)
-        elif source in ("conversation", "notification", "slice"):
+        elif source in ("conversation", "notification"):
             self.wakeup()
 
     def _check_loop(self) -> asyncio.AbstractEventLoop:
@@ -284,10 +272,6 @@ class RunScheduler:
                 delivery.cancel()
             for task in background:
                 task.cancel()
-            if self._slice_task is not None:
-                self._slice_task.cancel()
-                await asyncio.gather(self._slice_task, return_exceptions=True)
-                self._slice_task = None
             await asyncio.gather(*workers, return_exceptions=True)
             await asyncio.gather(*background, return_exceptions=True)
             # 尚未进入协程的任务被取消时不会执行自身 finally，显式收尾其记录。
@@ -331,21 +315,6 @@ class RunScheduler:
         for run_id, signal in self._input_signals.items():
             if not signal.is_set() and self.store.sessions.has_pending_inputs(run_id):
                 signal.set()
-        if self._slice_task is not None and self._slice_task.done():
-            # A cancelled slice task leaves its input pending. Only cancelling
-            # the dispatcher itself should initiate service shutdown.
-            finished = self._slice_task
-            self._slice_task = None
-            if not finished.cancelled():
-                finished.result()
-        if (
-            self.slice_processor is not None
-            and self._slice_task is None
-            and self.store.slices.pending_slices(limit=1)
-        ):
-            self._slice_task = asyncio.create_task(
-                self._process_slices(), name="purin-slice-processing"
-            )
         while len(self._workers) < self.max_concurrency:
             job = self.store.sessions.claim_next(
                 excluded_conversations=tuple(self._active_conversations),
@@ -394,22 +363,6 @@ class RunScheduler:
                 await asyncio.sleep(_WORKER_RESTART_DELAY)
         finally:
             self._managed.reset(token)
-
-    async def _process_slices(self) -> int:
-        """切片只有独立的投影任务，不占用会话并发额度或创建 Agent 工作项。"""
-        assert self.slice_processor is not None
-        token = self._managed.set(True)
-        try:
-            count = await self.slice_processor.process_pending(
-                owner_id=self._owner_id,
-                on_projected=partial(self.gateway.wakeup, "perception"),
-            )
-            if count:
-                self.wakeup()
-            return count
-        finally:
-            self._managed.reset(token)
-            self._changed.set()
 
     def _spawn_delivery(self) -> asyncio.Task[int]:
         """所有投递都归调度器所有，等待者取消不撤回投递，关闭统一回收。"""
@@ -517,7 +470,7 @@ class RunScheduler:
             self._input_signals[job.job_id] = session.control.wake
             suffix = ""
             if vault is not None:
-                timezone = ZoneInfo(self.store.timeline_policy.timezone)
+                timezone = ZoneInfo(self.store.timezone)
                 today = self.store.now_utc().astimezone(timezone).date()
                 memory_prompt = await asyncio.to_thread(
                     build_memory_prompt, vault, self.memory_prompt_budgets, today=today
@@ -652,23 +605,6 @@ class RunScheduler:
         await asyncio.shield(self._dispatcher)
         if self._error is not None:
             raise RuntimeError("Event scheduler stopped after a failure") from self._error
-
-    async def wait_for_slices(self, *, timeout: float | None = 30) -> None:  # noqa: ASYNC109
-        """等待切片投影含延迟重试完成；取消等待不取消压缩，持续输入可能超时。"""
-        self._ensure_external_wait()
-        self._check_loop()
-        if self.slice_processor is None:
-            raise RuntimeError("Slice processing is disabled")
-        if timeout is not None and (
-            isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0
-        ):
-            raise ValueError("timeout must be finite and positive")
-        async with asyncio.timeout(timeout):
-            while True:
-                self._ensure_running()
-                if not self.store.slices.has_unprocessed_slices():
-                    return
-                await self._wait_change()
 
     async def aclose(self) -> None:
         """停止领取任务，取消自身运行并完成清理；排队事件保留供下次启动。"""

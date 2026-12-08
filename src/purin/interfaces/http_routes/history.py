@@ -18,32 +18,26 @@ async def chat_history(request: web.Request) -> web.Response:
 def history_page(request: web.Request, user_id: str, conversation_id: str) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     query = request.query
-    group_id = request.match_info.get("group_id")
-    allowed = {"cursor", "limit"} if group_id else {"view", "cursor", "limit", "grouped"}
-    if set(query) - allowed or any(len(query.getall(k)) != 1 for k in query):
+    if set(query) - {"view", "cursor", "limit", "run_id"} or any(
+        len(query.getall(k)) != 1 for k in query
+    ):
         raise HTTPError(400, "invalid_query")
     try:
         limit = int(query.get("limit", "50"))
-        if group_id:
-            page, cursor = interface.gateway.store.history.browse_screenshot_group(
-                user_id=user_id,
-                conversation_id=conversation_id,
-                group_id=group_id,
-                cursor=query.get("cursor"),
-                limit=limit,
-            )
-        else:
-            grouped = query.get("grouped", "0")
-            if grouped not in {"0", "1"}:
-                raise ValueError("Invalid grouping option")
-            page, cursor = interface.gateway.store.history.browse_history(
-                user_id=user_id,
-                conversation_id=conversation_id,
-                view=query.get("view", ""),
-                grouped=grouped == "1",
-                cursor=query.get("cursor"),
-                limit=limit,
-            )
+        history = interface.gateway.store.history
+        # Read before the page: a concurrent new marker is discovered on the next poll.
+        version = (
+            {"latest_trigger_id": history.latest_perception_trigger(user_id)}
+            if query.get("view") == "perception" and "cursor" not in query else {}
+        )
+        page, cursor = history.browse_history(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            view=query.get("view", ""),
+            cursor=query.get("cursor"),
+            limit=limit,
+            run_id=int(query["run_id"]) if "run_id" in query else None,
+        )
     except LookupError:
         raise HTTPError(404, "not_found") from None
     except ValueError:
@@ -61,21 +55,8 @@ def history_page(request: web.Request, user_id: str, conversation_id: str) -> we
             **({"raw": item.raw.model_dump(mode="json")} if item.raw is not None else {}),
             **({"filter_result": item.filter_result} if item.filter_result else {}),
             **({"usage": item.usage} if item.usage is not None else {}),
-            **(
-                {
-                    "context_messages": item.context_messages,
-                    "pending_context": item.pending_context,
-                }
-                if item.raw is not None
-                else {}
-            ),
+            **({"salience": item.salience} if item.salience is not None else {}),
             **({"members": item.members} if item.members else {}),
-            **(
-                {"material_type": item.material_type, "processing": item.processing}
-                if item.material_type
-                else {}
-            ),
-            **({"group": item.group} if item.group is not None else {}),
             **({"layer": item.layer} if item.layer is not None else {}),
             **({"device_id": item.device_id} if item.device_id is not None else {}),
             **({"message_id": item.message_id} if item.message_id is not None else {}),
@@ -83,7 +64,8 @@ def history_page(request: web.Request, user_id: str, conversation_id: str) -> we
         for item in page
     ]
     return web.json_response(
-        {"items": items, "next_cursor": cursor}, headers={"Cache-Control": "private, no-store"}
+        {"items": items, "next_cursor": cursor, **version},
+        headers={"Cache-Control": "private, no-store"},
     )
 
 

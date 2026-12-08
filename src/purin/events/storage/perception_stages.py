@@ -1,17 +1,17 @@
-"""Read filtering, projected text and context delivery for an observed event."""
+"""Read filtering, projected text and salience points for an observed perception event."""
 
 import sqlite3
 from typing import Any
 
-from purin.events.core.activity import perception_activity
+from pydantic import JsonValue
+
+from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY, perception_activity
 from purin.events.core.perception_rules import (
     SHORT_DWELL_SECONDS,
     RuleDecision,
     filter_perception,
 )
-from purin.events.core.timeline_compression import TimelinePolicy
 from purin.events.core.types import EventRecord
-from purin.events.storage.perception_trace import message_refs
 from purin.events.storage.read_snapshot import read_snapshot
 
 
@@ -20,9 +20,8 @@ def perception_stages(
     user: str,
     conversation: str,
     event_id: str,
-    policy: TimelinePolicy,
 ) -> dict[str, Any]:
-    """Inspect a reported event and its projections for this conversation."""
+    """Inspect a reported perception event and its projections for this conversation."""
     params = {
         "user": user,
         "conversation": conversation,
@@ -40,7 +39,7 @@ def perception_stages(
         event = EventRecord.model_validate_json(raw[0])
         rows = db.execute(
             "SELECT i.activity_id,i.occurred_at,m.dwell_threshold,m.deduct_short,m.perception_line,"
-            "m.perception_tokens,d.applied FROM activity_items i "
+            "m.perception_tokens,m.raw_points,m.credited_points FROM activity_items i "
             "CROSS JOIN activity_deliveries d ON d.activity_seq=i.seq "
             "AND d.conversation_id=:conversation "
             "JOIN activity_projections m ON m.activity_seq=i.seq "
@@ -51,30 +50,39 @@ def perception_stages(
         ).fetchall()
         decisions: list[RuleDecision] = []
         threshold = rows[0]["dwell_threshold"] if rows else SHORT_DWELL_SECONDS
-        kept = (
-            filter_perception(
-                perception_activity(event),
-                decisions,
-                threshold=threshold,
-                deduct_short=not rows or bool(rows[0]["deduct_short"]),
+        state_key = event.payload.get("state_key")
+        kept_content: JsonValue
+        if state_key == AUDIO_RECORDING_STATE_KEY:
+            kept_content = (
+                {"transcript": event.payload.get("transcript")}
+                if rows and event.payload.get("transcript")
+                else None
             )
-            if rows or raw["filter_reason"] == "short_dwell"
-            else None
-        )
+        else:
+            kept = (
+                filter_perception(
+                    perception_activity(event),
+                    decisions,
+                    threshold=threshold,
+                    deduct_short=not rows or bool(rows[0]["deduct_short"]),
+                )
+                if rows or raw["filter_reason"] == "short_dwell"
+                else None
+            )
+            kept_content = kept.content if kept is not None else None
         return {
-            "context_messages": message_refs(db, user, conversation, [event_id], policy).get(
-                event_id, []
-            ),
             "dwell_threshold_seconds": threshold,
             "filter_reason": raw["filter_reason"],
+            "audio_transcription": event.payload.get("audio_transcription"),
             "decisions": decisions,
-            "retained": kept.content if kept is not None else None,
+            "retained": kept_content,
             "parts": [
                 {
                     "kind": "observation" if row["activity_id"] == event_id else "visual",
                     "text": row["perception_line"],
                     "tokens": row["perception_tokens"],
-                    "delivered": bool(row["applied"]),
+                    "points": row["credited_points"],
+                    "raw_points": int(row["raw_points"] or 0),
                 }
                 for row in rows
             ],

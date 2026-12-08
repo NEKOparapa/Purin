@@ -115,7 +115,7 @@ class MemoryStore:
             row["interval_days"],
             row["local_time"],
             date.fromisoformat(row["next_date"]),
-            ZoneInfo(row["timezone"] or self._store.timeline_policy.timezone),
+            ZoneInfo(row["timezone"] or self._store.timezone),
         )
 
     def set_schedule(
@@ -141,7 +141,7 @@ class MemoryStore:
                 local_time = str(row["local_time"]) if row else "03:00"
             if timezone is None and row:
                 timezone = row["timezone"]
-            default_zone = self._store.timeline_policy.timezone
+            default_zone = self._store.timezone
             try:
                 zone = ZoneInfo(default_zone if timezone is None else timezone)
             except (ZoneInfoNotFoundError, ValueError) as exc:
@@ -189,7 +189,7 @@ class MemoryStore:
                     plan.interval_days,
                     plan.local_time,
                     plan.next_date.isoformat(),
-                    self._store.timeline_policy.timezone,
+                    self._store.timezone,
                     plan.zone.key,
                 ),
             )

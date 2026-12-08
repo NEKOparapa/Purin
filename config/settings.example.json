@@ -53,11 +53,8 @@
     "max_concurrency": 4,
     "poll_interval": 0.1,
     "lease_seconds": 30,
-    "slices": {
-      "enabled": true,
+    "perception": {
       "timezone": "Asia/Shanghai",
-      "batch_size": 32,
-      "max_output_chars": 1200,
       "retry_delay": 5,
       "image": {
         "enabled": false,

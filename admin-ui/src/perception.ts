@@ -3,6 +3,9 @@ import type { HistoryItem } from './types'
 export const labels: Record<string, string> = {
   'mobile.location': '地点',
   'mobile.app_activity': 'Purin移动端',
+  'audio.recording': '录音片段',
+  'reader.progress': '阅读进度',
+  'recorder.state': '录音器状态',
   domain: '网站',
   title: '标题',
   window_title: '窗口',
@@ -48,10 +51,25 @@ export function perceptionLabel(item: HistoryItem) {
   const payload = record(item.raw?.payload)
   const value = record(payload.value)
   const key = text(payload.state_key)
+  const bookTitle = key === 'reader.progress' ? text(value.title) : ''
+  const baseTitle =
+    text(value.foreground_app) || labels[key] || key || text(item.raw?.type) || '设备观测'
+  const audioSeconds =
+    key === 'audio.recording' &&
+    typeof value.samples === 'number' &&
+    typeof value.sample_rate === 'number' &&
+    value.sample_rate > 0
+      ? value.samples / value.sample_rate
+      : null
   return {
-    title: text(value.foreground_app) || labels[key] || key || text(item.raw?.type) || '设备观测',
+    title: bookTitle ? `${baseTitle} · 《${bookTitle}》` : baseTitle,
     subject: text(value.window_title) || text(value.title),
     source: text(item.raw?.device_id) || item.source,
-    duration: typeof value.duration_seconds === 'number' ? duration(value.duration_seconds) : '',
+    duration:
+      typeof value.duration_seconds === 'number'
+        ? duration(value.duration_seconds)
+        : audioSeconds !== null
+          ? duration(audioSeconds)
+          : '',
   }
 }

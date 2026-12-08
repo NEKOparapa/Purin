@@ -25,7 +25,7 @@ class AudioTranscriber(Protocol):
 
 
 class DeepSeekASR:
-    """向独立 ASR 接口发送录音。请求失败交由切片处理器重试。"""
+    """向独立 ASR 接口发送录音。请求失败交由感知录音队列延迟重试。"""
 
     def __init__(
         self,
@@ -98,7 +98,7 @@ class DeepSeekASR:
             return text.strip()
 
     async def transcribe(self, path: Path) -> str:
-        from purin.events.slices.asr_audio import prepare_audio
+        from purin.events.asr_audio import prepare_audio
 
         try:
             parts = await asyncio.to_thread(prepare_audio, path, self.max_audio_bytes)

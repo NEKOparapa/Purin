@@ -15,8 +15,9 @@ def configure_app_logging(config: AppConfig, *, base_dir: str | Path = ".") -> L
     for model in (
         config.model,
         *(item.model for item in config.subagents),
-        config.events.slices.image.model,
+        config.events.perception.image.model,
         config.events.memory.model,
+        config.events.perception_agent.model,
     ):
         if model is None:
             continue
@@ -29,7 +30,7 @@ def configure_app_logging(config: AppConfig, *, base_dir: str | Path = ".") -> L
     credentials = [
         (device.token, device.token_env) for device in config.interfaces.http.devices
     ]
-    asr = config.events.slices.audio.asr
+    asr = config.events.perception.audio.asr
     credentials.append((asr.api_key, asr.api_key_env))
     web = config.tools.web
     credentials.append((web.api_key, web.api_key_env))

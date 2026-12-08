@@ -50,7 +50,7 @@ class AgentArchitecture:
                 "perception",
                 "感知 Agent",
                 "perception",
-                "归纳感知与切片，更新共享黑板和每日活动记录。",
+                "归纳多端感知活动，更新共享黑板和每日活动记录。",
                 scheduler.perception_worker is not None,
                 cfg.events.perception_agent.model,
                 PERCEPTION_SYSTEM_PROMPT.format(
@@ -164,7 +164,7 @@ class AgentArchitecture:
             create_perception_read_tool(
                 service.gateway.store,
                 vault_user,
-                service.config.events.slices.timezone,
+                service.config.events.perception.timezone,
             )
         )
         if worker.tool_factory is not None:

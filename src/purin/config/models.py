@@ -233,8 +233,8 @@ class DeepSeekASRSettings(_DeepSeekToolSettings):
         return ModelSettings.validate_url(value)
 
 
-class AudioSliceSettings(_Settings):
-    """音频落盘与 ASR 配置；跨事件摘要由时间线统一处理。"""
+class AudioPerceptionSettings(_Settings):
+    """音频感知落盘与 ASR 配置。"""
 
     enabled: bool = False
     storage_path: Nonblank = "../data/audio"
@@ -248,7 +248,7 @@ class ImageModelSettings(ModelSettings):
     api_key_env: EnvironmentName | None = "VISION_API_KEY"
 
 
-class ImageSliceSettings(_Settings):
+class ImagePerceptionSettings(_Settings):
     enabled: bool = False
     storage_path: Nonblank = "../data/screenshots"
     model: ImageModelSettings | None = None
@@ -256,26 +256,17 @@ class ImageSliceSettings(_Settings):
     @model_validator(mode="after")
     def validate_model(self) -> Self:
         if self.enabled and self.model is None:
-            raise ValueError("Screenshot processing requires events.slices.image.model")
+            raise ValueError("Screenshot processing requires events.perception.image.model")
         return self
 
 
-class SliceSettings(_Settings):
-    """保存原始文本、音频转写和图像识别结果；时间线负责摘要。"""
+class PerceptionSettings(_Settings):
+    """设备感知时区、音频转写和窗口/应用截图识别配置。"""
 
-    enabled: bool = True
     timezone: Nonblank = "Asia/Shanghai"
-    batch_size: Annotated[int, Field(ge=1, le=10000)] = 32
-    max_output_chars: Annotated[int, Field(ge=32)] = 1200
     retry_delay: PositiveNumber = 5
-    audio: AudioSliceSettings = Field(default_factory=AudioSliceSettings)
-    image: ImageSliceSettings = Field(default_factory=ImageSliceSettings)
-
-    @model_validator(mode="after")
-    def validate_audio_enabled(self) -> Self:
-        if self.audio.enabled and not self.enabled:
-            raise ValueError("Audio processing requires slices.enabled")
-        return self
+    audio: AudioPerceptionSettings = Field(default_factory=AudioPerceptionSettings)
+    image: ImagePerceptionSettings = Field(default_factory=ImagePerceptionSettings)
 
     @field_validator("timezone")
     @classmethod
@@ -285,15 +276,6 @@ class SliceSettings(_Settings):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError("timezone must be a valid IANA timezone") from exc
         return value
-
-
-class TimelineCompressionSettings(_Settings):
-    """兼容旧配置中的合并线摘要和主会话预览参数。"""
-
-    # Accept old configuration files that specified rule-summary thresholds.
-    raw_tokens: PositiveInt = Field(default=1500, exclude=True)
-    summary_tokens: PositiveInt = Field(default=300, exclude=True)
-    delivery_tokens: Annotated[int, Field(ge=128)] = 800
 
 
 class MemoryPromptBudgetSettings(_Settings):
@@ -341,10 +323,7 @@ class EventSettings(_Settings):
     lease_seconds: PositiveNumber = 30
     delivery_retry_interval: PositiveNumber = 2
     delivery_timeout: PositiveNumber = 30
-    slices: SliceSettings = Field(default_factory=SliceSettings)
-    timeline_compression: TimelineCompressionSettings = Field(
-        default_factory=TimelineCompressionSettings
-    )
+    perception: PerceptionSettings = Field(default_factory=PerceptionSettings)
 
     @model_validator(mode="after")
     def validate_lease(self) -> Self:
