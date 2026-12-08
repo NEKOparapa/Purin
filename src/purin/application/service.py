@@ -175,8 +175,19 @@ class ConversationService:
             try:
                 web = self.config.tools.web
                 if web.enabled:
-                    key = self.api_keys.provider("web") if self.api_keys else web.resolve_api_key
-                    self._web_tools = await stack.enter_async_context(open_web_tools(web, key))
+                    search_key = (
+                        self.api_keys.provider("web_search")
+                        if self.api_keys
+                        else web.resolve_api_key
+                    )
+                    fetch_key = (
+                        self.api_keys.provider("web_fetch")
+                        if self.api_keys
+                        else web.resolve_api_key
+                    )
+                    self._web_tools = await stack.enter_async_context(
+                        open_web_tools(web, search_key, fetch_api_key=fetch_key)
+                    )
                 from purin.interfaces.http import HTTPInterface
 
                 perception = self.config.events.perception

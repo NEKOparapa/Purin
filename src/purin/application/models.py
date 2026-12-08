@@ -104,10 +104,8 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
         main = await model_for(config.model, "main")
         subagents: dict[str, Model] = {}
         for settings in config.subagents:
-            subagents[settings.name] = (
-                main
-                if settings.model is None
-                else await model_for(settings.model, subagent_slot(settings.name))
+            subagents[settings.name] = await model_for(
+                settings.model or config.model, subagent_slot(settings.name)
             )
         image_settings = config.events.perception.image
         image_model = None
@@ -116,16 +114,11 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
         memory_model = None
         perception_model = None
         memory = config.events.memory
-        if memory.enabled and memory.user_dirs and memory.model is not None:
-            memory_model = await model_for(memory.model, "memory")
+        if memory.enabled and memory.user_dirs:
+            memory_model = await model_for(memory.model or config.model, "memory")
         perception = config.events.perception_agent
-        if (
-            memory.enabled
-            and memory.user_dirs
-            and perception.enabled
-            and perception.model is not None
-        ):
-            perception_model = await model_for(perception.model, "perception")
+        if memory.enabled and memory.user_dirs and perception.enabled:
+            perception_model = await model_for(perception.model or config.model, "perception")
         yield ModelSet(
             main=main,
             subagents=subagents,

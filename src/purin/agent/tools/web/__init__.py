@@ -59,7 +59,10 @@ _HTTP_ERRORS = {
 
 @asynccontextmanager
 async def open_web_tools(
-    settings: DeepSeekWebSettings, api_key: Callable[[], str]
+    settings: DeepSeekWebSettings,
+    api_key: Callable[[], str],
+    *,
+    fetch_api_key: Callable[[], str] | None = None,
 ) -> AsyncIterator[tuple[Tool[WebSearchInput], Tool[WebFetchInput]]]:
     async with ClientSession(
         timeout=ClientTimeout(total=settings.timeout), cookie_jar=DummyCookieJar()
@@ -68,11 +71,15 @@ async def open_web_tools(
         async def request(
             operation: str, args: WebSearchInput | WebFetchInput, context: ToolContext
         ) -> ToolResult:
+            provider = (
+                fetch_api_key if operation == "fetch" and fetch_api_key is not None else api_key
+            )
+            label = "网页读取" if operation == "fetch" else "网络搜索"
             try:
-                key = api_key()
+                key = provider()
             except ConfigError:
                 return context.error(
-                    "请在 API Key 设置中配置网络搜索与网页读取的 DeepSeek 凭据。", "缺少密钥"
+                    f"请在模型密钥设置中配置{label}的 DeepSeek 凭据。", "缺少密钥"
                 )
             try:
                 async with session.post(

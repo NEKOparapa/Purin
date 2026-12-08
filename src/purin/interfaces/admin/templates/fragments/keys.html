@@ -1,6 +1,3 @@
-{% macro key_name(credential, calls) -%}
-  {{ credential.environment or calls[0].name }}
-{%- endmacro %}
 {% macro state(credential) -%}
   <span class="credential-state {{ 'ready' if credential.configured else 'missing' }}">{{ '已配置' if credential.configured else '待配置' }}</span>
 {%- endmacro %}
@@ -11,34 +8,113 @@
   </svg>
 {%- endmacro %}
 <div id="key-content">
-  {% if selected_id %}
-    {% set calls = calls_by_key[selected_id] %}
-    {% set credential = credentials[selected_id] %}
-    {% include "fragments/key_detail.html" %}
-  {% else %}
-    <header class="credential-heading">
+  <header class="credential-heading">
+    <div>
       <h1>模型密钥</h1>
-      {% if calls_by_key %}<p>{{ calls_by_key | length }} 把密钥<span aria-hidden="true"> · </span>{{ calls_by_key.values() | map('length') | sum }} 项关联调用</p>{% endif %}
-    </header>
-    {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
-    {% if calls_by_key %}
-    <table class="credential-list" aria-label="模型密钥列表">
-      <thead><tr><th scope="col">密钥名称</th><th scope="col">关联调用</th><th scope="col">配置状态</th><th scope="col"><span class="key-sr-only">操作</span></th></tr></thead>
-      <tbody>
-        {% for key_id, calls in calls_by_key.items() %}
-        {% set credential = credentials[key_id] %}
-        {% set label = key_name(credential, calls) %}
-        <tr>
-          <th scope="row"><div class="credential-identity"><span class="key-symbol">{{ key_icon() }}</span><span>{{ label }}</span></div></th>
-          <td class="credential-uses">{{ calls[:3] | map(attribute='name') | join('、') }}{% if calls | length > 3 %} 等 {{ calls | length }} 项{% endif %}</td>
-          <td class="credential-condition">{{ state(credential) }}
-            {% if credential.masked %}<code aria-label="脱敏密钥">{{ credential.masked }}</code>{% endif %}
-          </td>
-          <td class="credential-action"><a href="/admin/keys?{{ {'key':key_id} | urlencode }}" aria-label="管理 {{ label }}">管理<span aria-hidden="true"> ›</span></a></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+      <p>每项调用均单独管理，可分别设置独立的 API Key，互不影响。</p>
+    </div>
+    {% if total_count %}
+    <div class="credential-summary" aria-label="配置概览">
+      <span class="summary-pill {{ 'all-ready' if configured_count == total_count else '' }}">
+        已配置 {{ configured_count }} / {{ total_count }} 项
+      </span>
+      {% if override_count %}
+      <span class="summary-pill custom-pill">{{ override_count }} 项独立密钥</span>
+      {% endif %}
+    </div>
     {% endif %}
+  </header>
+
+  {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+
+  {% if groups %}
+  <div class="credential-groups">
+    {% for group_name, items in groups.items() %}
+    <section class="credential-group" aria-label="{{ group_name }}">
+      <header class="credential-group-heading">
+        <h2>{{ group_name }}</h2>
+        <span class="credential-group-count">{{ items | length }}</span>
+      </header>
+      <div class="credential-items">
+        {% for usage in items %}
+        {% set credential = credentials[usage.key_id] %}
+        {% set dom_id = usage.key_id | replace(':', '-') %}
+        {% set highlighted = (selected_id == usage.key_id or active_id == usage.key_id) %}
+        <article id="setting-{{ dom_id }}" class="credential-item{{ ' highlighted' if highlighted else '' }}">
+          <div class="credential-main">
+            <div class="credential-info">
+              <div class="credential-title-row">
+                <span class="key-symbol {{ 'ready' if credential.configured else '' }}">{{ key_icon() }}</span>
+                <h3>{{ usage.name }}</h3>
+                {{ state(credential) }}
+                {% if credential.overridden %}
+                  <span class="key-source-badge custom">独立密钥</span>
+                {% elif credential.configured and credential.source == '环境变量' and credential.environment %}
+                  <span class="key-source-badge">环境变量 · {{ credential.environment }}</span>
+                {% elif credential.configured %}
+                  <span class="key-source-badge">{{ credential.source }}</span>
+                {% elif credential.environment %}
+                  <span class="key-source-badge fallback-hint">默认读取 {{ credential.environment }}</span>
+                {% endif %}
+                {% if credential.masked %}
+                  <code class="key-masked" aria-label="{{ usage.name }} 当前脱敏密钥">{{ credential.masked }}</code>
+                {% endif %}
+              </div>
+              <div class="credential-meta">
+                {% if usage.model %}
+                  <span class="meta-model">{{ usage.model }}</span>
+                {% endif %}
+                {% if usage.inherits_main %}
+                  <span class="meta-note">沿用主模型参数 · 密钥独立</span>
+                {% endif %}
+                {% if usage.detail %}
+                  <span class="meta-note">适用范围：{{ usage.detail }}</span>
+                {% endif %}
+                <code class="meta-endpoint">{{ usage.endpoint }}</code>
+              </div>
+            </div>
+
+            <div class="credential-controls">
+              <form class="key-save-form" method="post" action="/admin/keys"
+                    hx-post="/admin/keys" hx-target="#key-content" hx-swap="outerHTML"
+                    hx-disabled-elt="find button">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="key_id" value="{{ usage.key_id }}">
+                <input type="hidden" name="operation" value="update">
+                <label class="key-sr-only" for="input-{{ dom_id }}">{{ usage.name }} 的独立 API Key</label>
+                <input id="input-{{ dom_id }}" name="api_key" type="password" maxlength="4096"
+                       autocomplete="off" spellcheck="false" autocapitalize="none" required
+                       placeholder="{{ '输入新 API Key 更新此项…' if credential.overridden else ('输入独立 API Key 覆盖默认来源…' if credential.configured else '输入此项独立 API Key…') }}">
+                <button class="button primary" type="submit">{{ '更新密钥' if credential.overridden else '设置密钥' }}</button>
+              </form>
+              {% if credential.overridden %}
+              <form class="key-clear-form" method="post" action="/admin/keys"
+                    hx-post="/admin/keys" hx-target="#key-content" hx-swap="outerHTML"
+                    hx-disabled-elt="find button">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="key_id" value="{{ usage.key_id }}">
+                <input type="hidden" name="operation" value="clear">
+                <button class="button secondary" type="submit"
+                        aria-label="{{ '恢复 ' ~ usage.name ~ ' 的默认密钥来源' if credential.has_fallback else '清除 ' ~ usage.name ~ ' 的独立密钥' }}">
+                  {{ '恢复默认' if credential.has_fallback else '清除' }}
+                </button>
+              </form>
+              {% endif %}
+            </div>
+          </div>
+          {% if active_id == usage.key_id and item_error %}
+            <p class="notice error credential-item-notice" role="alert">{{ item_error }}</p>
+          {% endif %}
+          {% if active_id == usage.key_id and item_notice %}
+            <p class="notice success credential-item-notice" role="status">{{ item_notice }}</p>
+          {% endif %}
+        </article>
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+  {% elif not error %}
+  <p class="empty">当前实例没有需要配置密钥的模型或联网工具。</p>
   {% endif %}
 </div>

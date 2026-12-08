@@ -271,37 +271,84 @@ class AdminPanel:
     async def keys(self, request: web.Request) -> web.Response:
         registry = request.app[HTTP_INTERFACE].api_keys
         if registry is None:
-            return self._render(request, "keys", status=503, error="密钥服务暂不可用。")
+            return self._render(
+                request,
+                "keys",
+                status=503,
+                error="密钥服务暂不可用。",
+                groups={},
+                credentials={},
+                total_count=0,
+                configured_count=0,
+                override_count=0,
+            )
+        if any(key != "key" or len(request.query.getall(key)) != 1 for key in request.query):
+            raise HTTPError(400, "invalid_query")
         usages, credentials = await asyncio.to_thread(registry.admin_overview)
-        calls_by_key: dict[str, list[APIKeyUsage]] = {}
-        for usage in usages:
-            calls_by_key.setdefault(usage.key_id, []).append(usage)
+        usages_by_id = {usage.key_id: usage for usage in usages}
 
-        error = notice = ""
+        error = item_error = item_notice = ""
+        active_id: str | None = None
+        selected_id: str | None = None
         status = 200
-        form = await request.post() if request.method == "POST" else None
-        key_id = form_value(form, "key_id") if form is not None else request.query.get("key")
-        if key_id is not None and key_id not in calls_by_key:
-            error, status = "找不到这个模型密钥。", 404
-        elif form is not None and key_id is not None:
-            try:
-                await asyncio.to_thread(registry.update, key_id, form_value(form, "api_key"))
-            except ValueError:
-                error, status = "密钥格式无效，请检查是否有空格或换行。", 400
-            except OSError:
-                error, status = "密钥保存失败，请检查服务端存储。", 503
+        if request.method == "POST":
+            form = await request.post()
+            key_id = form_value(form, "key_id")
+            operation = form_value(form, "operation") or "update"
+            if key_id not in usages_by_id:
+                error, status = "找不到这个模型密钥设置。", 404
+            elif operation == "clear":
+                active_id = key_id
+                try:
+                    await asyncio.to_thread(registry.clear, key_id)
+                except OSError:
+                    item_error, status = "密钥保存失败，请检查服务端存储。", 503
+                else:
+                    usages, credentials = await asyncio.to_thread(registry.admin_overview)
+                    item_notice = (
+                        "已清除独立密钥，恢复使用默认来源。"
+                        if credentials[key_id].configured
+                        else "已清除此项的独立密钥。"
+                    )
+            elif operation == "update":
+                active_id = key_id
+                try:
+                    await asyncio.to_thread(registry.update, key_id, form_value(form, "api_key"))
+                except ValueError:
+                    item_error, status = "密钥格式无效，请检查是否有空格或换行。", 400
+                except OSError:
+                    item_error, status = "密钥保存失败，请检查服务端存储。", 503
+                else:
+                    usages, credentials = await asyncio.to_thread(registry.admin_overview)
+                    item_notice = "独立密钥已保存，后续请求将使用新值。"
             else:
-                _, credentials = await asyncio.to_thread(registry.admin_overview)
-                notice = "密钥已更新，后续请求将使用新值。"
+                error, status = "不支持的密钥操作。", 400
+        elif "key" in request.query:
+            queried = request.query["key"]
+            if queried not in usages_by_id:
+                error, status = "找不到这个模型密钥设置。", 404
+            else:
+                selected_id = queried
+
+        groups: dict[str, list[APIKeyUsage]] = {}
+        for usage in usages:
+            groups.setdefault(usage.group, []).append(usage)
+        configured_count = sum(1 for usage in usages if credentials[usage.key_id].configured)
+        override_count = sum(1 for usage in usages if credentials[usage.key_id].overridden)
         return self._render(
             request,
             "keys",
             status=status,
-            calls_by_key=calls_by_key,
+            groups=groups,
             credentials=credentials,
-            selected_id=key_id if key_id in calls_by_key else None,
+            total_count=len(usages),
+            configured_count=configured_count,
+            override_count=override_count,
+            selected_id=selected_id,
+            active_id=active_id,
             error=error,
-            notice=notice,
+            item_error=item_error,
+            item_notice=item_notice,
         )
 
     async def memory(self, request: web.Request) -> web.Response:

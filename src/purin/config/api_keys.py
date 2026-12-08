@@ -1,4 +1,4 @@
-"""服务持有的模型凭据。管理视图只公开用途和掩码，覆盖值不进入事件库。"""
+"""服务持有的模型凭据。每项调用拥有独立密钥槽位，管理视图只公开用途和掩码，覆盖值不进入事件库。"""
 
 import json
 import os
@@ -39,6 +39,8 @@ class APIKeyDetails:
     masked: str | None
     source: str
     environment: str | None
+    overridden: bool = False
+    has_fallback: bool = False
 
 
 def _valid(value: object) -> bool:
@@ -74,6 +76,15 @@ def _private_file(db: Path) -> Path:
     return directory / instance / "api-keys.json"
 
 
+def _legacy_env_key(settings: _Settings) -> str | None:
+    variable = settings.api_key_env
+    if not variable or settings.api_key is not None:
+        return None
+    if os.name == "nt":
+        variable = variable.upper()
+    return f"env:{variable}"
+
+
 class APIKeyRegistry:
     def __init__(self, config: AppConfig, *, base_dir: str | Path = ".") -> None:
         self._lock = Lock()
@@ -88,48 +99,41 @@ class APIKeyRegistry:
             self._path = _private_file(db)
 
         def bind(slot: str, settings: _Settings) -> str:
-            variable = settings.api_key_env
-            if variable and os.name == "nt":
-                variable = variable.upper()
-            key_id = f"env:{variable}" if variable and settings.api_key is None else f"slot:{slot}"
+            key_id = f"slot:{slot}"
             self._slot[slot] = key_id
-            self._settings.setdefault(key_id, settings)
+            self._settings[key_id] = settings
             return key_id
 
         def model_usage(
             slot: str, settings: ModelSettings | None, name: str, group: str = "模型调用"
         ) -> None:
             inherits = settings is None
-            if settings is None:
-                settings = config.model
-                key_id = self._slot["main"]
-            else:
-                key_id = bind(slot, settings)
-            path = "responses" if settings.api == "responses" else "chat/completions"
+            resolved = config.model if settings is None else settings
+            key_id = bind(slot, resolved)
+            path = "responses" if resolved.api == "responses" else "chat/completions"
             usages.append(
                 APIKeyUsage(
                     name,
                     group,
-                    f"{settings.base_url.rstrip('/')}/{path}",
+                    f"{resolved.base_url.rstrip('/')}/{path}",
                     key_id,
-                    model=settings.model,
+                    model=resolved.model,
                     inherits_main=inherits,
                 )
             )
 
         model_usage("main", config.model, "主 Agent")
-        if config.tools.web.enabled:
-            web = config.tools.web
-            key_id = bind("web", web)
-            usages.extend(
-                (
-                    APIKeyUsage("网络搜索", "联网工具", f"{web.base_url}/tools/search", key_id),
-                    APIKeyUsage("网页读取", "联网工具", f"{web.base_url}/tools/fetch", key_id),
-                )
-            )
+        memory = config.events.memory
+        if memory.enabled and memory.user_dirs:
+            if config.events.perception_agent.enabled:
+                model_usage("perception", config.events.perception_agent.model, "感知 Agent")
+            model_usage("memory", memory.model, "记忆档案整理")
         for subagent in config.subagents:
             model_usage(subagent_slot(subagent.name), subagent.model, "子 Agent · " + subagent.name)
+
         perception = config.events.perception
+        if perception.image.enabled and perception.image.model is not None:
+            model_usage("vision", perception.image.model, "截图识别", "语音与图像")
         if perception.audio.enabled or http.enabled:
             key_id = bind("asr", perception.audio.asr)
             audio_uses: list[str] = []
@@ -147,13 +151,21 @@ class APIKeyRegistry:
                         detail="、".join(audio_uses),
                     )
                 )
-        if perception.image.enabled and perception.image.model is not None:
-            model_usage("vision", perception.image.model, "截图识别", "语音与图像")
-        memory = config.events.memory
-        if memory.enabled and memory.user_dirs:
-            model_usage("memory", memory.model, "记忆档案整理")
-            if config.events.perception_agent.enabled:
-                model_usage("perception", config.events.perception_agent.model, "感知 Agent")
+
+        if config.tools.web.enabled:
+            web = config.tools.web
+            search_key_id = bind("web_search", web)
+            fetch_key_id = bind("web_fetch", web)
+            usages.extend(
+                (
+                    APIKeyUsage(
+                        "网络搜索", "联网工具", f"{web.base_url}/tools/search", search_key_id
+                    ),
+                    APIKeyUsage(
+                        "网页读取", "联网工具", f"{web.base_url}/tools/fetch", fetch_key_id
+                    ),
+                )
+            )
 
         self._calls = tuple(usages)
         self._values: dict[str, str] = self._load()
@@ -168,9 +180,26 @@ class APIKeyRegistry:
             return {}
         except (OSError, UnicodeError, ValueError, RecursionError):
             raise ConfigError("Cannot read saved API key settings") from None
-        if not isinstance(saved, dict) or not all(_valid(v) for v in saved.values()):
+        if not isinstance(saved, dict) or not all(
+            isinstance(k, str) and _valid(v) for k, v in saved.items()
+        ):
             raise ConfigError("Invalid saved API key settings")
-        return saved
+
+        migrated = {
+            key: value
+            for key, value in saved.items()
+            if key.startswith("slot:") and key != "slot:web"
+        }
+        for key_id, settings in self._settings.items():
+            if key_id in migrated:
+                continue
+            if key_id in ("slot:web_search", "slot:web_fetch") and "slot:web" in saved:
+                migrated[key_id] = saved["slot:web"]
+                continue
+            legacy_env = _legacy_env_key(settings)
+            if legacy_env and legacy_env in saved:
+                migrated[key_id] = saved[legacy_env]
+        return migrated
 
     def _save(self, values: dict[str, str]) -> None:
         if self._path is None:
@@ -195,29 +224,40 @@ class APIKeyRegistry:
         return value if value is not None else self._settings[key_id].resolve_api_key()
 
     def provider(self, slot: str) -> Callable[[], str]:
-        """每次发起请求时，从同一注册表获取当前的凭据。"""
-        return partial(self._resolve, self._slot[slot])
+        """每次发起请求时，从同一注册表获取该项独立的凭据。"""
+        target = "web_search" if slot == "web" and "web" not in self._slot else slot
+        return partial(self._resolve, self._slot[target])
 
     def admin_overview(self) -> tuple[tuple[APIKeyUsage, ...], dict[str, APIKeyDetails]]:
         with self._lock:
-            details = {}
+            details: dict[str, APIKeyDetails] = {}
             for key_id, settings in self._settings.items():
                 try:
-                    value = self._resolve(key_id)
+                    fallback = settings.resolve_api_key()
                 except ConfigError:
-                    value = ""
+                    fallback = ""
+                has_fallback = bool(fallback)
+                overridden = key_id in self._values
+                value = self._values[key_id] if overridden else fallback
                 suffix = value[-4:] if len(value) >= 8 and _valid(value) else ""
                 masked = "••••" + suffix if value else None
-                env = key_id.removeprefix("env:") if key_id.startswith("env:") else None
-                if key_id in self._values:
-                    source = "密钥设置"
-                elif env:
-                    source = "环境变量"
-                elif settings.api_key is not None:
+                env = settings.api_key_env if settings.api_key is None else None
+                if overridden:
+                    source = "独立密钥"
+                elif settings.api_key is not None and has_fallback:
                     source = "配置文件"
+                elif env and has_fallback:
+                    source = "环境变量"
                 else:
                     source = "待设置"
-                details[key_id] = APIKeyDetails(bool(value), masked, source, env)
+                details[key_id] = APIKeyDetails(
+                    configured=bool(value),
+                    masked=masked,
+                    source=source,
+                    environment=env,
+                    overridden=overridden,
+                    has_fallback=has_fallback,
+                )
             return self._calls, details
 
     def update(self, key_id: str, api_key: str) -> None:
@@ -229,4 +269,14 @@ class APIKeyRegistry:
             updated = {**self._values, key_id: api_key}
             self._save(updated)
             protect_secrets((api_key,))
+            self._values = updated
+
+    def clear(self, key_id: str) -> None:
+        if key_id not in self._settings:
+            raise KeyError("Unknown API key setting")
+        with self._lock:
+            if key_id not in self._values:
+                return
+            updated = {key: value for key, value in self._values.items() if key != key_id}
+            self._save(updated)
             self._values = updated
