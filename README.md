@@ -1,173 +1,140 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/NEKOparapa/purin-desktop/main/public/app-icon.png" width="96" alt="Purin Logo" />
+
 # Purin
 
-一个逐渐理解你的个人 AI 执事。项目以可复用的 `AgentRunner` 和分层事件运行层为基础，后续继续完善长期记忆、人格和更多设备。
+**一个逐渐理解你的跨设备个人 AI 执事**
 
-当前已实现 Python 异步 Agent 核心、文件与命令基础工具、前台和后台子 Agent、主/子 Agent 上下文管理、支持多设备和 SQLite 持久化的四层事件入口（交流层、通知层、感知层、记录层）、带确定性显著性积分桶与触发节点的感知活动时间轴、分目录记忆档案与独立后台记忆 Agent、历史记录导入、可配置的 HTTP 交流接口、JSON 配置与结构化日志，以及 OpenAI 兼容 Responses / Chat Completions 适配器。默认使用 **Responses API**，保留异步流式输出和工具调用。项目由 [uv](https://docs.astral.sh/uv/) 管理，要求 **Python >= 3.12**，默认开发版本为 3.12。
+在对话时即时响应，在日常里静默观察与沉淀记忆，穿过电脑、手机与墨水屏陪伴你的每一天。
 
-## 快速开始
+<p>
+  <img src="https://img.shields.io/badge/Python-3.12+-18181B?style=flat-square&logo=python&logoColor=F97316" alt="Python 3.12+" />
+  <img src="https://img.shields.io/badge/Runtime-Multi--Agent-18181B?style=flat-square" alt="Multi-Agent Runtime" />
+  <img src="https://img.shields.io/badge/Memory-Local--First-18181B?style=flat-square" alt="Local-First Memory" />
+  <img src="https://img.shields.io/badge/Ecosystem-Desktop%20%C2%B7%20Mobile%20%C2%B7%20E--Ink-EA580C?style=flat-square" alt="Ecosystem" />
+</p>
 
-首次运行时，将 `config/interfaces.example.json` 复制为 `config/settings.json`，按其中的 `api_key_env` 和 `token_env` 设置模型及设备凭据。
+<p>
+  <b>🧠 Purin 核心大脑</b> ·
+  <a href="https://github.com/NEKOparapa/purin-desktop">💻 Desktop 桌面端</a> ·
+  <a href="https://github.com/NEKOparapa/purin-mobile">📱 Mobile 移动端</a> ·
+  <a href="https://github.com/NEKOparapa/purin-esp32">📟 ESP32 墨水屏终端</a>
+</p>
+
+</div>
+
+---
+
+## ✨ 为什么是 Purin？
+
+大多数 AI 助手只活在“你点开聊天框的那几分钟”里——关掉窗口，它便忘记了你刚才在忙什么、习惯怎样的节奏。**Purin** 以分层事件引擎与多角色协同架构为基础，让一位真正懂分寸的数字执事住进你的所有设备。
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🧠 前后台协同的三重 Agent</h3>
+      <p><b>主 Agent</b> 专注即时对话、日程安排与多端调度；<b>感知 Agent</b> 与 <b>记忆 Agent</b> 在后台静默梳理跨端动态、复盘每日轨迹，既有随叫随到的敏捷，也有深思熟虑的默契。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>📖 会随时间生长的长期记忆</h3>
+      <p>拥有结构化的本地 Markdown 记忆区：角色约定、用户画像、每日共享黑板与定时记忆复盘有机协同，自动识别偏好与近期状态，越相处越懂你。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🌐 一脑多端的连续陪伴</h3>
+      <p>电脑、手机与墨水屏共享同一段持久会话与同一份日程表。桌面上没聊完的话题，出门拿起手机自然接续；重要提醒按时精准投递到你身边的设备。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔌 设备即工具（Connectors & MCP）</h3>
+      <p>每台配对设备都是执事延伸的触角。一句话即可跨端唤醒桌面上的本地 AI 编程助手、查询或操作手机日历与音乐、向墨水屏远程推送书稿与专注倒计时。</p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🧩 一脑多端，全场景生态
+
+Purin 由核心引擎与三类原生终端共同组成，你可以从单台设备起步，随时按自己的生活方式扩展：
+
+| 项目 | 角色定位 | 支持平台 | 获取与入口 |
+| :--- | :--- | :--- | :--- |
+| **Purin** | 核心异步 Agent 运行时、长期记忆库与可视化 Web 管理后台 | Python 3.12+（自托管） | **当前仓库** |
+| **[Purin Desktop](https://github.com/NEKOparapa/purin-desktop)** | 驻留桌面边缘的小猫伴侣、多模态对话窗与本地 CLI AI 连接器 | Windows · macOS | [仓库主页](https://github.com/NEKOparapa/purin-desktop) · [下载安装包](https://github.com/NEKOparapa/purin-desktop/releases/latest) |
+| **[Purin Mobile](https://github.com/NEKOparapa/purin-mobile)** | 随身对话窗口、iOS / Android 原生系统连接器与移动生活感知 | Android · iOS | [仓库主页](https://github.com/NEKOparapa/purin-mobile) · [下载 APK](https://github.com/NEKOparapa/purin-mobile/releases/latest) |
+| **[Purin ESP32](https://github.com/NEKOparapa/purin-esp32)** | 安静不打扰的墨水屏阅读器、一键长时录音与桌面轻交互硬件终端 | ESP32-S3 · 3.97" E-Ink | [仓库主页](https://github.com/NEKOparapa/purin-esp32) |
+
+---
+
+## 🏗️ 运作架构一览
+
+```mermaid
+flowchart LR
+    subgraph Devices["多端随身设备"]
+        D1["💻 Purin Desktop<br/>桌面小猫 · 本地 AI 连接器"]
+        D2["📱 Purin Mobile<br/>随身聊天 · 原生系统桥接"]
+        D3["📟 Purin ESP32<br/>墨水屏阅读 · 长时录音"]
+    end
+
+    subgraph Layers["四层事件入口"]
+        L1["💬 交流层"]
+        L2["🔔 通知层"]
+        L3["👁️ 感知层"]
+        L4["🗂️ 记录层"]
+    end
+
+    subgraph Brain["Purin 协同核心"]
+        A1["主 Agent & 子 Agent"]
+        A2["感知 Agent"]
+        A3["记忆 Agent"]
+        M[("📚 角色 · 画像 · 笔记 · 日记")]
+    end
+
+    Devices <--> Layers
+    L1 & L2 <--> A1
+    L3 --> A2
+    L4 --> A3
+    A2 <--> M
+    A3 <--> M
+    A1 <--> M
+```
+
+### 核心细节体验
+
+- **全景可视化 Web 管理面板**：内置现代管理后台，一屏完成二维码扫码配对、实时查看 Agent 架构拓扑与执行动画、回溯四层事件时间轴与审阅记忆档案。
+- **开箱即用的丰富感知与工具**：支持语音转写、多图视觉理解、Office / PDF / EPUB 等多格式文档直传解析、联网搜索抓取，以及内置中国大陆法定节假日与调休推算的智能日程系统。
+- **历史数字足迹平滑迁入**：支持将过往笔记、文档与记录批量导入记录层，自动过滤噪音并交由后台记忆 Agent 提炼归档，无需从零开始调教。
+- **透明可控的本地优先存储**：事件脉络持久化于本地 SQLite，长期记忆以纯文本 Markdown 分目录保存，支持严格权限校验、审计日志与可选 Git 版本快照。
+
+---
+
+## 🚀 快速开始
+
+Purin 采用 [uv](https://docs.astral.sh/uv/) 管理依赖，兼容 OpenAI Responses / Chat Completions 接口协议。
+
+**1. 准备配置**
+
+将示例配置复制为本地配置文件，并按需设置模型 API 密钥与管理后台口令环境变量（如 `PURIN_ADMIN_PASSWORD`）：
+
+```bash
+cp config/interfaces.example.json config/settings.json
+```
+
+**2. 安装依赖并启动核心服务**
 
 ```bash
 uv sync --locked --extra openai --extra interfaces
 uv run python -m purin --config config/settings.json
 ```
 
-用户档案可在管理后台的「Agent记忆 → 用户档案」查看。手工维护档案时，偏好注明适用场景，习惯注明观察范围，近期状态注明截止或复核日期。
+**3. 扫码配对你的第一台设备**
 
-## Agent 工具
+打开 Web 管理面板（`/admin`），在 **「设备」** 页面点击 **「添加设备」** 生成配对二维码或邀请链接，使用桌面端、手机端或墨水屏终端扫码/粘贴，即可开启同一段跨端对话。
 
-主 Agent、感知 Agent 和记忆 Agent 都可以查询时间和日历、管理日程、查看设备、管理连接器、调用设备或服务、联网搜索和读取网页，以及使用已启用的文件与命令工具。[工具实现](src/purin/agent/tools) · [工具注册](src/purin/agent/tools/registry.py)
+---
 
-| 角色 | 通用工具之外的工具 |
-| --- | --- |
-| 主 Agent | `device_messaging`（发送设备通知或提问）、`quick_reply`、`end_session`，以及记忆库启用时的 `memory_read`、`memory_write` 和子 Agent 配置后的 `subagent_control`、`subagent_status` |
-| 感知 Agent | `perception_read` |
-| 记忆 Agent | `perception_read`、`memory_read`、`memory_write` |
-
-后台 Agent 执行会话操作时，默认使用本批资料唯一的来源会话，或账号下唯一的会话。账号有多个会话且来源不明确时，通过工具参数 `conversation_id` 选择本账号内的目标会话。时间、日历、文件、命令、联网和账号级连接器可以独立于会话使用。
-
-同步工具结果直接返回当轮调用者。设备工具执行结果、对设备提问的答复和设备通知的投递回执也归发起方。感知与记忆 Agent 每次运行时，按到达顺序最多读取 8 条自己的延迟回执。其余回执继续排队。普通日程到点后会提醒所属会话的主 Agent。
-
-记忆 Agent 的每批资料只派发一次。失败或中断会保留运行记录及错误，后来到达的回执留给后续任务。
-
-感知任务中断后重试时，同一批资料里参数相同的日程创建和设备调用会复用原日程或设备任务 ID。一次运行主动提交两次相同请求会得到两个 ID，重试时按各自的次序复用。新批次可以独立创建相同的日程或设备任务。
-
-| 工具目录 | 工具职责 |
-| --- | --- |
-| `builtin/` | `read`、`write`、`edit` 和 `exec` 读取、写入或编辑文件，以及执行命令。 |
-| `conversation/` | `quick_reply` 发送过程中的发言，`end_session` 静默结束本轮。`schedule_read` 查询会话日程，`schedule_write` 创建、修改和删除日程。 |
-| `calendar/` | `time_query` 在本地读取或换算时间，`calendar_query` 查询中国大陆放假安排、调休补班和工作日。 |
-| `devices/` | `device_statuses` 查询设备名称、设备 ID、平台、在线状态和本会话能否向其发送通知。主 Agent 可用 `device_messaging` 发送定向通知或会话提问。 |
-| `web/` | `web_search` 搜索互联网并返回来源链接和摘要，`web_fetch` 读取指定网页的 Markdown 正文。 |
-| `connectors/` | `listing.py` 查询连接器，`setup.py` 登记服务，`credentials.py` 保存凭据，`mcp.py` 发现并调用工具。设备连接器的参数、任务队列和回执也在此目录。 |
-| `memory/` | `read.py` 查询记忆，`write.py` 更新记忆，`parameters.py` 定义参数。主会话和后台记忆 Agent 共用这组工具，写入权限按调用方传入。 |
-| `perception/` | 感知 Agent 和记忆 Agent 可调用 `perception_read`，按时间或关键词查询当前账号的多端感知细节。 |
-| `subagent/` | `subagent_status` 查询后台任务和结果，`subagent_control` 启动或取消任务。 |
-
-`quick_reply({"messages":["我先查一下备份记录。","如果失败，我再核对重试结果。"]})` 按顺序把每段发言写入聊天并提交投递，主 Agent 随后继续工作。收到后台通知后，主 Agent 可以先调用工具调查，也可以直接调用 `end_session({})`。终止成功回执进入执行记录，同批剩余调用会跳过，本轮静默结束。新到的消息可以开启下一轮。
-
-`schedule_read({"operation":"list"})` 分页列出本会话日程，返回当前时间和时区。`schedule_read({"operation":"get","id":"<日程 ID>"})` 读取完整正文。`schedule_write` 使用 `create`、`update` 或 `delete` 操作。创建时提供标题和带时区的触发时间，修改或删除时使用日程 ID。到点后，主 Agent 会收到日程通知。
-
-`time_query({})` 返回配置时区的当前时间。用 `{"action":"convert","at":"2026-11-20T09:00:00","from_timezone":"Asia/Shanghai","timezone":"America/New_York"}` 在本地换算时区。遇到夏令时结束造成的重复时刻，可在 `at` 中传入明确的 UTC 偏移。
-
-`calendar_query` 使用北京时间。用 `{"action":"day","date":"2026-01-04"}` 查一天，或用 `{"action":"month","month":"2026-01"}` 查整月。要创建“下一个工作日上午九点”的提醒，先传 `{"action":"workday_offset","offset":1,"at_time":"09:00"}`，再将返回的 `trigger_at` 原样传给 `schedule_write`。正数向后、负数向前，都从起点的相邻日期算起。
-
-后端按公告年份在 SQLite 中缓存数据，每 24 小时按需刷新，离线时可使用上一次有效的缓存。12 月也检查下一年度公告中的跨年调整。若缺少判定需要的数据，日历返回日期和星期，并将工作日标为未知；工作日推算会指出无法确认的日期。[holiday-cn 数据说明](https://github.com/NateScarlet/holiday-cn)
-
-配置子 Agent 后，主会话可通过 `subagent_control` 指定已配置的名称和任务内容，启动后台任务并获得任务 ID。也可以传 `tasks` 数组，一次启动最多 8 个独立任务。`subagent_status({})` 列出本会话保留的任务，传 `task_id` 可查看单个任务的状态和结果。用 `subagent_control({"action":"cancel","task_id":"<任务 ID>"})` 请求取消。子任务结束后，主会话会自动收到通知。
-
-`ConnectorList({})` 的 `devices` 列出本会话绑定的每台设备。设备的 `status` 为 `online`、`offline` 或 `unknown`，`tools` 是最近上报的工具。每台设备的 `connectors` 分别列出连接器的启用设置（`enabled`）、可用状态（`connected`、`status`）、授权方式（`authMode`）和验证结果（`verified`）。账号级连接器列在 `accountConnectors`，其中 `connections` 列出各账号的验证结果。
-
-`ConnectorList({"id":"obsidian"})` 返回每台装有 Obsidian 的设备。加上 `"device_id":"desktop"` 可缩小到该设备。单独传 `device_id` 可列出该设备上的全部连接器。指定设备时，`accountConnectors` 为空。
-
-检查权限时，向 `ConnectorList` 传入连接器 ID 和本次操作需要的权限。例如，`{"id":"slack","requestedGrants":{"bot":["chat:write"],"user":[]}}` 会在 `missingGrants` 中按 bot、user 返回与本地授权记录相比缺少的权限。OAuth 权限用 `scopes` 查询，差额列在 `missingScopes`。缺少所需权限时，该项的 `connected` 为 `false`。
-
-`Mcp` 接受一个对象，支持 `search`、`list`、`describe`、`call` 四个动作。`search` 和 `ConnectorList` 返回可直接使用的 `provider`，设备实例采用 `连接器ID@设备 ID`。同一连接器只安装在一台设备时也可传原始连接器 ID。若安装在多台设备上，只传原始 ID 会返回供选择的完整标识。`connectionId` 用于选择同一 MCP 服务下的账号。
-
-例如，搜索得到 `obsidian@desktop` 后，传入 `{"action":"describe","provider":"obsidian@desktop","tool":"obsidian"}` 查看参数，再通过 `{"action":"call","provider":"obsidian@desktop","tool":"obsidian","args":{"action":"vault_info"}}` 查询该电脑的笔记库。设备调用先返回含调用 ID 的排队回执，客户端执行后将结果送回发起 Agent。调用参数校验失败会返回 `inputSchema`。
-
-`device_statuses({})` 列出当前账号已连接过的设备，也包括本会话已配置但尚未上线的通知目标。每项返回 `device_id`、`name`、`platform`、`status`（`online`、`offline` 或 `unknown`）和 `can_notify`。设备通过 `X-Device-Platform` 上报 `windows`、`macos`、`android`、`ios` 或 `esp32`，尚未上报的设备返回 `null`。
-
-`device_messaging({"action":"notify","targets":["desktop"],"title":"出门提醒","body":"记得带伞。","notify_at":"2026-11-24T08:00:00+08:00"})` 把通知加入当前会话时间表。必填的 `notify_at` 使用带时区的 ISO 8601 时间，目标从 `can_notify` 为 `true` 的设备中选择。工具返回通知 ID 和 `schedule_id`，可用 `schedule_write` 改期或取消。附件在安排时保存快照。后端到点自动投递，重启后会补发已到期且仍有效的通知。投递回执列出成功、失败的设备和失败原因。成功表示通知已写入设备收件箱，离线设备上线后可领取。可选的 `expires_at` 必须晚于通知时间。
-
-需要用户答复时，调用 `device_messaging({"action":"ask","title":"确认时间","question":"周几安排评审？","options":["周一","周二"]})`。提问在本会话各设备上可见，任一设备回答或忽略后，结果会返回发起提问的 Agent。
-
-读取 ESP32 的运行数据时，客户端需先启用并上报 `device_status`，再由 `Mcp` 搜索该工具，使用返回的设备专属 `provider` 和空参数 `{}` 调用。需要核对进度或取回原结果时，向 `Mcp` 传入 `{"action":"call","provider":"purin:receipts","tool":"get_call_result","args":{"id":"调用 ID"}}`。回执保存在原会话，设备离线后也可查阅。
-
-三个 Agent 共用 `tools.enabled` 和 `tools.cwd`，默认启用 `read`、`write`、`edit`、`exec`。`exec` 在后端机器执行。子 Agent 单独配置。
-
-三个 Agent 共用联网工具配置，默认启用。设置后端环境变量 `DEEPSEEK_API_KEY`，或在设置页的 API Key 管理中填写标有「网络搜索与网页读取」的凭据。聊天模型可使用其他提供方。可通过 `tools.web.api_key_env` 指定独立环境变量，或用 `tools.web.enabled: false` 关闭这两个工具。
-
-搜索结果优先保留标题、完整链接和摘要，有余量时再附上正文。网页读取保留完整来源链接，优先为正文分配空间，再裁剪长标题。抓取失败时，错误回执也按剩余空间保留错误原因或 HTTP 状态码。同一轮的多次工具调用共享剩余额度，每份联网工具回执最多为 16 KiB。回执中的 `truncated: true` 表示有条目或文字被省略。
-
-`web_search({"query":"site:api-docs.deepseek.com 网页抓取","count":5})` 返回匹配网页及摘要，设置 `need_content` 可随结果取得可用正文。已知链接时可直接调用 `web_fetch({"url":"https://api-docs.deepseek.com/zh-cn/guides/search/"})`，结果包含来源 URL、标题和 Markdown 正文。后端调用 DeepSeek 的独立 Search、Fetch 接口，产生有效结果的请求按次计费。[DeepSeek 网页搜索与抓取文档](https://api-docs.deepseek.com/zh-cn/guides/search/)
-
-桌面和手机首次安装时生成持久设备 ID，ESP32 默认从出厂 MAC 生成。可在管理面板登记设备，也可在 `interfaces.http.devices` 中配置。每次请求使用 `X-Device-ID` 和 Bearer 令牌认证。客户端通过 `X-Device-Instance` 标记安装实例，以 Base64 编码的 UTF-8 在 `X-Device-Name` 上报名称。`POST /v1/devices/self` 保存新名称。已有安装绑定的 ID 被另一安装复用时，后端返回 `409 device_id_in_use`。
-
-后端配置和接口使用 `device_id`，桌面和移动客户端代码使用 `deviceId`。静态设备配置需指定 `device_type`（`desktop`、`mobile` 或 `esp32`），请求使用 `X-Device-ID` 标识设备。事件数据库结构版本为 56。版本 55 会在启动时根据已有触发节点原地升级。更早版本的部署需保留原库，并将 `events.database_path` 指向新库启动。
-
-## Web 管理面板
-
-1. 在配置中启用 `interfaces.http.enabled` 和 `interfaces.http.admin.enabled`。保留已有设备配置。全新部署可以从空的设备列表开始。
-2. 在后端服务环境中设置 `PURIN_ADMIN_PASSWORD`，使用至少 16 个字符的管理员口令。环境变量名由 `interfaces.http.admin.password_env` 指定。
-3. 将后端监听在 `127.0.0.1:8080`，由同机反向代理提供公网 HTTPS。代理需保留外部 `Host`，并用连接的实际协议覆盖 `X-Forwarded-Proto`。同一域名把 `/admin`、其子路径和现有设备 API 转发到后端。
-4. 打开 `https://你的域名/admin` 登录。在「设备绑定」配对或删除设备，在「模型密钥」替换密钥，在「Agent记忆」浏览档案，在「其他设置」修改记忆整理计划，在「Agent运行」查看执行过程，在「事件记录」查看事件和附件。
-
-档案在「Agent记忆」中只读预览。
-
-「Agent 架构」可查看主 Agent、感知 Agent、记忆 Agent 和已配置的子 Agent。点击架构图中的节点能查看系统提示词全文、模型配置、工具说明和参数，以及当前正在执行的工具。首次调用模型前显示配置预览，调用后显示该角色最近一次模型请求实际使用的提示词和工具。页面每 2 秒刷新，动画随模型请求和工具执行更新。运行数按角色跨会话汇总，每个角色保留本次服务启动后最近 32 条活动。
-
-从主导航打开「Agent运行」可切换主 Agent、感知 Agent 和记忆 Agent，沿时间线查看输入、模型回复、工具调用和回执。「事件记录」包括交流层、通知层、感知层和记录层。感知时间轴显示每条活动的过滤结果、转写和实际入桶积分。触发标记紧邻让积分达到配置阈值的活动。展开标记可以查看实际启动时间、本轮消费的活动和 `perception_read` 回查记录，也可以直接打开这次运行。记录层按账号展示导入资料，支持类型筛选和分段读取长原文。原有历史记录链接会跳转到对应页面。
-
-「感知 Agent 运行」和「记忆 Agent 运行」按当前会话所属账号展示后台历史。每次运行会记录输入、模型回复、工具调用与回执，并显示起止时间和状态。失败后可以查看错误信息。
-
-管理页的模板、脚本和样式随 Python 包部署。修改历史记录或 Agent 架构前端时，在 `admin-ui/` 运行 `npm ci` 和 `npm run build`，并一并提交对应的 `records.js` 或 `agents.js`。
-
-在「设备」点击「添加设备」即可获得同一份邀请的二维码和配对链接。手机在「设置 → 连接」扫码，桌面和手机也可以直接粘贴完整链接。ESP32 在「设置 → 连接 → 配对设备」输入完整链接。邀请在 5 分钟内有效，可登记一台设备。客户端自动生成设备 ID，提交设备名称和平台，并在本机保存凭据。
-
-新设备会加入实例最早登记的对话。全新实例会在配对第一台设备时建立默认对话。删除后设备会移至「历史设备」，原令牌立即失效，已有记录保留。浏览器会话和未使用的配对邀请随进程重启失效。
-
-## 记忆档案与历史记录
-
-在 `events.memory.user_dirs` 中配置实例使用的记忆目录（路径相对配置文件）。示例配置使用 `local` 对应的 `data/memory/local`。启用后，`agent-character/` 保存角色约定，`about-user/` 保存用户画像，`note/` 保存长期笔记，`log/` 自动记录修改；删除的文件保留在 `.trash/`。
-
-编辑包内的 Markdown 资源即可调整默认内容。每个账号首次初始化时，后端将模板复制到对应的空记忆区。[角色模板](src/purin/memory/templates/agent-character/character.md) · [用户模板](src/purin/memory/templates/about-user/profile.md)
-
-主会话会读取角色、画像和自动生成的笔记索引，并通过 `memory_read` / `memory_write` 按需查阅和更新记忆。记录层收到新资料后会立即唤醒对应账号的记忆 Agent。同一账号正在整理时，新资料排队接续处理。计划到点后先处理积压对话，再启动一次「定时记忆整理」。这次运行一起读取到期日记和相关笔记，按目标文件合并修改。模型可用 `events.memory.model` 单独配置，默认使用主模型。索引和提示词有独立的字节预算，超限时截断，后台在计划执行时优先精简。
-
-在后台「其他设置 → 记忆整理计划」修改整理间隔、时间地区或触发时间，每项修改都会自动保存。默认每天 03:00，初始时区取自 `events.perception.timezone`。保存后按所选地区的当地时间触发。新计划从最近一次尚未到达的设定时刻开始，之后每隔指定的日历天数运行。计划到点时，若该账号仍在处理提前到达的记录，跳过本次计划，继续处理记录；下一次仍按原周期启动。服务停机错过多次时，恢复后补跑一次。记忆整理可与主会话、感知 Agent 及其他账号的任务同时运行。
-
-记忆配置统一使用 `events.memory`。旧的 `profile_files`、`profile_dreaming` 配置和单文件整理流程已移除，请使用更新后的示例配置。
-
-感知 Agent 在活动积分桶达到阈值（默认 100 分）后，从上次成功处理的位置继续读取有效感知活动。每批按本地日期和记录条数分页，按活动开始时间排列电脑、手机等设备的观察。批头显示时区和原始活动条数。连续的同页短停留和短暂的应用往返可合并显示次数与有效停留时间。只有同批涉及多个会话时才标注来源会话。
-
-同一账号后补的感知事件若早于时间轴上已有的触发节点，只保留原始记录与附件，并在历史中显示过滤原因和 0 分。首次满桶节点按触发活动的发生时间定位，分页续跑节点按实际启动时间定位。发生时间恰好等于节点的事件仍按通常规则处理。已接收事件的异步识别和已启动批次的失败恢复继续完成。
-
-每次感知运行都建立一个新会话，只从 `blackboard/shared.md` 的正文和 `note/daily/YYYY-MM-DD.md` 的完整当日记录继承信息。新的感知活动条目和新到的感知工具回执作为本次输入，当前调用的同步结果供本轮继续使用。完成后一并更新黑板和当日记录。运行时使用 `events.perception.timezone` 确定当天日期，跨日补报的活动在当天记录中注明实际发生日期。
-
-感知批次把待写入的黑板和日记与读取进度一起提交。写文件时中断，恢复后会补写，同一条日记只追加一次。记忆 Agent 分页复盘长日记，读完整个版本后才能将它归档。
-
-主会话通过共享黑板了解近况。记忆 Agent 按计划整理活动记录，需要核实时可用 `perception_read` 查询原始观察。感知 Agent 使用的模型可在 `events.perception_agent.model` 中配置，默认使用主模型。
-
-HTTP 接口沿用 `X-Device-ID` 和 `Authorization: Bearer ...` 认证，仅访问当前设备所属用户：
-
-| 接口 | 用途 |
-| --- | --- |
-| `POST /v1/transcriptions` | 请求体为 `audio/wav`，16 kHz 单声道、16 位 PCM，最长 120 秒。返回 `{"text":"..."}` 供客户端编辑。 |
-| `POST /v1/chat/files?name=文件名` | 上传原始字节（`application/octet-stream`，最多 32 MiB），返回本会话的 `{id,name}`。 |
-| `POST /v1/messages` | 提交 `message_id`、`text` 和可选的 `documents: [{id,name}]`。图文混合消息可在 `/v1/messages/images` 使用相同的附件引用。 |
-| `POST /v1/messages/images` | 提交 `message_id`、`text` 和 `images`。每条消息支持 1–4 张 JPEG data URL，每张解码后最多 512 KiB。重试时复用同一 ID 和图片顺序。 |
-| `GET /v1/history?view=dialogue` | 分页同步当前会话的聊天记录和通知回复。 |
-| `GET /v1/history/files/{id}` | 下载当前会话的聊天图片或文档。 |
-| `POST /v1/records/batches` | 导入历史记录，最多 16 MiB |
-| `GET /v1/records/batches/{batch_id}` | 查询处理、过滤和失败计数 |
-
-手机每 20 分钟通过 mobile.location 上报 WGS84 经纬度与水平误差。开启「定时采集网络」后，同一次采样附带 Wi-Fi 状态和可读取的名称。感知层先保存原始采样，再按设备和会话与上一有效位置比较。首次或移动达到 300 米时，通过 Photon 公共接口解析地点并生成定时位置文本。地图数据来自 [OpenStreetMap](https://www.openstreetmap.org/copyright)。
-
-聊天语音使用 `events.perception.audio.asr` 配置，默认从 `DEEPSEEK_API_KEY` 读取密钥，可独立于后台录音感知采集使用。图片随对话发给配置的主模型。使用 DeepSeek 时，主模型可设为 `deepseek-flash`，服务地址为 `https://api.deepseek.com`。[语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/) · [图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)
-
-安装 HTTP 接口依赖时会一并安装 MarkItDown 的本地文档转换器。上传文件在独立进程解析，音频附件使用同一个 ASR 服务。后端按用户、会话、内容和扩展名缓存原文件与 Markdown，支持重试和重启后复用。每个文档的文件名和完整 Markdown 会随消息进入聊天上下文，后续追问可复用同一份正文。应用不按字符数截断文档，整轮输入仍受所用模型的上下文窗口限制。会话历史的 `files` 字段提供原文件下载 ID。[MarkItDown 支持的格式](https://github.com/microsoft/markitdown)
-
-启用上下文预算后，单条消息及其附件超出预算时，`GET /v1/jobs/{job_id}` 返回 `status: "failed"` 和 `error: "context_limit_exceeded"`。原消息和附件保存在历史中，设备可以在同一会话继续发送消息。
-
-记录批次支持 `sms`、`call_log`、`contacts`、`notion`、`recording_list`、`document`。每批包含 `record_type`、`source_name` 和 `items`；每条包含带时区的 `occurred_at`、`content`（字符串或结构化对象），以及可选 `external_id`、`title`。可选的 `batch_id` 用于重试同一请求；相同来源的重复内容不会重复整理。大载荷单独落盘，验证码和广告短信先过滤，历史资料不会进入实时活动时间线或创建主会话任务。
-
-```json
-{
-  "record_type": "document",
-  "source_name": "personal-notes",
-  "items": [{
-    "external_id": "project-egret",
-    "occurred_at": "2026-11-19T09:00:00+08:00",
-    "title": "白鹭项目",
-    "content": {"text": "每周三下午三点召开项目例会。"}
-  }]
-}
-```
-
-所有人工和 Agent 写入均经过路径、权限、凭据检测和审计。程序维护 `log/`，记录整理只能修改用户画像和笔记。可选 `git_snapshot_enabled` 会在记忆目录内保存本地版本快照，默认关闭。
-
-笔记支持严格的 Markdown Frontmatter：`title`、`summary`、`tags`、`status`、`updated_at`、`review_at`、`expires_at`、`sources`。归档和过期笔记不进入常驻索引，仍可搜索。`about-user` 文件的 `expires_at` 和单行末尾的 `[expires_at: YYYY-MM-DD]` 可标注近期状态期限，过期后不再注入主会话。日期按 `events.perception.timezone` 计算。
-
-开发验证：安装 `interfaces` 可选依赖后运行 `uv run ruff check src tests`、`uv run mypy`、`uv run pytest`。测试使用临时目录、模拟模型和本机 HTTP 服务，不需要模型 API 密钥。
+<div align="center">
+  <sub>Built with care · 让 AI 像一位熟识多年的老友与执事，安静而笃定地陪伴在侧。</sub>
+</div>
