@@ -26,11 +26,14 @@ if TYPE_CHECKING:
 class _PerceptionRunModel:
     """Record activities at the model boundary, including tool results on later turns."""
 
-    def __init__(self, model: Model, run: AgentRun, batch: tuple[IndexedActivity, ...]) -> None:
+    def __init__(self, model: Model, run: AgentRun) -> None:
         self.model = model
         self.run = run
-        self.batch = batch
+        self.batch: tuple[IndexedActivity, ...] = ()
         self.tool_results: dict[str, tuple[IndexedActivity, ...]] = {}
+
+    def stage_batch(self, activities: tuple[IndexedActivity, ...]) -> None:
+        self.batch = activities
 
     def stage_tool_result(self, call_id: str, activities: tuple[IndexedActivity, ...]) -> None:
         self.tool_results[call_id] = activities
@@ -154,7 +157,7 @@ class PerceptionWorker:
                         tools, receipts = prepare_background_tools(
                             run, user, room, self.tool_factory
                         )
-                        model = _PerceptionRunModel(self.model, run, activities)
+                        model = _PerceptionRunModel(self.model, run)
                         agent = PerceptionAgentRunner(
                             model, self.vaults[user], timezone=self.timezone,
                             max_blackboard_chars=self.settings.max_blackboard_chars,
@@ -169,6 +172,7 @@ class PerceptionWorker:
                             run_id=run.tool_run_id,
                             tools=tools,
                             tool_receipts=receipts,
+                            on_batch_input=model.stage_batch,
                             record_message=run.append,
                             activity=self.activity,
                             stage_publication=run.stage_perception_publication,

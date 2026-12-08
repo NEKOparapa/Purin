@@ -3,7 +3,7 @@
 import asyncio
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -20,6 +20,8 @@ from purin.agent import (
     UserMessage,
 )
 from purin.agent.tools.perception import PerceptionReadRequest
+from purin.events.core.perception_batch import format_perception_batch
+from purin.events.core.perception_display import display_activity
 from purin.events.runtime.agent_history import record_agent_messages
 from purin.events.storage.repositories.perception_agent import IndexedActivity
 from purin.memory.frontmatter import (
@@ -317,6 +319,7 @@ class PerceptionAgentRunner:
         run_id: str | None = None,
         tools: Sequence[Tool[Any]] = (),
         tool_receipts: Sequence[str] = (),
+        on_batch_input: Callable[[tuple[IndexedActivity, ...]], None] | None = None,
         record_message: Callable[[Message], None] | None = None,
         activity: "RoleActivity | None" = None,
         stage_publication: Callable[[str], None] | None = None,
@@ -326,7 +329,20 @@ class PerceptionAgentRunner:
             return
         local_now = now.astimezone(self.zone)
         today = local_now.date()
-        activity_day = activities[0].item.occurred_at.astimezone(self.zone).date()
+        entries = [
+            (entry, display_activity(
+                entry.item, entry.line, self.zone,
+                threshold=entry.dwell_threshold, deduct_short=entry.deduct_short,
+            ))
+            for entry in activities
+        ]
+        entries.sort(key=lambda pair: (pair[1].start.timestamp(), pair[0].seq))
+        batch = format_perception_batch(
+            [(entry.item, display) for entry, display in entries], self.zone,
+        )
+        first_day = batch.start.astimezone(self.zone).date()
+        last_day = batch.end.astimezone(self.zone).date()
+        dates = str(first_day) if first_day == last_day else f"{first_day} 至 {last_day}"
         daily_path = f"note/daily/{today.isoformat()}.md"
 
         raw_blackboard, bb_modified = await asyncio.to_thread(self.vault.read_blackboard)
@@ -336,21 +352,18 @@ class PerceptionAgentRunner:
         except FileNotFoundError:
             existing_daily = None
 
-        activity_lines = "\n".join(
-            f"[来源会话 {activity.item.conversation_id}] {activity.line}"
-            if tools and activity.item.conversation_id else activity.line
-            for activity in activities
+        date_note = (
+            f"这批活动发生于 {dates}。请在今日记录中注明实际日期，更新黑板时区分历史与现状。\n\n"
+            if first_day != today or last_day != today else ""
         )
-
         prompt = (
             f"当前本地时间：{local_now.strftime('%Y-%m-%d %H:%M:%S %Z')}\n\n"
-            f"今日活动记录日期：{today.isoformat()}。本批活动发生日期：{activity_day.isoformat()}。"
-            "日期不同时，在今日记录中单独记下这批活动，保留实际发生时间；更新黑板时区分历史与现状。\n\n"
+            f"{date_note}"
             f"【当前共享黑板 (blackboard/shared.md)】\n"
             f"{current_bb.body or '（空）'}\n\n"
             f"【今日活动记录（{daily_path}）】\n"
             f"{daily_reference(existing_daily or '') or '（今日尚无记录）'}\n\n"
-            f"【本批感知活动（共 {len(activities)} 条）】\n{activity_lines}"
+            f"{batch.text}"
         )
         if tool_receipts:
             prompt += "\n\n【新到的感知工具回执】\n" + "\n".join(tool_receipts)
@@ -365,6 +378,11 @@ class PerceptionAgentRunner:
             tool_timeout=self.model_timeout,
         )
         with record_agent_messages(runner, record_message):
+            if on_batch_input is not None:
+                on_batch_input(tuple(
+                    replace(entry, line=line)
+                    for (entry, _), line in zip(entries, batch.lines, strict=True)
+                ))
             result = await runner.run(UserMessage(prompt, origin="感知归纳输入"), run_id=run_id)
         output = result.response.text.strip()
         if result.response.finish_reason != "stop" or not output:
@@ -382,15 +400,16 @@ class PerceptionAgentRunner:
                 )
             # Plain-text models can still supply the board and a dated activity entry.
             bb_body = output.strip()
-            start_hm = activities[0].item.occurred_at.astimezone(self.zone).strftime("%H:%M")
-            end_hm = activities[-1].item.occurred_at.astimezone(self.zone).strftime("%H:%M")
+            clock = "%H:%M" if first_day == last_day else "%m-%d %H:%M"
+            start_hm = batch.start.astimezone(self.zone).strftime(clock)
+            end_hm = batch.end.astimezone(self.zone).strftime(clock)
             first_line = " ".join(bb_body.splitlines()[0:1]).lstrip("#-* ").strip()[:100]
             daily_entry = f"- **{start_hm} - {end_hm} [多端活动]**：{first_line or '日常设备使用'}"
             entry_attrs = {"mode": "append"}
 
         mode = "merge" if entry_attrs.get("mode") == "merge" else "append"
-        if daily_entry and activity_day != today:
-            daily_entry += f"（活动日期 {activity_day.isoformat()}）"
+        if daily_entry and (first_day != today or last_day != today):
+            daily_entry += f"（活动日期 {dates}）"
             mode = "append"
         publication = PerceptionPublication(
             id=uuid4().hex, day=today,

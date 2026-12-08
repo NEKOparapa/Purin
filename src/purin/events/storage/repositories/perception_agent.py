@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY, ActivityItem, timeline_line
-from purin.events.core.perception_rules import perception_line
+from purin.events.core.perception_rules import SHORT_DWELL_SECONDS, perception_line
 from purin.events.core.presentation import timestamp_text
 from purin.events.core.salience import (
     BUCKET_THRESHOLD,
@@ -42,13 +42,6 @@ def update_trigger_cutoffs(db: sqlite3.Connection, *, run_id: int | None = None)
     )
 
 
-def _entry_text(item: ActivityItem, line: str) -> str:
-    instant = timestamp_text(item.occurred_at)
-    if not line or line.startswith(instant):
-        return line
-    return f"{instant} | 感知 · {item.device_id} | {line}"
-
-
 @dataclass(frozen=True, slots=True)
 class PerceptionAgentState:
     user_id: str
@@ -67,6 +60,8 @@ class IndexedActivity:
     seq: int
     item: ActivityItem
     line: str
+    dwell_threshold: int = SHORT_DWELL_SECONDS
+    deduct_short: bool = True
 
 
 class PerceptionAgentStore:
@@ -226,7 +221,8 @@ class PerceptionAgentStore:
         """Select a contiguous receipt range and order its perception lines by event time."""
         self._store._ensure_open()
         rows = self._store._connection.execute(
-            "SELECT i.seq,i.data,p.perception_line FROM activity_items i "
+            "SELECT i.seq,i.data,p.perception_line,p.dwell_threshold,p.deduct_short "
+            "FROM activity_items i "
             "JOIN activity_projections p ON p.activity_seq=i.seq "
             "WHERE i.user_id=? AND i.seq>? AND i.seq<=? AND i.canonical_change "
             "AND p.perception_line!='' ORDER BY i.seq LIMIT ?",
@@ -244,8 +240,11 @@ class PerceptionAgentStore:
             if selected and local_day != day:
                 break
             day = local_day
-            line = _entry_text(item, row["perception_line"])
-            selected.append(IndexedActivity(row["seq"], item, line))
+            selected.append(IndexedActivity(
+                row["seq"], item, row["perception_line"],
+                SHORT_DWELL_SECONDS if row["dwell_threshold"] is None else row["dwell_threshold"],
+                bool(row["deduct_short"]),
+            ))
 
         # Advance in receipt order even if a device reports an older event late.
         cursor = selected[-1].seq

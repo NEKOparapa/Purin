@@ -36,20 +36,29 @@ def _one_line(value: JsonValue) -> str:
     return " ".join(value.split()) if isinstance(value, str) else ""
 
 
+@dataclass(frozen=True, slots=True)
+class VisitInput:
+    at: datetime
+    until: datetime | None
+    text: str
+
+
 @dataclass
-class _VisitRow:
+class VisitRow:
     at: datetime
     title: str
     until: datetime | None = None
-    texts: list[str] = field(default_factory=list)
+    inputs: list[VisitInput] = field(default_factory=list)
+    omitted_inputs: int = 0
+    omitted_after: int = 0
 
     def covers(self, at: datetime, visit_end: datetime) -> bool:
         return self.until is None or at < self.until or at == self.until == visit_end
 
 
-def visit_rows(
-    value: dict[str, JsonValue], start: datetime, end: datetime, app: str, zone: tzinfo
-) -> list[str]:
+def visit_observations(
+    value: dict[str, JsonValue], start: datetime, end: datetime, app: str
+) -> list[VisitRow]:
     def observations(key: str) -> list[tuple[datetime, dict[str, JsonValue]]]:
         entries = value.get(key)
         if not isinstance(entries, list):
@@ -66,14 +75,17 @@ def visit_rows(
         )
 
     windows = [
-        _VisitRow(at, compact_window_title(title, app), observation_time(row.get("ended_at")))
+        VisitRow(at, compact_window_title(title, app), observation_time(row.get("ended_at")))
         for at, row in observations("work_objects")
         if (title := _one_line(row.get("window_title")))
     ]
     if not windows:
         title = _one_line(value.get("window_title")) or app
-        windows.append(_VisitRow(start, compact_window_title(title, app)))
-    rows: list[_VisitRow] = []
+        windows.append(VisitRow(start, compact_window_title(title, app)))
+    omitted = value.get("work_objects_omitted")
+    if len(windows) > 1 and type(omitted) is int and omitted > 0:
+        windows[0].omitted_after = omitted
+    rows: list[VisitRow] = []
     next_window = 0
     inputs = observations("input_segments")
     for i, (at, segment) in enumerate(inputs):
@@ -88,27 +100,37 @@ def visit_rows(
         title = compact_window_title(_one_line(segment.get("window_title")), app) or fallback
         # A segment can supply a title when a window switch was unavailable or omitted.
         if not rows or rows[-1].title != title or not rows[-1].covers(at, end):
-            rows.append(_VisitRow(at, title))
-        rows[-1].texts.append(text)
+            rows.append(VisitRow(at, title))
+        until = observation_time(segment.get("ended_at"))
+        rows[-1].inputs.append(
+            VisitInput(at, until if until and at <= until <= end else None, text)
+        )
         omitted = value.get("input_segments_omitted")
         if i == 0 and len(inputs) > 1 and type(omitted) is int and omitted > 0:
-            rows[-1].texts.append(f"中间略去 {omitted} 段输入")
+            rows[-1].omitted_inputs = omitted
     rows.extend(windows[next_window:])
+    return rows
 
+
+def visit_rows(
+    value: dict[str, JsonValue], start: datetime, end: datetime, app: str, zone: tzinfo
+) -> list[str]:
     clock = (
         "%H:%M:%S"
         if start.astimezone(zone).date() == end.astimezone(zone).date()
         else "%m-%d %H:%M:%S"
     )
     lines = []
-    for row in rows:
+    for row in visit_observations(value, start, end, app):
         line = f" - {row.at.astimezone(zone).strftime(clock)} {row.title}"
-        if row.texts:
-            line += " (text：" + " → ".join(row.texts) + ")"
+        if row.inputs:
+            texts = [segment.text for segment in row.inputs]
+            if row.omitted_inputs:
+                texts.insert(1, f"中间略去 {row.omitted_inputs} 段输入")
+            line += " (text：" + " → ".join(texts) + ")"
         lines.append(line)
-        omitted = value.get("work_objects_omitted")
-        if row is windows[0] and len(windows) > 1 and type(omitted) is int and omitted > 0:
-            lines.append(f" - 中间略去 {omitted} 次切换")
+        if row.omitted_after:
+            lines.append(f" - 中间略去 {row.omitted_after} 次切换")
     return lines
 
 
