@@ -77,7 +77,7 @@ def test_each_setting_has_independent_api_key_slot(
     assert names == [
         "主 Agent",
         "感知 Agent",
-        "记忆档案整理",
+        "记忆 Agent",
         "子 Agent · researcher",
         "截图识别",
         "语音转录",
@@ -246,7 +246,7 @@ def test_admin_keys_page_separates_settings_and_updates_independently(
             assert titles == [
                 "主 Agent",
                 "感知 Agent",
-                "记忆档案整理",
+                "记忆 Agent",
                 "子 Agent · researcher",
                 "截图识别",
                 "语音转录",

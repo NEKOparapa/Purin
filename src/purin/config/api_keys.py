@@ -127,7 +127,7 @@ class APIKeyRegistry:
         if memory.enabled and memory.user_dirs:
             if config.events.perception_agent.enabled:
                 model_usage("perception", config.events.perception_agent.model, "感知 Agent")
-            model_usage("memory", memory.model, "记忆档案整理")
+            model_usage("memory", memory.model, "记忆 Agent")
         for subagent in config.subagents:
             model_usage(subagent_slot(subagent.name), subagent.model, "子 Agent · " + subagent.name)
 
