@@ -79,6 +79,11 @@ def _bank_card(match: re.Match[str]) -> str:
     return candidate
 
 
+def redact_input_text(text: str) -> str:
+    """Apply the desktop input masks without removing a fragment on length or dwell."""
+    return _redact(_SPACE.sub(" ", text).strip())
+
+
 def _redact(text: str) -> str:
     if _STANDALONE_CODE.fullmatch(text):
         return _CODE

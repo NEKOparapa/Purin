@@ -1,5 +1,9 @@
 import type { HistoryItem } from './types'
 
+export function batchInputs(item: HistoryItem) {
+  return item.members?.filter((member) => member.via === 'batch') ?? []
+}
+
 export const labels: Record<string, string> = {
   'mobile.location': '地点',
   'mobile.app_activity': 'Purin移动端',

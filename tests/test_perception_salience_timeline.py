@@ -561,6 +561,20 @@ def test_perception_salience_audio_and_trigger_nodes(tmp_path: Path) -> None:
                 assert by_id[audio_event_id]["salience"]["points"] == 100
                 assert by_id[audio_event_id]["salience"]["urgent"] is True
 
+                run_id = trigger_node["run"]["id"]
+                details_url = f"/admin/records/c-main/history/perception-runs/{run_id}/activities"
+                async with client.get(details_url, headers=admin_headers) as resp:
+                    assert resp.status == 200 and "no-store" in resp.headers["Cache-Control"]
+                    detail = await resp.json()
+                    assert not detail["partial"]
+                    assert [row["id"] for row in detail["raw"]] == [
+                        m["id"] for m in trigger_node["members"] if m["via"] == "batch"
+                    ]
+                    assert "复盘感知架构" in detail["formatted"]
+                    assert "【当前共享黑板" not in detail["formatted"]
+                async with client.get(details_url + "?view=all", headers=admin_headers) as resp:
+                    assert resp.status == 400
+
                 # Verify audio attachment download works through perception history files.
                 audio_files = by_id[audio_event_id]["files"]
                 assert len(audio_files) == 1

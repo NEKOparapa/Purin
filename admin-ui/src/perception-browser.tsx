@@ -1,8 +1,14 @@
-import { bucketThreshold, currentConversation, perceptionStages } from './api'
+import { bucketThreshold, currentConversation, perceptionRunActivities, perceptionStages } from './api'
 import { useEffect, useState } from 'react'
 import { ArrowUpRight, BrainCircuit, ChevronRight } from 'lucide-react'
-import { runStatuses, type HistoryItem, type PerceptionStages, type SalienceInfo } from './types'
-import { duration, formatVisitText, perceptionLabel, record, text } from './perception'
+import {
+  runStatuses,
+  type HistoryItem,
+  type PerceptionRunActivities,
+  type PerceptionStages,
+  type SalienceInfo,
+} from './types'
+import { batchInputs, duration, formatVisitText, perceptionLabel, record, text } from './perception'
 import { PerceptionRecord } from './perception-record'
 import type { HistoryOrder } from './history-order'
 
@@ -249,12 +255,60 @@ function VisitDetails({
   )
 }
 
-function TriggerRunDetails({ item }: { item: HistoryItem }) {
+function RawActivityRow({ activity, points }: {
+  activity: PerceptionRunActivities['raw'][number]
+  points: number | null | undefined
+}) {
+  const stamp = new Date(activity.occurred_at)
+  const tone = points == null ? 'pending' : points >= 100 ? 'urgent' : points >= 5 ? 'deep' : points > 0 ? 'routine' : 'zero'
+  return (
+    <li>
+      <div className="merged-read-meta">
+        <time dateTime={activity.occurred_at}>
+          {Number.isFinite(+stamp) ? fullClock.format(stamp) : activity.occurred_at}
+        </time>
+        {activity.device_id && <span>设备 {activity.device_id}</span>}
+        {points !== undefined && (
+          <span className="trace-points" data-tone={tone}>
+            {points === null ? '待计分' : `+${points} 分`}
+          </span>
+        )}
+      </div>
+      <pre className="raw-activity-text">{activity.text}</pre>
+    </li>
+  )
+}
+
+function TriggerRunDetails({ item, revision }: { item: HistoryItem; revision: number }) {
   const run = item.run!
-  const members = item.members ?? []
+  const pointsById = new Map(batchInputs(item).map((member) => [member.id, member.points]))
+  const batchCount = pointsById.size
+  const [data, setData] = useState<PerceptionRunActivities>()
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    setError('')
+    setData(undefined)
+    perceptionRunActivities(run.id, controller.signal).then(
+      (next) => {
+        if (!controller.signal.aborted) setData(next)
+      },
+      (cause) => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '读取失败。')
+      },
+    )
+    return () => controller.abort()
+  }, [run.id, run.status, batchCount, revision, retry])
   const query = new URLSearchParams({ view: 'perceptionagent', run_id: String(run.id) })
   if (currentConversation) query.set('conversation', currentConversation)
   const agentRunsHref = `/admin/agent-runs?${query}`
+  let emptyRaw = '本次运行在当前会话没有本批输入。'
+  if (batchCount || data?.formatted) emptyRaw = '此运行缺少可查看的原始活动记录。'
+  else if (run.status === 'running') emptyRaw = '正在读取并归纳本批感知活动…'
+  const emptyFormatted = batchCount || data?.raw.length
+    ? '无法还原这次运行的整理后活动文本。'
+    : '暂无整理后的活动记录。'
   return (
     <div className="perception-stage trigger-run-stage">
       <div className="trigger-run-toolbar">
@@ -271,31 +325,36 @@ function TriggerRunDetails({ item }: { item: HistoryItem }) {
           {run.error}
         </p>
       )}
-      {members.length > 0 ? (
-        <ol className="merged-reads" aria-label="本次运行消费的感知活动">
-          {members.map((member, index) => {
-            const stamp = new Date(member.occurred_at)
-            return (
-              <li key={member.id + '-' + index}>
-                <div className="merged-read-meta">
-                  <strong>{member.via === 'tool' ? 'perception_read 回查' : '本批输入'}</strong>
-                  <time dateTime={member.occurred_at}>
-                    {Number.isFinite(+stamp) ? fullClock.format(stamp) : member.occurred_at}
-                  </time>
-                  <span>设备 {member.device_id}</span>
-                  <span className="trace-points" data-tone={member.points === null ? 'pending' : member.points >= 100 ? 'urgent' : member.points >= 5 ? 'deep' : member.points > 0 ? 'routine' : 'zero'}>
-                    {member.points === null ? '待计分' : `+${member.points} 分`}
-                  </span>
-                </div>
-                <p>{member.text}</p>
-              </li>
-            )
-          })}
-        </ol>
-      ) : (
-        <p className="stage-note">
-          {run.status === 'running' ? '正在读取并归纳本批感知活动…' : '暂无本会话的读取明细。'}
-        </p>
+      {error && (
+        <div className="history-error" role="alert">
+          {error} <button onClick={() => setRetry((n) => n + 1)}>重试</button>
+        </div>
+      )}
+      {!data && !error && <p className="stage-note" role="status">正在读取本批活动…</p>}
+      {data?.partial && <p className="stage-note">本次运行涉及多个会话，仅显示当前会话可见的活动。</p>}
+      {data && (
+        <div className="run-activity-comparison">
+          <section>
+            <h3>原始活动记录</h3>
+            {data.raw.length ? (
+              <ol className="merged-reads" aria-label="原始活动记录">
+                {data.raw.map((activity) => (
+                  <RawActivityRow key={activity.id} activity={activity} points={pointsById.get(activity.id)} />
+                ))}
+              </ol>
+            ) : (
+              <p className="stage-note">{emptyRaw}</p>
+            )}
+          </section>
+          <section>
+            <h3>规则整理后的活动记录</h3>
+            {data.formatted !== null ? (
+              <pre className="stage-text">{data.formatted}</pre>
+            ) : (
+              <p className="stage-note">{emptyFormatted}</p>
+            )}
+          </section>
+        </div>
       )}
     </div>
   )
@@ -377,21 +436,16 @@ export function PerceptionBrowser({
           if (row.kind === 'trigger') {
             const run = row.item.run!
             const trigger = run.trigger
-            const members = row.item.members ?? []
-            const batchCount = members.filter((m) => m.via === 'batch').length
-            const toolCount = members.filter((m) => m.via === 'tool').length
+            const batchCount = batchInputs(row.item).length
             const heading = trigger?.is_continuation
               ? `分页续跑感知 Agent · 运行 #${run.id}`
               : `积分桶满触发感知 Agent · 运行 #${run.id}`
             const scoreText = trigger
               ? `${trigger.bucket_score} / ${trigger.threshold} 分`
               : '满桶触发'
-            const subtitle = [
-              batchCount > 0 ? `消费 ${batchCount} 条感知活动` : run.status === 'running' ? '正在执行感知归纳' : '感知归纳运行',
-              toolCount > 0 ? `perception_read 回查 ${toolCount} 条` : '',
-            ]
-              .filter(Boolean)
-              .join(' · ')
+            const subtitle = batchCount > 0
+              ? `消费 ${batchCount} 条感知活动`
+              : run.status === 'running' ? '正在执行感知归纳' : '感知归纳运行'
 
             return (
               <li key={row.id} className="trace-trigger-item">
@@ -421,7 +475,7 @@ export function PerceptionBrowser({
                 </button>
                 {open && (
                   <div className="trace-detail trace-trigger-detail" id={'perception-detail-' + row.id}>
-                    <TriggerRunDetails item={row.item} />
+                    <TriggerRunDetails item={row.item} revision={revision} />
                   </div>
                 )}
               </li>

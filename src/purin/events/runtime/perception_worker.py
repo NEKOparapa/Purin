@@ -174,6 +174,7 @@ class PerceptionWorker:
                             tool_receipts=receipts,
                             on_batch_input=model.stage_batch,
                             record_message=run.append,
+                            record_input=run.append,
                             activity=self.activity,
                             stage_publication=run.stage_perception_publication,
                             validate_run=run.require_owner,

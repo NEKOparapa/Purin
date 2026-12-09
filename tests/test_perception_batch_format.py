@@ -301,5 +301,16 @@ def test_worker_prompt_and_read_receipts_match_filtered_activity_lines(tmp_path:
             assert {m["id"]: m["text"] for m in run_item.members} == dict(
                 zip(ids, expected.lines, strict=True)
             )
+            assert run_item.run is not None
+            detail = store.history.perception_run_activities("user", "main", run_item.run["id"])
+            assert not detail["partial"] and detail["formatted"] == expected.text
+            assert [row["id"] for row in detail["raw"]] == ids
+            raw_visit = detail["raw"][0]["text"]
+            assert "已过滤的短窗口" in raw_visit and "314159" not in raw_visit
+            first = store._connection.execute(
+                "SELECT json_extract(message, '$.perception_batch_text') FROM agent_run_messages "
+                "WHERE run_id=? ORDER BY seq LIMIT 1", (run_item.run["id"],),
+            ).fetchone()
+            assert first[0] == expected.text
 
     asyncio.run(run())

@@ -6,32 +6,20 @@ import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, replace
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from purin.agent import AssistantMessage, Message
 from purin.events.core.presentation import timestamp_text
 from purin.events.core.types import EventInput
+from purin.events.storage.audit import redact_audit_value
 from purin.events.storage.codec import encode_json
-from purin.memory.security import contains_secret, redact
+from purin.memory.security import redact
 
 if TYPE_CHECKING:
     from purin.events.storage.repositories.perception_agent import IndexedActivity
     from purin.events.storage.sqlite import SQLiteStore
 
 _TOOL_RUN_PREFIX = "background:"
-
-
-def _redacted(value: Any) -> Any:
-    if isinstance(value, str):
-        return redact(value) if contains_secret(value) else value
-    if isinstance(value, dict):
-        return {
-            key: "[敏感信息已隐藏]" if contains_secret(f"{key}=") else _redacted(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [_redacted(item) for item in value]
-    return value
 
 
 class AgentRun:
@@ -112,22 +100,25 @@ class AgentRun:
                 "AND r.agent='perception' AND i.seq=? "
                 "ON CONFLICT(run_id,activity_seq,via) DO NOTHING",
                 (
-                    (via, _redacted(activity.line), self._read_position + index,
+                    (via, redact_audit_value(activity.line), self._read_position + index,
                      self._id, activity.seq)
                     for index, activity in enumerate(activities)
                 ),
             )
         self._read_position += len(activities)
 
-    def append(self, message: Message) -> None:
+    def append(self, message: Message, perception_batch_text: str | None = None) -> None:
         if isinstance(message, AssistantMessage):
             # Provider replay data can duplicate the text or contain private reasoning.
             message = replace(message, provider_data={})
         data = asdict(message)
+        if perception_batch_text is not None:
+            # Keep the activity block separate from the daily note, blackboard and tool receipts.
+            data["perception_batch_text"] = perception_batch_text
         for call in data.get("tool_calls", ()):
             if call["name"] == "ConnectorCredentialSave" and "values" in call["arguments"]:
                 call["arguments"]["values"] = "[敏感信息已隐藏]"
-        payload = encode_json(_redacted(data))
+        payload = encode_json(redact_audit_value(data))
         with self._store._transaction():
             self.require_owner()
             inserted = self._store._connection.execute(

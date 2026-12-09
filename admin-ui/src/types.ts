@@ -106,6 +106,12 @@ export interface HistoryPage {
   latest_trigger_id?: number
 }
 
+export interface PerceptionRunActivities {
+  raw: { id: string; device_id: string; occurred_at: string; text: string }[]
+  formatted: string | null
+  partial: boolean
+}
+
 export interface ResultsPage<T> {
   items: T[]
   next_cursor: string | null

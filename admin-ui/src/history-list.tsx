@@ -3,6 +3,7 @@ import { BookOpen } from 'lucide-react'
 import { runStatuses, type HistoryItem, type HistoryView } from './types'
 import { useHistoryPages, type PageState } from './history-pages'
 import { outcomes, PerceptionBrowser } from './perception-browser'
+import { batchInputs } from './perception'
 import { runChannels } from './history-format'
 import { filterTimeline, RunTimeline } from './run-timeline'
 import { HistoryToolbar } from './history-toolbar'
@@ -57,11 +58,11 @@ function matches(item: HistoryItem, term: string) {
     run && runChannels[run.channel],
     run && runStatuses[run.status],
     run?.error,
-    ...(item.members ?? []).flatMap((member) => [
+    ...batchInputs(item).flatMap((member) => [
       member.text,
       member.id,
       member.device_id,
-      member.via === 'tool' ? 'perception_read 回查' : '本批输入',
+      '本批输入',
     ]),
     ...item.files.map((f) => f.name),
   ].some((field) => field?.toLowerCase().includes(term))

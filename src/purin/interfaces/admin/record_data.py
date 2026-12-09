@@ -28,6 +28,23 @@ async def attachment(request: web.Request) -> web.StreamResponse:
     return history_file(request, *_scope(request), include_captures=True)
 
 
+async def perception_run_activities(request: web.Request) -> web.Response:
+    user, conversation = _scope(request)
+    run_id = request.match_info["run_id"]
+    if request.query or not (
+        run_id.isascii() and run_id.isdecimal() and len(run_id) <= 19
+        and 1 <= int(run_id) <= 2**63 - 1
+    ):
+        raise HTTPError(400, "invalid_query")
+    try:
+        result = request.app[HTTP_INTERFACE].gateway.store.history.perception_run_activities(
+            user, conversation, int(run_id),
+        )
+    except LookupError:
+        raise HTTPError(404, "not_found") from None
+    return web.json_response(result, headers={"Cache-Control": "private, no-store"})
+
+
 async def perception_stages(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     user_id, conversation_id = _scope(request)

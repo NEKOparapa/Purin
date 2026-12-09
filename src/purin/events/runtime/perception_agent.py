@@ -321,6 +321,7 @@ class PerceptionAgentRunner:
         tool_receipts: Sequence[str] = (),
         on_batch_input: Callable[[tuple[IndexedActivity, ...]], None] | None = None,
         record_message: Callable[[Message], None] | None = None,
+        record_input: Callable[[UserMessage, str], None] | None = None,
         activity: "RoleActivity | None" = None,
         stage_publication: Callable[[str], None] | None = None,
         validate_run: Callable[[], None] | None = None,
@@ -377,13 +378,21 @@ class PerceptionAgentRunner:
             model_timeout=self.model_timeout,
             tool_timeout=self.model_timeout,
         )
-        with record_agent_messages(runner, record_message):
+        user_input = UserMessage(prompt, origin="感知归纳输入")
+
+        def record(message: Message) -> None:
+            if record_input is not None and message == user_input:
+                record_input(user_input, batch.text)
+            elif record_message is not None:
+                record_message(message)
+
+        with record_agent_messages(runner, record if record_input or record_message else None):
             if on_batch_input is not None:
                 on_batch_input(tuple(
                     replace(entry, line=line)
                     for (entry, _), line in zip(entries, batch.lines, strict=True)
                 ))
-            result = await runner.run(UserMessage(prompt, origin="感知归纳输入"), run_id=run_id)
+            result = await runner.run(user_input, run_id=run_id)
         output = result.response.text.strip()
         if result.response.finish_reason != "stop" or not output:
             raise ModelProtocolError("Perception model must finish with nonempty text")

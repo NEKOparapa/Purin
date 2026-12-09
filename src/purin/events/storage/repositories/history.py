@@ -6,6 +6,7 @@ from purin.events.storage.history import (
     HistoryItem,
     browse,
 )
+from purin.events.storage.perception_run_details import RunActivities, perception_run_activities
 from purin.events.storage.perception_stages import perception_stages
 from purin.events.storage.read_snapshot import read_snapshot
 
@@ -57,3 +58,12 @@ class HistoryStore:
             conversation_id,
             event_id,
         )
+
+    def perception_run_activities(
+        self, user_id: str, conversation_id: str, run_id: int,
+    ) -> RunActivities:
+        with read_snapshot(self._store._connection):
+            self._store._check_scope(conversation_id, user_id)
+            return perception_run_activities(
+                self._store._connection, user_id, conversation_id, run_id, self._store.timezone,
+            )

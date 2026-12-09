@@ -2,6 +2,7 @@ import type {
   HistoryPage,
   HistoryView,
   ImportedRecord,
+  PerceptionRunActivities,
   PerceptionStages,
   RecordContent,
   RecordType,
@@ -13,9 +14,13 @@ export const currentConversation = browser?.dataset.conversation ?? ''
 export const bucketThreshold = browser?.dataset.bucketThreshold
 const base = '/admin/records/c-' + encodeURIComponent(currentConversation)
 
-async function read<T>(path: string, params: Record<string, string> = {}): Promise<T> {
+async function read<T>(
+  path: string,
+  params: Record<string, string> = {},
+  signal?: AbortSignal,
+): Promise<T> {
   const query = new URLSearchParams(params)
-  const response = await fetch(base + path + (query.size ? '?' + query : ''))
+  const response = await fetch(base + path + (query.size ? '?' + query : ''), { signal })
   if (response.redirected && new URL(response.url).pathname === '/admin/login') {
     window.location.assign('/admin/login')
     throw new Error('登录已过期。')
@@ -42,6 +47,10 @@ export function fileUrl(id: string) {
 
 export function perceptionStages(id: string) {
   return read<PerceptionStages>('/history/perceptions/' + encodeURIComponent(id) + '/stages')
+}
+
+export function perceptionRunActivities(runId: number, signal: AbortSignal) {
+  return read<PerceptionRunActivities>(`/history/perception-runs/${runId}/activities`, {}, signal)
 }
 
 export async function recordItems(

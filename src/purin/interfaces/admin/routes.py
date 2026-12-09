@@ -103,6 +103,7 @@ class AdminPanel:
         for path, handler in (
             ("/history", record_data.history),
             ("/history/perceptions/{event_id}/stages", record_data.perception_stages),
+            ("/history/perception-runs/{run_id}/activities", record_data.perception_run_activities),
             ("/history/files/{id}", record_data.attachment),
             ("/items", record_data.list_items),
             ("/items/{item_id}", record_data.get_item_content),
