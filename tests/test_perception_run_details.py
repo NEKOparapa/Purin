@@ -51,6 +51,7 @@ def test_run_details_scope_global_events_and_only_tool_room() -> None:
             detail = get("u", room, 1)
             assert detail["partial"]
             assert detail["formatted"] == "\n".join(batch[i].line for i in expected)
+            assert detail.get("paragraph_breaks", []) == list(range(1, len(expected)))
             assert [r["id"] for r in detail["raw"]] == [batch[i].item.activity_id for i in expected]
             assert "private-value" not in str(detail) and "黑板" not in str(detail)
             for raw, i in zip(detail["raw"], expected, strict=True):
@@ -95,6 +96,7 @@ def test_historical_headers_require_the_actual_multiline_member_snapshots() -> N
             run.append(UserMessage(prompt, origin="感知归纳输入"))
         details = store.history.perception_run_activities("u", "main", 1)
         assert details["formatted"] == section and not details["partial"]
+        assert details["paragraph_breaks"] == [1, 5]
         assert len(details["raw"]) == 2
 
         for index, (origin, text) in enumerate((
@@ -132,7 +134,24 @@ def test_merged_and_coincident_historical_rows_keep_the_saved_multiplicity() -> 
             detail = store.history.perception_run_activities("u", "main", index)
             assert detail["partial"] == (size == 5)
             assert detail["formatted"] == (section if size == 4 else "\n".join(actual[:3]))
+            assert detail["paragraph_breaks"] == ([3, 4] if size == 4 else [1, 2])
             assert len(detail["raw"]) == 4
+
+
+@pytest.mark.parametrize(("first", "breaks"), [("第一行\n续行", [4]), ("第一行\n续行\n", [])])
+def test_saved_batch_paragraphs_preserve_multiline_text(first: str, breaks: list[int]) -> None:
+    with SQLiteStore(clock=lambda: NOW) as store:
+        rows = _activities(store, "main", "main")
+        batch = [replace(rows[0], line=first), replace(rows[1], line="第二条")]
+        saved = f"12月8日 16:00（北京时间）｜2 条活动\n\n{first}\n第二条"
+        with store.perception_agent.track_page(
+            "u", after_seq=0, through_seq=2, bucket_score=3, threshold=2, anchor_seq=1,
+        ) as run:
+            run.record_reads("batch", batch)
+            run.append(UserMessage(saved, origin="感知归纳输入"), saved)
+        detail = store.history.perception_run_activities("u", "main", 1)
+        assert detail["formatted"] == saved
+        assert detail.get("paragraph_breaks", []) == breaks
 
 
 def test_failed_before_input_and_tool_only_run_never_return_a_prompt() -> None:

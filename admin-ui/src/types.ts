@@ -109,6 +109,7 @@ export interface HistoryPage {
 export interface PerceptionRunActivities {
   raw: { id: string; device_id: string; occurred_at: string; text: string }[]
   formatted: string | null
+  paragraph_breaks?: number[]
   partial: boolean
 }
 

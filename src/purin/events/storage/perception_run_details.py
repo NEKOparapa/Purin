@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 from collections import Counter
-from typing import TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
 from purin.events.core.activity import ActivityItem, timeline_line
@@ -26,6 +26,26 @@ class RunActivities(TypedDict):
     raw: list[RawActivity]
     formatted: str | None
     partial: bool
+    paragraph_breaks: NotRequired[list[int]]
+
+
+class _SavedSection(NamedTuple):
+    text: str
+    rows: list[str]
+    paragraph_breaks: list[int]
+
+
+def _paragraph_breaks(parts: list[str]) -> list[int]:
+    """Zero-based lines at which the viewer can add space between adjacent records."""
+    breaks = []
+    start = 0
+    previous_ends_with_text = False
+    for part in parts:
+        if previous_ends_with_text and part.partition("\n")[0].strip():
+            breaks.append(start)
+        start += part.count("\n") + 1
+        previous_ends_with_text = bool(part.rpartition("\n")[2].strip())
+    return breaks
 
 
 def _raw_activity(item: ActivityItem, zone: ZoneInfo) -> RawActivity:
@@ -98,7 +118,7 @@ def _without_receipts(prompt: str) -> str:
 
 def _saved_section(
     prompt: str, reads: list[sqlite3.Row],
-) -> tuple[str, list[str]] | None:
+) -> _SavedSection | None:
     lines = [str(row["text"]) for row in reads]
     candidates = [prompt]
     without_receipts = _without_receipts(prompt)
@@ -114,15 +134,23 @@ def _saved_section(
                 rendered = _rendered_rows(body, lines)
                 if rendered is None:
                     continue
+                displayed = rendered
             else:
                 labeled = [
                     f"[来源会话 {row['room']}] {row['text']}" if row["room"] else row["text"]
                     for row in reads
                 ]
-                if body not in ("\n".join(lines), "\n".join(labeled)):
+                if body == "\n".join(lines):
+                    displayed = lines
+                elif body == "\n".join(labeled):
+                    displayed = labeled
+                else:
                     continue
                 rendered = lines
-            found.append((candidate[header.start():], rendered))
+            parts = [header.group().removesuffix("\n"), *displayed]
+            found.append(
+                _SavedSection(candidate[header.start():], rendered, _paragraph_breaks(parts))
+            )
     return found[0] if len(found) == 1 else None
 
 
@@ -175,19 +203,18 @@ def perception_run_activities(
            AND json_extract(message,'$.origin')='感知归纳输入'""", params,
     ).fetchone()
     batch = message[0] if message is not None and isinstance(message[0], str) else None
-    if batch and not scoped:
-        result["formatted"] = batch
-        return result
     prompt = message[1] if message is not None and isinstance(message[1], str) else ""
     section = _saved_section(batch or prompt, reads)
     if not scoped:
-        result["formatted"] = section[0] if section else None
+        result["formatted"] = batch or (section.text if section else None)
+        if section and section.text == result["formatted"]:
+            result["paragraph_breaks"] = section.paragraph_breaks
     else:
         visible_lines = [str(row["text"]) for row in reads if row["data"] is not None]
         if section:
             counts = Counter(visible_lines)
             visible_lines = []
-            for line in section[1]:
+            for line in section.rows:
                 if counts[line]:
                     counts[line] -= 1
                     visible_lines.append(line)
@@ -196,4 +223,5 @@ def perception_run_activities(
             # or several identical rows. The raw members are still available.
             return result
         result["formatted"] = "\n".join(visible_lines) or None
+        result["paragraph_breaks"] = _paragraph_breaks(visible_lines)
     return result

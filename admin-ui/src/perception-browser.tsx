@@ -279,6 +279,16 @@ function RawActivityRow({ activity, points }: {
   )
 }
 
+function formattedActivityText(text: string, paragraphBreaks?: number[]) {
+  if (!paragraphBreaks?.length) return text
+  const starts = new Set(paragraphBreaks)
+  return text.split('\n').map((line, index) => {
+    const source = index === 0 ? line : '\n' + line
+    if (!starts.has(index)) return source
+    return <span className="activity-paragraph-start" key={index}>{source}</span>
+  })
+}
+
 function TriggerRunDetails({ item, revision }: { item: HistoryItem; revision: number }) {
   const run = item.run!
   const pointsById = new Map(batchInputs(item).map((member) => [member.id, member.points]))
@@ -349,7 +359,7 @@ function TriggerRunDetails({ item, revision }: { item: HistoryItem; revision: nu
           <section>
             <h3>规则整理后的活动记录</h3>
             {data.formatted !== null ? (
-              <pre className="stage-text">{data.formatted}</pre>
+              <pre className="stage-text">{formattedActivityText(data.formatted, data.paragraph_breaks)}</pre>
             ) : (
               <p className="stage-note">{emptyFormatted}</p>
             )}

@@ -480,6 +480,7 @@
 }
 .run-activity-comparison section { min-width: 0; }
 .run-activity-comparison h3 { margin: 0 0 8px; }
+.activity-paragraph-start::before { content: '\a'; }
 .raw-activity-text { margin: 0; font: inherit; white-space: pre-wrap; }
 .stage-text { margin-top: 8px; white-space: pre-wrap; }
 .stage-text {
