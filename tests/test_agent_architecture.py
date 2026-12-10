@@ -130,9 +130,16 @@ def test_admin_agent_snapshot(
                     scoped = await response.json()
                 assert scoped["revision"] != data["revision"]
                 descriptors = {t["name"]: t for t in scoped["agents"][0]["tools"]}
-                assert {"device_messaging", "read", "quick_reply", "subagent_control"} <= (
-                    descriptors.keys()
-                )
+                assert {
+                    "device_messaging",
+                    "read",
+                    "quick_reply",
+                    "subagent_control",
+                    "schedule_read",
+                    "schedule_write",
+                    "schedule_edit",
+                } <= descriptors.keys()
+                assert not ({"ConnectorSetup", "ConnectorCredentialSave"} & descriptors.keys())
                 assert "properties" in descriptors["read"]["parameters"]
                 # Viewing the architecture does not initialize a session or background task.
                 assert not service._backgrounds

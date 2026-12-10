@@ -15,7 +15,6 @@ from purin.agent.tools.connectors import (
     ConnectorScope,
     DeviceConnectorCalls,
     connector_access_tools,
-    connector_management_tools,
 )
 from purin.agent.tools.conversation.replies import conversation_reply_tools
 from purin.agent.tools.conversation.schedule import create_schedule_tools
@@ -44,7 +43,6 @@ class _SharedTools:
         return (
             time_tool(self.store.now_utc, ZoneInfo(self.timezone)),
             calendar_tool(self.store.now_utc, calendar),
-            *connector_management_tools(self.store, ConnectorScope(self.user), self.connectors),
         )
 
     def scoped(

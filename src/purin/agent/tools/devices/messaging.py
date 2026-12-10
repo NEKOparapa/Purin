@@ -195,7 +195,8 @@ def device_messaging_tool(
     return Tool(
         "device_messaging",
         "notify 必须提供含时区的 notify_at，将通知加入时间表，到点自动投递设备收件箱。"
-        "目标 ID 从 device_statuses 获取。返回 schedule_id 可改期或取消，投递结果会返回给你。"
+        "目标 ID 从 device_statuses 获取。返回 schedule_id 可用 schedule_edit 改期或取消，"
+        "投递结果会返回给你。"
         "ask 向本会话各设备发送异步提问，提供标题和 question，可附选项或允许自定义回答。"
         "提问立即返回，任一设备回答或忽略后会自动通知你。",
         DeviceMessagingRequest,
