@@ -118,12 +118,11 @@ def build_memory_prompt(
     if include_guidelines:
         text += (
             "\n## 记忆使用指南\n"
-            "需要细节时调用 memory_read；先查后写，优先合并已有主题。"
-            "只有用户当前明确要求时才能修改 agent-character。"
+            "需要细节时调用 memory_read；改已有文件用 memory_edit，新建或重写用 memory_write。"
+            "只有用户当前明确要求时才调整 agent-character。"
             "稳定高频事实放 about-user，人物、项目及历史资料放 note；"
             "旧资料不能覆盖较新的现状。不保存密码、验证码、令牌或银行卡号。"
-            "每次修改必须提供 reason，读后修改建议携带 content_sha256 作为 expected_hash。"
-            "log 只读；索引由程序生成，无需手动维护。\n"
+            "Frontmatter 的 updated_at 与索引均由程序自动维护。\n"
             "临时状态可按行标注 [expires_at: YYYY-MM-DD]；过期行不会进入常驻上下文。\n"
         )
     text += "[/长期记忆参考资料]"

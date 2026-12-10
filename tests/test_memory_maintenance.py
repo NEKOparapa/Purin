@@ -114,38 +114,28 @@ def test_due_plan_without_diaries_runs_once(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("final_failure", [False, True])
-def test_one_disk_write_per_memory_file_or_none_on_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_failure: bool,
+def test_immediate_atomic_writes_persist_even_if_later_turn_fails(
+    tmp_path: Path, final_failure: bool,
 ) -> None:
-    from purin.memory import vault as vault_module
-
     home = MemoryHome(tmp_path)
     path = "note/guide.md"
     target = home.vault.root / path
-    atomic_write = vault_module._atomic_write
-    writes: list[bytes] = []
-
-    def count_writes(file: Path, data: bytes, *, overwrite: bool = True) -> None:
-        if file == target:
-            writes.append(data)
-        atomic_write(file, data, overwrite=overwrite)
-
-    monkeypatch.setattr(vault_module, "_atomic_write", count_writes)
 
     def reply(context: AgentContext) -> AssistantMessage:
-        assert not target.exists(), "Memory writes must stay private until the run succeeds"
         results = [m for m in context.messages if isinstance(m, ToolResultMessage)]
         assert all(not m.is_error for m in results)
         if not results:
             call = ToolCall("a", "memory_write", {
-                "action": "create", "path": path, "content": "首次整理", "reason": "建立索引",
+                "path": path, "content": "首次整理\n待补充",
             })
         elif len(results) == 1:
-            call = ToolCall("b", "memory_read", {"action": "read", "path": path})
+            assert target.exists(), "Direct atomic writes land on disk immediately"
+            call = ToolCall("b", "memory_read", {"path": path})
         elif len(results) == 2:
             assert "首次整理" in results[-1].content
-            call = ToolCall("c", "memory_write", {
-                "action": "insert", "path": path, "content": "追加事项", "reason": "补充索引",
+            call = ToolCall("c", "memory_edit", {
+                "path": path,
+                "edits": [{"old_text": "待补充", "new_text": "追加事项"}],
             })
         elif final_failure:
             raise RuntimeError("模型在最后一步离线")
@@ -155,18 +145,16 @@ def test_one_disk_write_per_memory_file_or_none_on_failure(
 
     with home.open_store() as store:
         worker = home.worker(store, Model(reply))
+        asyncio.run(worker.process_user("alice"))
+        text = target.read_text(encoding="utf-8")
+        assert text.count("首次整理") == text.count("追加事项") == 1
         if final_failure:
-            asyncio.run(worker.process_user("alice"))
-            assert not target.exists() and not writes
             assert [r[2] for r in runs(store)] == ["failed"]
         else:
-            assert asyncio.run(worker.process_user("alice"))
-            assert writes == [target.read_bytes()]
-            text = target.read_text(encoding="utf-8")
-            assert text.count("首次整理") == text.count("追加事项") == 1
+            assert [r[2] for r in runs(store)] == ["completed"]
             logs = (home.vault.root / "log").glob("*.md")
             audit = "".join(p.read_text(encoding="utf-8") for p in logs)
-            assert audit.count(f"`{path}`") == 1
+            assert audit.count(f"`{path}`") == 2
 
 
 @pytest.mark.parametrize("read_all", [True, False])

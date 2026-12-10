@@ -1,4 +1,4 @@
-"""Apply authorized changes to a user's memory vault."""
+"""Create, overwrite, move or soft-delete files inside a user's memory vault."""
 
 import json
 from collections.abc import Callable
@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from purin.agent import Tool, ToolContext, ToolResult
 
-from .parameters import CreateMemory, InsertMemory, MemoryWriteInput, RenameMemory, ReplaceMemory
+from .parameters import MemoryWriteInput
 
 if TYPE_CHECKING:
     from purin.memory.security import MemoryActor
@@ -21,7 +21,7 @@ def create_memory_write_tool(
     allow_character_write: bool | Callable[[], bool] = False,
 ) -> Tool[MemoryWriteInput]:
     async def write(arguments: MemoryWriteInput, context: ToolContext) -> ToolResult:
-        arg = arguments.root
+        del context
         try:
             character_authorized = (
                 allow_character_write()
@@ -29,19 +29,14 @@ def create_memory_write_tool(
                 else allow_character_write
             )
             result = await vault.write(
-                arg.action,
-                arg.path,
+                arguments.action,
+                arguments.path,
                 actor=actor,
-                reason=arg.reason,
+                reason=arguments.reason,
                 channel=channel,
                 allow_character_write=character_authorized,
-                expected_hash=arg.expected_hash,
-                content=arg.content if isinstance(arg, CreateMemory | InsertMemory) else "",
-                old_text=arg.old_text if isinstance(arg, ReplaceMemory) else "",
-                new_text=arg.new_text if isinstance(arg, ReplaceMemory) else "",
-                position=arg.position if isinstance(arg, InsertMemory) else "append",
-                anchor=arg.anchor if isinstance(arg, InsertMemory) else None,
-                new_path=arg.new_path if isinstance(arg, RenameMemory) else None,
+                content=arguments.content or "",
+                new_path=arguments.new_path,
             )
             return ToolResult(json.dumps(result, ensure_ascii=False))
         except (OSError, ValueError) as exc:
@@ -49,10 +44,10 @@ def create_memory_write_tool(
 
     return Tool(
         "memory_write",
-        "Create, uniquely replace, insert, soft-delete or rename a Markdown "
-        "memory file. A reason is required; expected_hash prevents stale writes. First read "
-        "related notes. Change agent-character only on the user's current explicit request. "
-        "Never write credentials or log/.",
+        "Create or overwrite a file strictly inside the user's memory directory (use memory_edit "
+        "for targeted edits to existing files). Also supports action='rename' (with new_path) to "
+        "move/archive a file and action='delete' to soft-delete it. Frontmatter updated_at "
+        "refreshes automatically. Never store passwords, tokens, OTPs, or card numbers.",
         MemoryWriteInput,
         write,
     )

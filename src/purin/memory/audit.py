@@ -24,13 +24,16 @@ def audit_entry(
     detail: str = "",
 ) -> str:
     identity = _inline(actor) + (f" ({_inline(channel)})" if actor == "memory_agent" else "")
-    reason = _inline(reason)
+    clean_reason = _inline(reason.strip())
     heading = f"## {now:%H:%M:%S} | {identity} | {_inline(action)} | `{_inline(path)}`\n"
     summary = (
         f"{len(before.splitlines())} → {len(after.splitlines())} 行，"
         f"{len(before.encode('utf-8'))} → {len(after.encode('utf-8'))} bytes"
     )
-    parts = [heading, f"- **原因**：{reason}\n", f"- **摘要**：{summary}\n"]
+    parts = [heading]
+    if clean_reason:
+        parts.append(f"- **原因**：{clean_reason}\n")
+    parts.append(f"- **摘要**：{summary}\n")
     if detail:
         parts.append(f"- **详情**：{_inline(detail)}\n")
     changes = [

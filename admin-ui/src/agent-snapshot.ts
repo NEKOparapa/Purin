@@ -13,6 +13,15 @@ export interface AgentEvent {
   prompt_chars?: number | null
 }
 
+export interface AgentBlackboard {
+  enabled: boolean
+  path: string
+  updated_at: string | null
+  chars: number
+  body: string
+  rendered: string
+}
+
 export interface Agent {
   id: string
   name: string
@@ -25,6 +34,7 @@ export interface Agent {
   system_prompt: string
   tools: { name: string; description: string; parameters: Record<string, unknown> }[]
   source: string
+  blackboard: AgentBlackboard | null
   runtime: {
     active_count: number
     model_count: number

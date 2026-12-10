@@ -77,13 +77,22 @@ def test_admin_agent_snapshot(
                 assert rows["perception"]["enabled"] is with_vault
                 assert rows["memory"]["enabled"] is with_vault
                 if with_vault:
-                    assert {"memory_read", "memory_write", "perception_read"} <= {
-                        tool["name"] for tool in rows["memory"]["tools"]
-                    }
-                    assert "perception_read" in {
-                        tool["name"] for tool in rows["perception"]["tools"]
-                    }
+                    memory_tool_names = {tool["name"] for tool in rows["memory"]["tools"]}
+                    perception_tool_names = {tool["name"] for tool in rows["perception"]["tools"]}
+                    assert {
+                        "memory_read",
+                        "memory_write",
+                        "memory_edit",
+                        "perception_read",
+                    } <= memory_tool_names
+                    assert "perception_read" in perception_tool_names
+                    assert not ({"read", "write", "edit", "exec"} & memory_tool_names)
+                    assert not ({"read", "write", "edit", "exec"} & perception_tool_names)
                 assert rows["main"]["system_prompt"] == "main base"
+                assert rows["main"]["blackboard"]["enabled"] is with_vault
+                assert rows["main"]["blackboard"]["path"] == "blackboard/shared.md"
+                assert rows["memory"]["blackboard"] is None
+                assert rows["perception"]["blackboard"] is None
                 assert rows["subagent:reader"]["system_prompt"] == "reader base"
                 assert rows["subagent:reader"]["tools"] == []
                 assert "private-model-value" not in str(data)
@@ -119,6 +128,19 @@ def test_admin_agent_snapshot(
                 main = actual["agents"][0]
                 if with_vault:
                     assert main["system_prompt"].startswith("main base\n\n")
+                    vault = service.scheduler.memory_vaults["local"]
+                    await vault.write_perception_markdown(
+                        "blackboard/shared.md",
+                        "<!-- updated_at: 2026-12-10T08:00:00+08:00 -->\n\n"
+                        "# 共享黑板\n\n正在审查架构",
+                    )
+                    async with client.get(f"{base}/agents/snapshot", headers=headers) as response:
+                        with_board = await response.json()
+                    assert with_board["revision"] != actual["revision"]
+                    bb = with_board["agents"][0]["blackboard"]
+                    assert bb["enabled"] is True and bb["chars"] > 0
+                    assert "<shared_blackboard" in bb["rendered"]
+                    assert "正在审查架构" in bb["rendered"]
                 else:
                     assert main["system_prompt"] == "main base"
                 assert main["runtime"]["phase"] == "idle"

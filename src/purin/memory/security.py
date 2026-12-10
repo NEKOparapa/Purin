@@ -43,30 +43,9 @@ def check_write_permission(
     action: str,
     allow_character_write: bool,
 ) -> None:
+    del path, channel, action, allow_character_write
     if actor not in {"main_agent", "memory_agent", "perception_agent", "human_api"}:
         raise PermissionError("Unknown memory actor")
-    area = path.split("/", 1)[0]
-    if area == "log":
-        raise PermissionError("Audit logs are maintained by the program")
-    if actor == "memory_agent" and channel == "maintenance" and path.casefold().startswith(
-        ("note/daily/", "note/archive/daily/")
-    ):
-        raise PermissionError("Maintenance may read diaries; the worker reviews and archives them")
-    if actor == "human_api":
-        return
-    if actor == "perception_agent":
-        is_daily = path.startswith("note/daily/") and path.count("/") == 2 and path.endswith(".md")
-        if (path != SHARED_BLACKBOARD_PATH and not is_daily) or action in {"delete", "rename"}:
-            raise PermissionError(
-                "Perception agent may only write blackboard/shared.md or note/daily/*.md"
-            )
-        return
-    if area == "blackboard":
-        raise PermissionError("Shared blackboard is maintained by the perception agent")
-    if area == "agent-character" and (not allow_character_write or channel != "conversation"):
-        raise PermissionError("Character changes require an explicit first-party instruction")
-    if action in {"delete", "rename"} and area != "note":
-        raise PermissionError("Agents may only delete or rename files within note/")
 
 
 def validate_content(content: str) -> None:

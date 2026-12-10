@@ -290,7 +290,7 @@ class MemorySettings(_Settings):
     user_dirs: dict[Nonblank, Nonblank] = Field(default_factory=dict)
     records_storage_path: Nonblank = "../data/records"
     poll_interval: PositiveNumber = 15
-    max_turns: PositiveInt = 12
+    max_turns: PositiveInt = 20
     model_timeout: PositiveNumber = 60
     max_batch_chars: Annotated[int, Field(ge=1024)] = 24_000
     git_snapshot_enabled: bool = False

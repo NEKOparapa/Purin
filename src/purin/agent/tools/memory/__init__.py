@@ -5,17 +5,12 @@ from typing import TYPE_CHECKING, Any
 
 from purin.agent import Tool
 
+from .edit import create_memory_edit_tool
 from .parameters import (
-    CreateMemory,
-    DeleteMemory,
-    InsertMemory,
-    ListMemory,
+    MemoryEditInput,
     MemoryReadInput,
+    MemoryTextEdit,
     MemoryWriteInput,
-    ReadMemory,
-    RenameMemory,
-    ReplaceMemory,
-    SearchMemory,
 )
 from .read import create_memory_read_tool
 from .write import create_memory_write_tool
@@ -25,17 +20,14 @@ if TYPE_CHECKING:
     from purin.memory.vault import MemoryVault
 
 __all__ = [
-    "CreateMemory",
-    "DeleteMemory",
-    "InsertMemory",
-    "ListMemory",
+    "MemoryEditInput",
     "MemoryReadInput",
+    "MemoryTextEdit",
     "MemoryWriteInput",
-    "ReadMemory",
-    "RenameMemory",
-    "ReplaceMemory",
-    "SearchMemory",
+    "create_memory_edit_tool",
+    "create_memory_read_tool",
     "create_memory_tools",
+    "create_memory_write_tool",
 ]
 
 
@@ -49,6 +41,9 @@ def create_memory_tools(
     return (
         create_memory_read_tool(vault),
         create_memory_write_tool(
+            vault, actor=actor, channel=channel, allow_character_write=allow_character_write
+        ),
+        create_memory_edit_tool(
             vault, actor=actor, channel=channel, allow_character_write=allow_character_write
         ),
     )

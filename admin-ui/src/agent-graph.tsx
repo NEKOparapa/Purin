@@ -1,13 +1,14 @@
-import { Bot, Cpu, FileText, Wrench } from 'lucide-react'
+import { Bot, ClipboardList, Cpu, FileText, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
-export type GraphNode = 'runtime' | 'prompt' | 'model' | 'tools'
+export type GraphNode = 'runtime' | 'prompt' | 'blackboard' | 'model' | 'tools'
 export type GraphActivity = 'idle' | 'running' | 'model' | 'tool' | 'unknown'
 
 interface GraphProps {
   name: string
   model: string
   promptSummary: string
+  blackboardSummary?: string
   toolCount: number
   statusLabel: string
   activity: GraphActivity
@@ -16,8 +17,9 @@ interface GraphProps {
   onSelect: (node: GraphNode) => void
 }
 
-const nodes: { id: GraphNode; title: string; icon: LucideIcon }[] = [
+const baseNodes: { id: GraphNode; title: string; icon: LucideIcon }[] = [
   { id: 'prompt', title: '系统提示词', icon: FileText },
+  { id: 'blackboard', title: '共享黑板', icon: ClipboardList },
   { id: 'runtime', title: 'Agent', icon: Bot },
   { id: 'model', title: '模型', icon: Cpu },
   { id: 'tools', title: '工具', icon: Wrench },
@@ -25,10 +27,20 @@ const nodes: { id: GraphNode; title: string; icon: LucideIcon }[] = [
 
 // Each connector occupies the grid gap between the buttons. Portrait paths use
 // the same node anchors after the two output nodes move underneath the runner.
-function Connections({ portrait, modelActive, toolActive }: {
-  portrait: boolean; modelActive: boolean; toolActive: boolean
+function Connections({ portrait, hasBlackboard, modelActive, toolActive }: {
+  portrait: boolean; hasBlackboard: boolean; modelActive: boolean; toolActive: boolean
 }) {
-  const input = portrait ? 'M50 0 V100' : 'M0 50 H100'
+  const inputs = hasBlackboard
+    ? (portrait
+      ? [
+          'M25 0 V36 Q25 50 28 50 H47 Q50 50 50 64 V100',
+          'M75 0 V36 Q75 50 72 50 H53 Q50 50 50 64 V100',
+        ]
+      : [
+          'M0 25 H36 Q50 25 50 28 V47 Q50 50 64 50 H100',
+          'M0 75 H36 Q50 75 50 72 V53 Q50 50 64 50 H100',
+        ])
+    : [portrait ? 'M50 0 V100' : 'M0 50 H100']
   const model = portrait
     ? 'M50 0 V36 Q50 50 47 50 H28 Q25 50 25 64 V100'
     : 'M0 50 H36 Q50 50 50 47 V28 Q50 25 64 25 H100'
@@ -40,7 +52,7 @@ function Connections({ portrait, modelActive, toolActive }: {
     <>
       <svg className={`agent-wire agent-wire-input agent-wire-${layout}`}
         viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-        <path d={input} />
+        {inputs.map(d => <path key={d} d={d} />)}
       </svg>
       <svg className={`agent-wire agent-wire-output agent-wire-${layout}`}
         viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
@@ -54,20 +66,37 @@ function Connections({ portrait, modelActive, toolActive }: {
 }
 
 export function AgentGraph({
-  name, model, promptSummary, toolCount, statusLabel, activity, modelActive, selected, onSelect,
+  name,
+  model,
+  promptSummary,
+  blackboardSummary,
+  toolCount,
+  statusLabel,
+  activity,
+  modelActive,
+  selected,
+  onSelect,
 }: GraphProps) {
+  const hasBlackboard = blackboardSummary !== undefined
+  const nodes = hasBlackboard ? baseNodes : baseNodes.filter(node => node.id !== 'blackboard')
   const summary: Record<GraphNode, string> = {
     runtime: statusLabel,
     prompt: promptSummary,
+    blackboard: blackboardSummary ?? '',
     model: model || '未指定',
     tools: `${toolCount} 个工具`,
   }
   const running = activity === 'running' || activity === 'model' || activity === 'tool'
+  const gridClass = hasBlackboard
+    ? 'agent-graph-grid agent-graph-has-blackboard'
+    : 'agent-graph-grid'
   return (
     <div className="agent-graph" role="group" aria-label={`${name}架构节点`}>
-      <div className="agent-graph-grid">
-        <Connections portrait={false} modelActive={modelActive} toolActive={activity === 'tool'} />
-        <Connections portrait modelActive={modelActive} toolActive={activity === 'tool'} />
+      <div className={gridClass}>
+        <Connections portrait={false} hasBlackboard={hasBlackboard}
+          modelActive={modelActive} toolActive={activity === 'tool'} />
+        <Connections portrait hasBlackboard={hasBlackboard}
+          modelActive={modelActive} toolActive={activity === 'tool'} />
         {nodes.map(({ id, title, icon: Icon }) => {
           const active = (id === 'runtime' && running) || (id === 'model' && modelActive)
             || (id === 'tools' && activity === 'tool')

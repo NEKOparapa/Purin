@@ -229,7 +229,6 @@ class ConversationService:
                             connectors=self.http.connectors,
                             holidays=self._holidays,
                             web_tools=self._web_tools,
-                            builtin_tools=create_tools(self.config.tools, base_dir=self.base_dir),
                         )
                 # 关闭顺序：网络入口、调度器、后台任务；最后由外层关闭模型和数据库。
                 stack.push_async_callback(self._close_backgrounds)

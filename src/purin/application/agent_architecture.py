@@ -12,7 +12,8 @@ from purin.agent.tools.perception import create_perception_read_tool
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.memory_agent import MEMORY_SYSTEM_PROMPT
-from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT
+from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
+from purin.memory.security import SHARED_BLACKBOARD_PATH, redact
 
 if TYPE_CHECKING:
     from purin.application.service import ConversationService
@@ -89,7 +90,10 @@ class AgentArchitecture:
         user = next(iter(self.service.scheduler.memory_vaults), None)
         rooms = store.user_conversation_ids(user) if user is not None else ()
         revisions = tuple(activity.input_revision(role.id) for role in self.roles)
-        revision = sha256(repr((self._generation, scope, rooms, revisions)).encode()).hexdigest()
+        bb_stat = self._blackboard_stat(scope[0] if scope else user)
+        revision = sha256(
+            repr((self._generation, scope, rooms, revisions, bb_stat)).encode()
+        ).hexdigest()
         agents = []
         for role in self.roles:
             row = {"id": role.id, "runtime": activity.snapshot(role.id)}
@@ -97,6 +101,51 @@ class AgentArchitecture:
                 row.update(self._detail(role, scope, user))
             agents.append(row)
         return {"observed_at": store.now_utc().isoformat(), "revision": revision, "agents": agents}
+
+    def _blackboard_stat(self, user: str | None) -> tuple[int, int] | None:
+        if user is None:
+            return None
+        vault = self.service.scheduler.memory_vaults.get(user)
+        if vault is None:
+            return None
+        try:
+            target = vault.resolve(SHARED_BLACKBOARD_PATH)
+            info = target.stat()
+        except (OSError, ValueError):
+            return (0, 0)
+        return (info.st_mtime_ns, info.st_size)
+
+    def _blackboard_detail(
+        self, scope: tuple[str, str] | None, vault_user: str | None
+    ) -> dict[str, Any]:
+        user = scope[0] if scope else vault_user
+        vault = self.service.scheduler.memory_vaults.get(user) if user is not None else None
+        if vault is None:
+            return {
+                "enabled": False,
+                "path": SHARED_BLACKBOARD_PATH,
+                "updated_at": None,
+                "chars": 0,
+                "body": "",
+                "rendered": "",
+            }
+        try:
+            raw_text, modified = vault.read_blackboard()
+            parsed = parse_blackboard_text(raw_text)
+        except (OSError, ValueError):
+            raw_text, modified = "", None
+            parsed = parse_blackboard_text("")
+        body = redact(parsed.body)
+        updated_at = parsed.updated_at or modified
+        rendered_msg = self.service.scheduler.assembler.render_shared_blackboard(vault)
+        return {
+            "enabled": True,
+            "path": SHARED_BLACKBOARD_PATH,
+            "updated_at": updated_at.isoformat() if updated_at is not None else None,
+            "chars": len(body),
+            "body": body,
+            "rendered": rendered_msg.text if rendered_msg is not None else "",
+        }
 
     def _detail(
         self,
@@ -117,7 +166,7 @@ class AgentArchitecture:
                 tools = []
                 source = f"显示基础提示词。无法从当前配置装配工具（{type(exc).__name__}）。"
         model = role.model or self.service.config.model
-        return {
+        detail: dict[str, Any] = {
             "name": role.name,
             "kind": role.kind,
             "description": role.description,
@@ -130,7 +179,11 @@ class AgentArchitecture:
             "system_prompt": prompt,
             "tools": tools,
             "source": source,
+            "blackboard": self._blackboard_detail(scope, vault_user)
+            if role.kind == "main"
+            else None,
         }
+        return detail
 
     def _preview(
         self,

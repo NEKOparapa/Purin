@@ -7,10 +7,10 @@ import re
 import stat
 import tempfile
 import threading
-from collections.abc import Callable
+from bisect import bisect_left
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from importlib.resources import files
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from time import monotonic
@@ -51,17 +51,63 @@ class MemoryConflictError(ValueError):
     """A conditional write observed a newer document version."""
 
 
-@dataclass(frozen=True, slots=True)
-class MaintenanceEdit:
-    path: str
-    before: str | None
-    final_path: str
-    after: str | None
-    reason: str
-
-
 def content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+
+
+_FRONTMATTER_BLOCK_RE = re.compile(r"\A(\ufeff?---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|\Z))")
+_UPDATED_AT_LINE_RE = re.compile(
+    r"(?m)^updated_at:[ \t]*[\"']?\d{4}-\d{2}-\d{2}[\"']?[ \t]*(?=\r?$)"
+)
+
+
+def _refresh_updated_at(text: str, today: date) -> str:
+    match = _FRONTMATTER_BLOCK_RE.match(text)
+    if match is None or not _UPDATED_AT_LINE_RE.search(match.group(2)):
+        return text
+    try:
+        parse_frontmatter(text, path="note/check.md", modified=today)
+    except ValueError:
+        return text
+    header = _UPDATED_AT_LINE_RE.sub(f"updated_at: {today.isoformat()}", match.group(2), count=1)
+    return match.group(1) + header + match.group(3) + text[match.end() :]
+
+
+def _apply_edits(original: str, edits: Sequence[tuple[str, str]]) -> str:
+    if not edits:
+        raise ValueError("edit requires at least one replacement")
+    normalized = original.replace("\r\n", "\n")
+    removed = [match.start() - index for index, match in enumerate(re.finditer("\r\n", original))]
+    first_newline = re.search(r"\r?\n", original)
+    newline = first_newline.group() if first_newline else "\n"
+    matches: list[tuple[int, int, str]] = []
+    for index, (old_raw, new_raw) in enumerate(edits, 1):
+        old = old_raw.replace("\r\n", "\n")
+        if not old:
+            raise ValueError(f"Edit {index}: old_text must not be empty")
+        start = normalized.find(old)
+        if start == -1:
+            raise ValueError(f"Edit {index}: old_text was not found in the file")
+        if normalized.find(old, start + 1) != -1:
+            raise ValueError(f"Edit {index}: old_text must match exactly once; add more context")
+        replacement = new_raw.replace("\r\n", "\n").replace("\n", newline)
+        matches.append((start, start + len(old), replacement))
+    matches.sort()
+    for previous, following in zip(matches, matches[1:], strict=False):
+        if following[0] < previous[1]:
+            raise ValueError("Edits overlap in the file; combine them into one edit")
+    pieces: list[str] = []
+    cursor = 0
+    for start, end, replacement in matches:
+        original_start = start + bisect_left(removed, start)
+        original_end = end + bisect_left(removed, end)
+        pieces.extend((original[cursor:original_start], replacement))
+        cursor = original_end
+    pieces.append(original[cursor:])
+    updated = "".join(pieces)
+    if updated == original:
+        raise ValueError("Edits would not change the file")
+    return updated
 
 
 def _search_remaining(deadline: float) -> float:
@@ -273,15 +319,13 @@ class MemoryVault:
         ):
             raise ValueError("Expected a safe relative POSIX memory path")
         parts = path.split("/")
-        if parts[0] not in AREAS or any(
+        if any(
             not part or part.startswith(".") or ":" in part or part.endswith((" ", "."))
             for part in parts
         ):
-            raise ValueError("Hidden files, traversal and unknown memory areas are forbidden")
+            raise ValueError("Hidden files and path traversal are forbidden")
         if any(PureWindowsPath(part).is_reserved() for part in parts):
             raise ValueError("Reserved device names are forbidden")
-        if not directory and (len(parts) < 2 or not path.endswith(".md")):
-            raise ValueError("Memory files must have the .md extension")
         if len(parts) > (4 if directory else 5):
             raise ValueError("Memory paths may have at most three nested directories")
         candidate = self.root.joinpath(*parts)
@@ -424,7 +468,6 @@ class MemoryVault:
             "path": path,
             "content": "".join(parts),
             "total_lines": len(lines),
-            "content_sha256": content_hash(text),
             "truncated": next_line is not None or truncated_line is not None,
             "next_line": next_line,
             "next_column": next_column,
@@ -471,13 +514,14 @@ class MemoryVault:
         path: str,
         *,
         actor: MemoryActor,
-        reason: str,
+        reason: str = "",
         channel: str = "conversation",
         allow_character_write: bool = False,
         expected_hash: str | None = None,
         content: str = "",
         old_text: str = "",
         new_text: str = "",
+        edits: Sequence[tuple[str, str]] = (),
         position: str = "append",
         anchor: str | None = None,
         new_path: str | None = None,
@@ -495,84 +539,12 @@ class MemoryVault:
                     content=content,
                     old_text=old_text,
                     new_text=new_text,
+                    edits=edits,
                     position=position,
                     anchor=anchor,
                     new_path=new_path,
                 )
             )
-
-    async def commit_maintenance(
-        self, edits: list[MaintenanceEdit], validate: Callable[[], None] | None = None,
-    ) -> None:
-        """Check all read versions before installing one final change per document."""
-        async with self._lock():
-            if validate is not None:
-                validate()
-            if edits:
-                await _settled_io(lambda: self._commit_maintenance(edits))
-
-    def _commit_maintenance(self, edits: list[MaintenanceEdit]) -> None:
-        with self._thread_lock:
-            self.initialize()
-            paths: set[Path] = set()
-            for edit in edits:
-                source, target = self.resolve(edit.path), self.resolve(edit.final_path)
-                touched = {source, target}
-                if paths & touched:
-                    raise ValueError("Multiple maintenance edits address the same path")
-                paths.update(touched)
-                if source.exists() != (edit.before is not None) or (
-                    edit.before is not None and self.read_text(edit.path) != edit.before
-                ):
-                    raise MemoryConflictError("Memory file changed before maintenance commit")
-                if source != target and target.exists():
-                    raise FileExistsError(edit.final_path)
-            now = datetime.now(self.zone)
-            log = self.resolve(f"log/{now:%Y-%m-%d}.md")
-            log_size = log.stat().st_size if log.exists() else None
-            applied: list[tuple[MaintenanceEdit, dict[str, object]]] = []
-            try:
-                for edit in edits:
-                    if edit.before is None:
-                        action, path = "create", edit.final_path
-                    elif edit.after is None:
-                        action, path = "delete", edit.path
-                    elif edit.path != edit.final_path:
-                        action, path = "rename", edit.path
-                    else:
-                        action, path = ("replace" if edit.before else "insert"), edit.path
-                    receipt = self._write(
-                        action, path, actor="memory_agent", channel="maintenance",
-                        reason=edit.reason, expected_hash=(
-                            content_hash(edit.before) if edit.before is not None else None
-                        ),
-                        content=edit.after or "", old_text=edit.before or "",
-                        new_text=edit.after or "", _now=now,
-                        new_path=edit.final_path if action == "rename" else None,
-                        _renamed_content=(
-                            edit.after if action == "rename" and edit.after != edit.before else None
-                        ),
-                    )
-                    applied.append((edit, receipt))
-            except BaseException:
-                for edit, receipt in reversed(applied):
-                    original = self.resolve(edit.path)
-                    if edit.before is None:
-                        self.resolve(edit.final_path).unlink()
-                    elif edit.after is None:
-                        os.replace(self.root / ".trash" / str(receipt["backup"]), original)
-                    else:
-                        if edit.final_path != edit.path:
-                            os.replace(self.resolve(edit.final_path), original)
-                        if edit.after != edit.before:
-                            _atomic_write(original, edit.before.encode("utf-8"))
-                if applied:
-                    if log_size is None:
-                        log.unlink()
-                    else:
-                        with log.open("r+b") as stream:
-                            stream.truncate(log_size)
-                raise
 
     def _write(
         self,
@@ -580,53 +552,69 @@ class MemoryVault:
         path: str,
         *,
         actor: MemoryActor,
-        reason: str,
+        reason: str = "",
         channel: str = "conversation",
         allow_character_write: bool = False,
         expected_hash: str | None = None,
         content: str = "",
         old_text: str = "",
         new_text: str = "",
+        edits: Sequence[tuple[str, str]] = (),
         position: str = "append",
         anchor: str | None = None,
         new_path: str | None = None,
         _now: datetime | None = None,
-        _renamed_content: str | None = None,
     ) -> dict[str, object]:
         with self._thread_lock:
-            if action not in {"create", "replace", "insert", "delete", "rename", "save"}:
+            if action not in {
+                "write",
+                "edit",
+                "create",
+                "replace",
+                "insert",
+                "delete",
+                "rename",
+                "save",
+            }:
                 raise ValueError("Unknown memory write action")
-            if not 2 <= len(reason.strip()) <= 300 or contains_secret(reason):
-                raise ValueError("A non-secret reason of 2 to 300 characters is required")
+            if len(reason.strip()) > 300 or contains_secret(reason):
+                raise ValueError("reason must not exceed 300 characters or contain secrets")
             if any(ord(char) < 32 for char in channel) or len(channel) > 100:
                 raise ValueError("Invalid memory channel")
             self.initialize()
             target = self.resolve(path)
             check_write_permission(
-                path, actor=actor, channel=channel, action=action,
+                path,
+                actor=actor,
+                channel=channel,
+                action=action,
                 allow_character_write=allow_character_write,
             )
-            if action == "save" and actor not in {"human_api", "perception_agent"}:
-                raise PermissionError("Full-file saving is not available to this actor")
             existed = target.exists()
+            if existed and target.is_dir():
+                raise IsADirectoryError(path)
             if action == "create" and existed:
                 raise FileExistsError(path)
-            if action not in {"create", "save"} and not existed:
+            if action not in {"create", "save", "write"} and not existed:
                 raise FileNotFoundError(path)
             before = self.read_text(path) if existed else ""
             if expected_hash is not None and (not existed or content_hash(before) != expected_hash):
                 raise MemoryConflictError("Memory file changed; read it again before writing")
+            now = _now or datetime.now(self.zone)
             after = content
             destination: Path | None = None
             detail = ""
-            if action == "replace":
+            if action == "edit":
+                after = _apply_edits(before, edits)
+            elif action == "replace":
                 if (
-                    not old_text
-                    or before.find(old_text) < 0
-                    or before.find(old_text, before.find(old_text) + 1) >= 0
+                    old_text
+                    and before.find(old_text) >= 0
+                    and before.find(old_text, before.find(old_text) + 1) < 0
                 ):
-                    raise ValueError("old_text must match exactly once")
-                after = before.replace(old_text, new_text, 1)
+                    after = before.replace(old_text, new_text, 1)
+                else:
+                    after = _apply_edits(before, ((old_text, new_text),))
             elif action == "insert":
                 after = self._insert(before, content, position, anchor)
             elif action in {"rename", "delete"}:
@@ -635,7 +623,10 @@ class MemoryVault:
                         raise ValueError("rename requires new_path")
                     destination = self.resolve(new_path)
                     check_write_permission(
-                        new_path, actor=actor, channel=channel, action=action,
+                        new_path,
+                        actor=actor,
+                        channel=channel,
+                        action=action,
                         allow_character_write=allow_character_write,
                     )
                     if destination.exists():
@@ -652,24 +643,28 @@ class MemoryVault:
             else:
                 after = content
             if action not in {"delete", "rename"}:
+                if actor in {"memory_agent", "main_agent"} and channel != "daily_behavior":
+                    after = _refresh_updated_at(after, now.date())
                 validate_content(after)
                 if (
                     path == SHARED_BLACKBOARD_PATH
                     and len(after.encode("utf-8")) > MAX_BLACKBOARD_BYTES
                 ):
                     raise ValueError("Shared blackboard exceeds the 8 KiB limit")
-            if actor == "perception_agent":
-                _atomic_write(target, after.encode("utf-8"), overwrite=action != "create")
+            if actor == "perception_agent" or path.startswith("log/") or (
+                new_path is not None and new_path.startswith("log/")
+            ):
+                if destination is not None:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(target, destination)
+                else:
+                    _atomic_write(target, after.encode("utf-8"), overwrite=action != "create")
                 return {
-                    "path": path,
+                    "path": new_path if action == "rename" else path,
                     "action": action,
-                    "content_sha256": content_hash(after),
-                    "backup": None,
+                    "bytes": len((before if action == "rename" else after).encode("utf-8")),
+                    "backup": destination.name if action == "delete" and destination else None,
                 }
-            if _renamed_content is not None:
-                validate_content(_renamed_content)
-                after = _renamed_content
-            now = _now or datetime.now(self.zone)
             log = self.resolve(f"log/{now:%Y-%m-%d}.md")
             entry = audit_entry(
                 now=now,
@@ -688,8 +683,6 @@ class MemoryVault:
             else:
                 _atomic_write(target, after.encode("utf-8"))
             try:
-                if destination is not None and _renamed_content is not None:
-                    _atomic_write(destination, _renamed_content.encode("utf-8"))
                 # The shared vault lock also serializes the daily audit across instances/loops.
                 with log.open("ab") as output:
                     checkpoint = output.tell()
@@ -703,8 +696,6 @@ class MemoryVault:
             except BaseException:
                 if destination is not None:
                     os.replace(destination, target)
-                    if _renamed_content is not None:
-                        _atomic_write(target, before.encode("utf-8"))
                 elif existed:
                     _atomic_write(target, before.encode("utf-8"))
                 else:
@@ -713,7 +704,7 @@ class MemoryVault:
             return {
                 "path": new_path if action == "rename" else path,
                 "action": action,
-                "content_sha256": content_hash(before if action == "rename" else after),
+                "bytes": len((before if action == "rename" else after).encode("utf-8")),
                 "backup": destination.name if action == "delete" and destination else None,
             }
 
