@@ -14,6 +14,7 @@ from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
+from purin.memory.frontmatter import daily_reference
 from purin.memory.prompt import inspect_memory_prompt
 from purin.memory.security import SHARED_BLACKBOARD_PATH, redact
 
@@ -232,15 +233,49 @@ class AgentArchitecture:
         if role.kind == "perception":
             max_chars = cfg.events.perception_agent.max_blackboard_chars
             text = actual_prompt if actual_prompt is not None else role.system_prompt
-            return text, [
+            sections = [
                 {
                     "id": "base",
-                    "title": "感知归纳系统提示词",
-                    "source": f"内置 PERCEPTION_SYSTEM_PROMPT（黑板字数上限 {max_chars} 字）",
-                    "budget": None,
+                    "title": "感知归纳核心准则与输出协议",
+                    "source": f"内置 PERCEPTION_SYSTEM_PROMPT（共享黑板上限 {max_chars} 字）",
+                    "budget": f"黑板输出 ≤ {max_chars:,} 字",
                     "content": text.strip(),
                 }
             ]
+            user = scope[0] if scope else vault_user
+            vault = self.service.scheduler.memory_vaults.get(user) if user is not None else None
+            if vault is not None:
+                tz = ZoneInfo(store.timezone)
+                today = store.now_utc().astimezone(tz).date()
+                daily_path = f"note/daily/{today.isoformat()}.md"
+                try:
+                    raw_bb, _ = vault.read_blackboard()
+                    bb_body = redact(parse_blackboard_text(raw_bb).body)
+                except (OSError, ValueError):
+                    bb_body = ""
+                try:
+                    daily_body = redact(daily_reference(vault.read_text(daily_path)).strip())
+                except (OSError, ValueError):
+                    daily_body = ""
+                sections.extend(
+                    [
+                        {
+                            "id": "continuity-blackboard",
+                            "title": "跨轮延续快照：当前共享黑板",
+                            "source": f"{SHARED_BLACKBOARD_PATH}（每次唤醒随本批感知输入一同注入）",
+                            "budget": f"{len(bb_body):,} / {max_chars:,} 字",
+                            "content": bb_body,
+                        },
+                        {
+                            "id": "continuity-daily",
+                            "title": "跨轮延续快照：今日活动记录",
+                            "source": f"{daily_path}（每次唤醒随本批感知输入一同注入）",
+                            "budget": None,
+                            "content": daily_body,
+                        },
+                    ]
+                )
+            return text, sections
 
         text = actual_prompt if actual_prompt is not None else role.system_prompt
         return text, [

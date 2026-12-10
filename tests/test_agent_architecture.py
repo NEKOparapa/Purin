@@ -102,6 +102,11 @@ def test_admin_agent_snapshot(
                         "main base\n\n[长期记忆参考资料]"
                     )
                     assert len(rows["memory"]["prompt_sections"]) == 2
+                    assert [s["id"] for s in rows["perception"]["prompt_sections"]] == [
+                        "base",
+                        "continuity-blackboard",
+                        "continuity-daily",
+                    ]
                 else:
                     assert [s["id"] for s in rows["main"]["prompt_sections"]] == ["base"]
                     assert rows["main"]["assembled_prompt"] == "main base"
