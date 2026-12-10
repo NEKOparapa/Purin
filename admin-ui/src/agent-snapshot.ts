@@ -22,6 +22,14 @@ export interface AgentBlackboard {
   rendered: string
 }
 
+export interface AgentPromptSection {
+  id: string
+  title: string
+  source: string
+  budget: string | null
+  content: string
+}
+
 export interface Agent {
   id: string
   name: string
@@ -32,6 +40,8 @@ export interface Agent {
   model_api: string
   model_source: string
   system_prompt: string
+  assembled_prompt: string
+  prompt_sections: AgentPromptSection[]
   tools: { name: string; description: string; parameters: Record<string, unknown> }[]
   source: string
   blackboard: AgentBlackboard | null

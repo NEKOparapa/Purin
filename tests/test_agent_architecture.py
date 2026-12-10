@@ -89,6 +89,22 @@ def test_admin_agent_snapshot(
                     assert not ({"read", "write", "edit", "exec"} & memory_tool_names)
                     assert not ({"read", "write", "edit", "exec"} & perception_tool_names)
                 assert rows["main"]["system_prompt"] == "main base"
+                if with_vault:
+                    assert [s["id"] for s in rows["main"]["prompt_sections"]] == [
+                        "base",
+                        "memory-safety",
+                        "agent-character",
+                        "about-user",
+                        "note-index",
+                        "memory-guidelines",
+                    ]
+                    assert rows["main"]["assembled_prompt"].startswith(
+                        "main base\n\n[长期记忆参考资料]"
+                    )
+                    assert len(rows["memory"]["prompt_sections"]) == 2
+                else:
+                    assert [s["id"] for s in rows["main"]["prompt_sections"]] == ["base"]
+                    assert rows["main"]["assembled_prompt"] == "main base"
                 assert rows["main"]["blackboard"]["enabled"] is with_vault
                 assert rows["main"]["blackboard"]["path"] == "blackboard/shared.md"
                 assert rows["memory"]["blackboard"] is None

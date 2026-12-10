@@ -5,14 +5,16 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from purin.agent import Tool
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import create_perception_read_tool
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
-from purin.events.runtime.memory_agent import MEMORY_SYSTEM_PROMPT
+from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
+from purin.memory.prompt import inspect_memory_prompt
 from purin.memory.security import SHARED_BLACKBOARD_PATH, redact
 
 if TYPE_CHECKING:
@@ -90,9 +92,9 @@ class AgentArchitecture:
         user = next(iter(self.service.scheduler.memory_vaults), None)
         rooms = store.user_conversation_ids(user) if user is not None else ()
         revisions = tuple(activity.input_revision(role.id) for role in self.roles)
-        bb_stat = self._blackboard_stat(scope[0] if scope else user)
+        vault_fp = self._vault_fingerprint(scope[0] if scope else user)
         revision = sha256(
-            repr((self._generation, scope, rooms, revisions, bb_stat)).encode()
+            repr((self._generation, scope, rooms, revisions, vault_fp)).encode()
         ).hexdigest()
         agents = []
         for role in self.roles:
@@ -102,18 +104,21 @@ class AgentArchitecture:
             agents.append(row)
         return {"observed_at": store.now_utc().isoformat(), "revision": revision, "agents": agents}
 
-    def _blackboard_stat(self, user: str | None) -> tuple[int, int] | None:
+    def _vault_fingerprint(self, user: str | None) -> tuple[tuple[str, str, int], ...] | None:
         if user is None:
             return None
         vault = self.service.scheduler.memory_vaults.get(user)
         if vault is None:
             return None
         try:
-            target = vault.resolve(SHARED_BLACKBOARD_PATH)
-            info = target.stat()
+            items = vault.list_files(max_depth=5)
         except (OSError, ValueError):
-            return (0, 0)
-        return (info.st_mtime_ns, info.st_size)
+            return ()
+        return tuple(
+            (str(item["path"]), str(item["updated_at"]), int(str(item["bytes"])))
+            for item in items
+            if not item["is_dir"] and not str(item["path"]).startswith("log/")
+        )
 
     def _blackboard_detail(
         self, scope: tuple[str, str] | None, vault_user: str | None
@@ -147,6 +152,107 @@ class AgentArchitecture:
             "rendered": rendered_msg.text if rendered_msg is not None else "",
         }
 
+    def _prompt_breakdown(
+        self,
+        role: _Role,
+        actual_prompt: str | None,
+        scope: tuple[str, str] | None,
+        vault_user: str | None,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        store = self.service.gateway.store
+        cfg = self.service.config
+        if role.kind == "main":
+            base = cfg.agent.system_prompt
+            sections: list[dict[str, Any]] = [
+                {
+                    "id": "base",
+                    "title": "基础系统指令",
+                    "source": "配置项 agent.system_prompt",
+                    "budget": None,
+                    "content": base,
+                }
+            ]
+            user = scope[0] if scope else vault_user
+            vault = self.service.scheduler.memory_vaults.get(user) if user is not None else None
+            if vault is not None:
+                tz = ZoneInfo(store.timezone)
+                today = store.now_utc().astimezone(tz).date()
+                suffix, mem_sections = inspect_memory_prompt(
+                    vault, self.service.scheduler.memory_prompt_budgets, today=today
+                )
+                sections.extend(mem_sections)
+                assembled = (
+                    actual_prompt
+                    if actual_prompt is not None
+                    else "\n\n".join(filter(None, (base, suffix)))
+                )
+            else:
+                assembled = actual_prompt if actual_prompt is not None else base
+            return assembled, sections
+
+        if role.kind == "memory":
+            core = MEMORY_SYSTEM_PROMPT.strip()
+            sections = [
+                {
+                    "id": "base",
+                    "title": "记忆整理核心准则",
+                    "source": "内置 MEMORY_SYSTEM_PROMPT",
+                    "budget": None,
+                    "content": core,
+                }
+            ]
+            if actual_prompt is not None and actual_prompt.startswith(MEMORY_SYSTEM_PROMPT):
+                runtime_tail = actual_prompt[len(MEMORY_SYSTEM_PROMPT) :].strip()
+                sections.append(
+                    {
+                        "id": "runtime-channel",
+                        "title": "运行时日期与来源规则",
+                        "source": "最近一次运行按触发渠道动态追加",
+                        "budget": None,
+                        "content": runtime_tail,
+                    }
+                )
+                return actual_prompt, sections
+            tz = ZoneInfo(store.timezone)
+            today = store.now_utc().astimezone(tz).date()
+            preview_tail = (
+                f"当前本地日期：{today}\n来源：maintenance（定时维护示例）\n{_MAINTENANCE.strip()}"
+            )
+            sections.append(
+                {
+                    "id": "runtime-channel",
+                    "title": "运行时日期与来源规则（动态追加）",
+                    "source": "每次运行按 channel（conversation / maintenance / record:*）追加",
+                    "budget": None,
+                    "content": preview_tail,
+                }
+            )
+            return f"{MEMORY_SYSTEM_PROMPT}\n{preview_tail}", sections
+
+        if role.kind == "perception":
+            max_chars = cfg.events.perception_agent.max_blackboard_chars
+            text = actual_prompt if actual_prompt is not None else role.system_prompt
+            return text, [
+                {
+                    "id": "base",
+                    "title": "感知归纳系统提示词",
+                    "source": f"内置 PERCEPTION_SYSTEM_PROMPT（黑板字数上限 {max_chars} 字）",
+                    "budget": None,
+                    "content": text.strip(),
+                }
+            ]
+
+        text = actual_prompt if actual_prompt is not None else role.system_prompt
+        return text, [
+            {
+                "id": "base",
+                "title": "子 Agent 系统提示词",
+                "source": f"配置项 subagents[{role.name}].agent.system_prompt",
+                "budget": None,
+                "content": text,
+            }
+        ]
+
     def _detail(
         self,
         role: _Role,
@@ -155,8 +261,10 @@ class AgentArchitecture:
     ) -> dict[str, Any]:
         actual = self.service.agent_activity.last_input(role.id)
         prompt = role.system_prompt
+        actual_prompt: str | None = None
         if actual is not None:
             prompt, tools = actual
+            actual_prompt = prompt
             source = "最近一次模型请求实际使用的内容（跨账号和会话取最新一次）。"
         else:
             try:
@@ -165,8 +273,11 @@ class AgentArchitecture:
             except (OSError, ValueError) as exc:
                 tools = []
                 source = f"显示基础提示词。无法从当前配置装配工具（{type(exc).__name__}）。"
+        assembled_prompt, prompt_sections = self._prompt_breakdown(
+            role, actual_prompt, scope, vault_user
+        )
         model = role.model or self.service.config.model
-        detail: dict[str, Any] = {
+        return {
             "name": role.name,
             "kind": role.kind,
             "description": role.description,
@@ -177,13 +288,14 @@ class AgentArchitecture:
             if role.kind == "main"
             else ("角色独立配置" if role.model else "继承主模型"),
             "system_prompt": prompt,
+            "assembled_prompt": assembled_prompt,
+            "prompt_sections": prompt_sections,
             "tools": tools,
             "source": source,
             "blackboard": self._blackboard_detail(scope, vault_user)
             if role.kind == "main"
             else None,
         }
-        return detail
 
     def _preview(
         self,
@@ -200,7 +312,7 @@ class AgentArchitecture:
                 else "尚无会话，仅预览此时可装配的工具定义"
             )
             return service.preview_conversation_tools(user, room), (
-                f"提示词来自主 Agent 配置，运行时可按账号追加记忆。{label}。"
+                f"由主 Agent 基础配置与账号实时长期记忆拼接组成。{label}。"
             )
         if role.subagent is not None:
             return create_tools(role.subagent.tools, base_dir=service.base_dir), (
@@ -224,5 +336,5 @@ class AgentArchitecture:
             tools.extend(worker.tool_factory(vault_user, None))
         source = f"显示内置提示词及账号 {vault_user} 未指定来源会话时的工具。"
         if role.kind == "memory":
-            source += "实际运行时还会追加日期与该批资料的整理规则。"
+            source += "实际运行时按来源渠道动态追加整理规则。"
         return tools, source

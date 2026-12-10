@@ -1,11 +1,17 @@
 import { useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Activity, BookOpen, Boxes, ClipboardList,
+  Activity, BookOpen, Boxes, ChevronRight, ClipboardList,
   Cpu, FileText, GitBranch, Layers3, Radio, RefreshCw, Wrench,
 } from 'lucide-react'
 import { AgentGraph, type GraphNode } from './agent-graph'
-import { useAgentSnapshot, type Agent, type AgentBlackboard, type AgentEvent } from './agent-snapshot'
+import {
+  useAgentSnapshot,
+  type Agent,
+  type AgentBlackboard,
+  type AgentEvent,
+  type AgentPromptSection,
+} from './agent-snapshot'
 
 const roleIcons = { main: Layers3, perception: Radio, memory: BookOpen, subagent: GitBranch }
 const phases = { idle: '空闲', running: '运行中', model: '请求模型', tool: '执行工具' }
@@ -162,70 +168,93 @@ function Status({ agent, stale }: { agent: Agent; stale: boolean }) {
   </span>
 }
 
-function ToolList({ agent }: { agent: Agent }) {
+function ToolList({
+  agent,
+  openNames,
+  onToggle,
+}: {
+  agent: Agent
+  openNames: Set<string>
+  onToggle: (name: string) => void
+}) {
   if (!agent.tools.length) return <p className="muted">当前没有注册工具。</p>
   return <div className="agent-tool-list">
     {agent.tools.map((tool, index) => {
-      const params = collectParams(tool.parameters)
+      const isOpen = openNames.has(tool.name)
       const topLevelCount = isRecord(tool.parameters.properties)
         ? Object.keys(tool.parameters.properties).length : 0
       const requiredCount = Array.isArray(tool.parameters.required)
         ? tool.parameters.required.length : 0
       const strict = tool.parameters.additionalProperties === false
-      const fullDefinition = JSON.stringify(
-        { name: tool.name, description: tool.description, parameters: tool.parameters },
-        null,
-        2,
-      )
-      return <article className="agent-tool-card" key={tool.name}>
-        <header className="agent-tool-header">
+      const params = isOpen ? collectParams(tool.parameters) : []
+      const fullDefinition = isOpen
+        ? JSON.stringify(
+            { name: tool.name, description: tool.description, parameters: tool.parameters },
+            null,
+            2,
+          )
+        : ''
+      return <details className="agent-tool-card" key={tool.name} open={isOpen}>
+        <summary
+          className="agent-tool-header"
+          onClick={event => {
+            event.preventDefault()
+            onToggle(tool.name)
+          }}
+        >
           <div className="agent-tool-title">
+            <ChevronRight className="agent-tool-chevron" size={16} aria-hidden="true" />
             <span className="agent-tool-index">#{index + 1}</span>
             <code>{tool.name}</code>
+            {!isOpen && tool.description && (
+              <span className="agent-tool-preview">{tool.description}</span>
+            )}
           </div>
           <div className="agent-tool-badges">
             <span className="agent-tool-badge">
-              {topLevelCount ? `${topLevelCount} 个顶层参数（${requiredCount} 必填）` : '无参数'}
+              {topLevelCount ? `${topLevelCount} 参数（${requiredCount} 必填）` : '无参数'}
             </span>
-            {strict && <span className="agent-tool-badge">严格参数校验</span>}
+            {strict && <span className="agent-tool-badge">严格校验</span>}
           </div>
-        </header>
+        </summary>
 
-        <div className="agent-tool-section">
-          <div className="agent-field-label">工具说明（Description）</div>
-          <p className="agent-tool-desc">{tool.description || '（无说明）'}</p>
-        </div>
+        {isOpen && <div className="agent-tool-body">
+          <div className="agent-tool-section">
+            <div className="agent-field-label">工具说明（Description）</div>
+            <p className="agent-tool-desc">{tool.description || '（无说明）'}</p>
+          </div>
 
-        <div className="agent-tool-section">
-          <div className="agent-field-label">参数结构明细</div>
-          {params.length ? <div className="agent-param-table" role="list">
-            {params.map(param => <div className="agent-param-row" role="listitem" key={param.path}>
-              <div className="agent-param-head">
-                <code className="agent-param-name">{param.path}</code>
-                <span className={param.required ? 'agent-param-req is-required' : 'agent-param-req'}>
-                  {param.required ? '必填' : '可选'}
-                </span>
-                <code className="agent-param-type">{param.typeLabel}</code>
-                {param.defaultText !== null && <span className="agent-param-meta">
-                  默认值: <code>{param.defaultText}</code>
-                </span>}
-                {param.constraints.map(item => <span className="agent-param-meta" key={item}>
-                  <code>{item}</code>
-                </span>)}
-              </div>
-              {param.enumValues.length > 0 && <div className="agent-param-enums">
-                可选值：{param.enumValues.map(v => <code key={v}>{v}</code>)}
-              </div>}
-              {param.description && <p className="agent-param-desc">{param.description}</p>}
-            </div>)}
-          </div> : <p className="muted">此工具无对象属性字段（请结合下方完整 JSON Schema 查看）。</p>}
-        </div>
+          <div className="agent-tool-section">
+            <div className="agent-field-label">参数结构明细</div>
+            {params.length ? <div className="agent-param-table" role="list">
+              {params.map(param => <div className="agent-param-row" role="listitem" key={param.path}>
+                <div className="agent-param-head">
+                  <code className="agent-param-name">{param.path}</code>
+                  <span className={param.required ? 'agent-param-req is-required' : 'agent-param-req'}>
+                    {param.required ? '必填' : '可选'}
+                  </span>
+                  <code className="agent-param-type">{param.typeLabel}</code>
+                  {param.defaultText !== null && <span className="agent-param-meta">
+                    默认值: <code>{param.defaultText}</code>
+                  </span>}
+                  {param.constraints.map(item => <span className="agent-param-meta" key={item}>
+                    <code>{item}</code>
+                  </span>)}
+                </div>
+                {param.enumValues.length > 0 && <div className="agent-param-enums">
+                  可选值：{param.enumValues.map(v => <code key={v}>{v}</code>)}
+                </div>}
+                {param.description && <p className="agent-param-desc">{param.description}</p>}
+              </div>)}
+            </div> : <p className="muted">此工具无对象属性字段（请结合下方完整 JSON Schema 查看）。</p>}
+          </div>
 
-        <div className="agent-tool-section">
-          <div className="agent-field-label">完整工具定义（JSON）</div>
-          <pre>{fullDefinition}</pre>
-        </div>
-      </article>
+          <div className="agent-tool-section">
+            <div className="agent-field-label">完整工具定义（JSON）</div>
+            <pre>{fullDefinition}</pre>
+          </div>
+        </div>}
+      </details>
     })}
   </div>
 }
@@ -243,6 +272,88 @@ function RuntimeStatus({ agent, stale }: { agent: Agent; stale: boolean }) {
         ? new Date(agent.runtime.last_event_at).toLocaleString('zh-CN') : '暂无记录'}</dd></div>
     </dl>
   </section>
+}
+
+const FULL_PROMPT_ID = '__assembled_full__'
+
+function PromptSections({
+  assembled,
+  sections,
+  openIds,
+  onToggle,
+}: {
+  assembled: string
+  sections: AgentPromptSection[]
+  openIds: Set<string>
+  onToggle: (id: string) => void
+}) {
+  if (sections.length <= 1) {
+    const single = sections[0]
+    if (!assembled && !single?.content) return <p className="muted">此 Agent 没有系统提示词。</p>
+    return <div className="agent-tool-section">
+      {single?.source && <div className="agent-field-label">来源：{single.source}</div>}
+      <pre className="agent-prompt" aria-label="系统提示词全文">{single ? single.content : assembled}</pre>
+    </div>
+  }
+
+  const totalChars = Array.from(assembled).length
+  const fullOpen = openIds.has(FULL_PROMPT_ID)
+
+  return <div className="agent-tool-list">
+    {sections.map((section, index) => {
+      const isOpen = openIds.has(section.id)
+      const chars = Array.from(section.content).length
+      return <details className="agent-tool-card" key={section.id} open={isOpen}>
+        <summary
+          className="agent-tool-header"
+          onClick={event => {
+            event.preventDefault()
+            onToggle(section.id)
+          }}
+        >
+          <div className="agent-tool-title">
+            <ChevronRight className="agent-tool-chevron" size={16} aria-hidden="true" />
+            <span className="agent-tool-index">第 {index + 1} 部分</span>
+            <strong className="agent-section-title">{section.title}</strong>
+            <span className="agent-tool-preview">{section.source}</span>
+          </div>
+          <div className="agent-tool-badges">
+            {section.budget && <span className="agent-tool-badge">预算 {section.budget}</span>}
+            <span className="agent-tool-badge">{chars.toLocaleString('zh-CN')} 字符</span>
+          </div>
+        </summary>
+        {isOpen && <div className="agent-tool-body">
+          <div className="agent-field-label">来源：{section.source}</div>
+          {section.content
+            ? <pre className="agent-prompt">{section.content}</pre>
+            : <p className="muted">（此部分当前为空）</p>}
+        </div>}
+      </details>
+    })}
+
+    <details className="agent-tool-card" open={fullOpen}>
+      <summary
+        className="agent-tool-header"
+        onClick={event => {
+          event.preventDefault()
+          onToggle(FULL_PROMPT_ID)
+        }}
+      >
+        <div className="agent-tool-title">
+          <ChevronRight className="agent-tool-chevron" size={16} aria-hidden="true" />
+          <span className="agent-tool-index">完整拼接</span>
+          <strong className="agent-section-title">实际发送给模型的拼接全文</strong>
+          {!fullOpen && <span className="agent-tool-preview">展开核对含协议分隔标签与 JSON 封装的原始全文</span>}
+        </div>
+        <div className="agent-tool-badges">
+          <span className="agent-tool-badge">共 {totalChars.toLocaleString('zh-CN')} 字符</span>
+        </div>
+      </summary>
+      {fullOpen && <div className="agent-tool-body">
+        <pre className="agent-prompt" aria-label="系统提示词全文">{assembled}</pre>
+      </div>}
+    </details>
+  </div>
 }
 
 function BlackboardPanel({ blackboard }: { blackboard: AgentBlackboard | null }) {
@@ -266,24 +377,77 @@ function BlackboardPanel({ blackboard }: { blackboard: AgentBlackboard | null })
 function Inspector({ agent, selected }: { agent: Agent; selected: Exclude<GraphNode, 'runtime'> }) {
   const Icon = nodeIcons[selected]
   const bbChars = agent.blackboard?.chars ?? 0
+  const sections = agent.prompt_sections ?? []
+  const assembled = agent.assembled_prompt ?? agent.system_prompt
+  const [openTools, setOpenTools] = useState<Set<string>>(() => new Set())
+  const [openPrompts, setOpenPrompts] = useState<Set<string>>(
+    () => new Set(sections.map(s => s.id)),
+  )
+  const allToolsOpen = agent.tools.length > 0 && agent.tools.every(t => openTools.has(t.name))
+  const allPromptIds = [...sections.map(s => s.id), FULL_PROMPT_ID]
+  const anyPromptOpen = sections.some(s => openPrompts.has(s.id)) || openPrompts.has(FULL_PROMPT_ID)
+
+  function toggleSet(setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string) {
+    setter(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
   return <section id="agent-inspector" className="card agent-inspector" aria-labelledby="inspector-title">
-    <div className="agent-panel-title"><Icon size={19} aria-hidden="true" />
-      <h2 id="inspector-title">{nodeLabels[selected]}</h2>
-      {selected === 'tools' && <span className="agent-count">{agent.tools.length}</span>}
-      {selected === 'blackboard' && agent.blackboard?.enabled && <span className="agent-count">
-        {bbChars.toLocaleString('zh-CN')} 字符
-      </span>}
+    <div className="agent-inspector-heading">
+      <div className="agent-panel-title"><Icon size={19} aria-hidden="true" />
+        <h2 id="inspector-title">{nodeLabels[selected]}</h2>
+        {selected === 'prompt' && sections.length > 1 && (
+          <span className="agent-count">{sections.length} 部分</span>
+        )}
+        {selected === 'tools' && <span className="agent-count">{agent.tools.length}</span>}
+        {selected === 'blackboard' && agent.blackboard?.enabled && <span className="agent-count">
+          {bbChars.toLocaleString('zh-CN')} 字符
+        </span>}
+      </div>
+      {selected === 'tools' && agent.tools.length > 0 && (
+        <button
+          type="button"
+          className="button secondary compact"
+          onClick={() => setOpenTools(allToolsOpen ? new Set() : new Set(agent.tools.map(t => t.name)))}
+        >
+          {allToolsOpen ? '全部折叠' : '全部展开'}
+        </button>
+      )}
+      {selected === 'prompt' && sections.length > 1 && (
+        <button
+          type="button"
+          className="button secondary compact"
+          onClick={() => setOpenPrompts(anyPromptOpen ? new Set() : new Set(allPromptIds))}
+        >
+          {anyPromptOpen ? '全部折叠' : '全部展开'}
+        </button>
+      )}
     </div>
     {(selected === 'prompt' || selected === 'tools') && <p className="agent-source">{agent.source}</p>}
     {selected === 'blackboard' && <p className="agent-source">
       由感知 Agent 持续刷新，供主 Agent 理解用户当下处境与指代背景。
     </p>}
     <div className={selected === 'tools' ? 'agent-tool-browser' : undefined} key={agent.id + selected}>
-      {selected === 'prompt' && (agent.system_prompt
-        ? <pre className="agent-prompt" aria-label="系统提示词全文">{agent.system_prompt}</pre>
-        : <p className="muted">此 Agent 没有系统提示词。</p>)}
+      {selected === 'prompt' && (
+        <PromptSections
+          assembled={assembled}
+          sections={sections}
+          openIds={openPrompts}
+          onToggle={id => toggleSet(setOpenPrompts, id)}
+        />
+      )}
       {selected === 'blackboard' && <BlackboardPanel blackboard={agent.blackboard} />}
-      {selected === 'tools' && <ToolList agent={agent} />}
+      {selected === 'tools' && (
+        <ToolList
+          agent={agent}
+          openNames={openTools}
+          onToggle={name => toggleSet(setOpenTools, name)}
+        />
+      )}
       {selected === 'model' && <dl className="agent-fields">
         <div><dt>模型名称</dt><dd><code>{agent.model}</code></dd></div>
         <div><dt>接口类型</dt><dd>{agent.model_api === 'responses' ? 'Responses API' : 'Chat Completions API'}</dd></div>
@@ -336,9 +500,13 @@ function AgentBrowser() {
   const [selectedNode, setSelectedNode] = useState<GraphNode>('runtime')
   const detail = useRef<HTMLDivElement>(null)
   const agent = snapshot?.agents.find(item => item.id === selectedId) ?? snapshot?.agents[0]
-  const prompt = agent?.system_prompt || ''
-  const promptSummary = useMemo(() => prompt
-    ? Array.from(prompt).length.toLocaleString('zh-CN') + ' 字符' : '无提示词', [prompt])
+  const prompt = agent?.assembled_prompt ?? agent?.system_prompt ?? ''
+  const sectionCount = agent?.prompt_sections?.length ?? 0
+  const promptSummary = useMemo(() => {
+    if (!prompt) return '无提示词'
+    const chars = Array.from(prompt).length.toLocaleString('zh-CN') + ' 字符'
+    return sectionCount > 1 ? `${sectionCount} 部分 · ${chars}` : chars
+  }, [prompt, sectionCount])
   const blackboardSummary = useMemo(() => {
     if (agent?.kind !== 'main') return undefined
     if (!agent.blackboard?.enabled) return '未启用'
@@ -436,7 +604,7 @@ function AgentBrowser() {
       <div ref={detail} id="agent-node-detail" className="agent-node-detail" key={agent.id}>
         {activeNode === 'runtime'
           ? <RecentActivity agent={agent} />
-          : <Inspector agent={agent} selected={activeNode} />}
+          : <Inspector key={agent.id} agent={agent} selected={activeNode} />}
       </div>
     </>}
   </div>
