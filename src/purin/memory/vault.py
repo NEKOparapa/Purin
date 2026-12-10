@@ -643,7 +643,10 @@ class MemoryVault:
             else:
                 after = content
             if action not in {"delete", "rename"}:
-                if actor in {"memory_agent", "main_agent"} and channel != "daily_behavior":
+                if (
+                    actor in {"memory_agent", "main_agent", "perception_agent"}
+                    and channel != "daily_behavior"
+                ):
                     after = _refresh_updated_at(after, now.date())
                 validate_content(after)
                 if (

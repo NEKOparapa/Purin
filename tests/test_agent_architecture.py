@@ -73,9 +73,24 @@ def test_admin_agent_snapshot(
                     assert response.headers["Cache-Control"] == "private, no-store"
                     data = await response.json()
                 rows = {agent["id"]: agent for agent in data["agents"]}
-                assert set(rows) == {"main", "subagent:reader", "memory", "perception"}
+                assert set(rows) == {
+                    "main",
+                    "subagent:dynamic",
+                    "subagent:reader",
+                    "memory",
+                    "perception",
+                }
                 assert rows["perception"]["enabled"] is with_vault
                 assert rows["memory"]["enabled"] is with_vault
+                main_preview_tools = {tool["name"] for tool in rows["main"]["tools"]}
+                assert {"subagent_control", "subagent_status"} <= main_preview_tools
+                dynamic_tool_names = {tool["name"] for tool in rows["subagent:dynamic"]["tools"]}
+                assert "read" in dynamic_tool_names
+                assert rows["subagent:dynamic"]["model_source"] == "继承主模型"
+                assert [s["id"] for s in rows["subagent:dynamic"]["prompt_sections"]] == [
+                    "base",
+                    "dynamic-role",
+                ]
                 if with_vault:
                     memory_tool_names = {tool["name"] for tool in rows["memory"]["tools"]}
                     perception_tool_names = {tool["name"] for tool in rows["perception"]["tools"]}
@@ -85,7 +100,18 @@ def test_admin_agent_snapshot(
                         "memory_edit",
                         "perception_read",
                     } <= memory_tool_names
-                    assert "perception_read" in perception_tool_names
+                    assert {
+                        "memory_read",
+                        "memory_write",
+                        "memory_edit",
+                        "perception_read",
+                    } <= perception_tool_names
+                    assert {
+                        "memory_read",
+                        "memory_write",
+                        "memory_edit",
+                        "perception_read",
+                    } <= dynamic_tool_names
                     assert not ({"read", "write", "edit", "exec"} & memory_tool_names)
                     assert not ({"read", "write", "edit", "exec"} & perception_tool_names)
                 assert rows["main"]["system_prompt"] == "main base"

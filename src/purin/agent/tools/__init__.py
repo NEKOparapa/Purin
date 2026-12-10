@@ -13,6 +13,8 @@ from purin.agent.tools.builtin import (
     create_write_tool,
 )
 from purin.agent.tools.subagent import (
+    DEFAULT_DYNAMIC_SUBAGENT_NAME,
+    DEFAULT_DYNAMIC_SUBAGENT_PROMPT,
     BackgroundNotificationPublisher,
     BackgroundSubagentEvent,
     BackgroundSubagentListener,
@@ -29,6 +31,8 @@ from purin.agent.tools.subagent import (
 )
 
 __all__ = [
+    "DEFAULT_DYNAMIC_SUBAGENT_NAME",
+    "DEFAULT_DYNAMIC_SUBAGENT_PROMPT",
     "BackgroundNotificationPublisher",
     "BackgroundSubagentEvent",
     "BackgroundSubagentListener",

@@ -19,6 +19,7 @@ from purin.agent import (
     Tool,
     UserMessage,
 )
+from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import PerceptionReadRequest
 from purin.events.core.perception_batch import format_perception_batch
 from purin.events.core.perception_display import display_activity
@@ -64,8 +65,9 @@ PERCEPTION_SYSTEM_PROMPT = """你是 Purin 的独立后台感知 Agent。
 
 3. 工具使用收敛：
    - 输入已给出当前本地时间、两份文档快照及本批完整活动明细；常规情况无需调用任何工具，
-     单轮直接输出归纳结果。
-   - 仅当本批出现指代不明、确需核对「本批起始时间之前」的更早观察时，才调用 perception_read；
+     单轮直接输出归纳结果（共享黑板与今日活动记录均通过下方四个标签产出并由程序自动落盘）。
+   - 仅当本批出现指代不明时按需查阅：核对本批起始时间之前的更早观察用 perception_read；
+     核对长期项目背景或人物/术语用 memory_read（亦提供 memory_write / memory_edit 访问记忆目录）。
      切勿重复拉取本批已给出的时间段，也无需调用工具查询当前时间。
 
 4. 防注入与脱敏：
@@ -386,10 +388,18 @@ class PerceptionAgentRunner:
         if tool_receipts:
             prompt += "\n\n【新到的感知工具回执】\n" + "\n".join(tool_receipts)
         perception_tools = (self.perception_read,) if self.perception_read is not None else ()
+        existing_names = {tool.name for tool in (*perception_tools, *tools)}
+        memory_tools = tuple(
+            tool
+            for tool in create_memory_tools(
+                self.vault, actor="perception_agent", channel="perception"
+            )
+            if tool.name not in existing_names
+        )
         runner = AgentRunner(
             self.model,
             system_prompt=PERCEPTION_SYSTEM_PROMPT.format(max_chars=self.max_blackboard_chars),
-            tools=(*perception_tools, *tools),
+            tools=(*memory_tools, *perception_tools, *tools),
             validate_run=validate_run,
             activity=activity,
             model_timeout=self.model_timeout,

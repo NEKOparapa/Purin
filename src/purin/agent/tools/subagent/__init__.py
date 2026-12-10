@@ -10,6 +10,8 @@ from purin.agent.tools.subagent.background import (
     SubagentStatusInput,
 )
 from purin.agent.tools.subagent.foreground import (
+    DEFAULT_DYNAMIC_SUBAGENT_NAME,
+    DEFAULT_DYNAMIC_SUBAGENT_PROMPT,
     SubagentConfig,
     SubagentEvent,
     SubagentInput,
@@ -19,6 +21,8 @@ from purin.agent.tools.subagent.foreground import (
 )
 
 __all__ = [
+    "DEFAULT_DYNAMIC_SUBAGENT_NAME",
+    "DEFAULT_DYNAMIC_SUBAGENT_PROMPT",
     "BackgroundNotificationPublisher",
     "BackgroundSubagentEvent",
     "BackgroundSubagentListener",

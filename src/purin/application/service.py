@@ -6,12 +6,17 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
+from zoneinfo import ZoneInfo
 
 from purin.agent import AgentRunner, Tool
 from purin.agent.core.activity import AgentActivity
 from purin.agent.tools import BackgroundSubagentManager, BackgroundTaskState
+from purin.agent.tools.calendar.calendar_query import calendar_tool
 from purin.agent.tools.calendar.holidays import HolidayCalendar
+from purin.agent.tools.calendar.time_query import time_tool
 from purin.agent.tools.devices import DeviceToolBindings
+from purin.agent.tools.memory import create_memory_tools
+from purin.agent.tools.perception import create_perception_read_tool
 from purin.agent.tools.registry import create_background_tools, create_conversation_tools
 from purin.agent.tools.web import open_web_tools
 from purin.application.agent_architecture import AgentArchitecture
@@ -85,7 +90,7 @@ class ConversationService:
             raise RuntimeError("HTTP interface has not been initialized")
         user_id = self.gateway.store.get_conversation_user(conversation_id)
         background = self._backgrounds.get(conversation_id)
-        if background is None and self.config.subagents:
+        if background is None:
             device_id = "purin:internal:" + sha256(conversation_id.encode()).hexdigest()
             try:
                 device = self.gateway.store.get_device(device_id)
@@ -110,6 +115,7 @@ class ConversationService:
                 self.config,
                 self.models,
                 base_dir=self.base_dir,
+                dynamic_tools=self._dynamic_subagent_tools(user_id),
                 notification_publisher=publish,
                 activity=self.agent_activity,
             )
@@ -145,13 +151,46 @@ class ConversationService:
             background_tools=background.tools if background is not None else (),
         )
 
+    def _dynamic_subagent_tools(self, user: str) -> tuple[Tool[Any], ...]:
+        store = self.gateway.store
+        tz = self.config.events.perception.timezone
+        tools: list[Tool[Any]] = [
+            time_tool(store.now_utc, ZoneInfo(tz)),
+            calendar_tool(store.now_utc, self._holidays),
+            *self._web_tools,
+        ]
+        vault = self.scheduler.memory_vaults.get(user)
+        if vault is not None:
+            tools.extend(
+                create_memory_tools(vault, actor="main_agent", allow_character_write=False)
+            )
+            tools.append(create_perception_read_tool(store, user, tz))
+        return tuple(tools)
+
+    def preview_dynamic_subagent_tools(self, user: str) -> tuple[Tool[Any], ...]:
+        seen: set[str] = set()
+        unique: list[Tool[Any]] = []
+        for tool in (
+            *create_tools(self.config.tools, base_dir=self.base_dir),
+            *self._dynamic_subagent_tools(user),
+        ):
+            if tool.name not in seen:
+                seen.add(tool.name)
+                unique.append(tool)
+        return tuple(unique)
+
     def preview_conversation_tools(
         self, user: str, conversation: str | None,
     ) -> tuple[Tool[Any], ...]:
         """Bind descriptors without registering a notification device or starting a runner."""
         background = self._backgrounds.get(conversation) if conversation is not None else None
-        if background is None and self.config.subagents:
-            background = create_background_manager(self.config, self.models, base_dir=self.base_dir)
+        if background is None:
+            background = create_background_manager(
+                self.config,
+                self.models,
+                base_dir=self.base_dir,
+                dynamic_tools=self._dynamic_subagent_tools(user),
+            )
         return (
             *create_tools(self.config.tools, base_dir=self.base_dir),
             *self._conversation_tools(user, conversation, background),

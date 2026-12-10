@@ -8,6 +8,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from purin.agent import Tool
+from purin.agent.tools import DEFAULT_DYNAMIC_SUBAGENT_PROMPT
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import create_perception_read_tool
 from purin.application.agents import create_tools
@@ -16,7 +17,7 @@ from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
 from purin.memory.frontmatter import daily_reference
 from purin.memory.prompt import inspect_memory_prompt
-from purin.memory.security import SHARED_BLACKBOARD_PATH, redact
+from purin.memory.security import SHARED_BLACKBOARD_PATH, MemoryActor, redact
 
 if TYPE_CHECKING:
     from purin.application.service import ConversationService
@@ -69,6 +70,15 @@ class AgentArchitecture:
                 scheduler.memory_worker is not None,
                 cfg.events.memory.model,
                 MEMORY_SYSTEM_PROMPT,
+            ),
+            _Role(
+                "subagent:dynamic",
+                "动态子 Agent",
+                "subagent",
+                "由主 Agent 按需自由定义角色名与提示词，独立并发执行后台协助任务。",
+                True,
+                None,
+                DEFAULT_DYNAMIC_SUBAGENT_PROMPT,
             ),
             *(
                 _Role(
@@ -277,6 +287,44 @@ class AgentArchitecture:
                 )
             return text, sections
 
+        if role.id == "subagent:dynamic":
+            base = DEFAULT_DYNAMIC_SUBAGENT_PROMPT.strip()
+            sections = [
+                {
+                    "id": "base",
+                    "title": "动态子 Agent 基础准则",
+                    "source": "内置 DEFAULT_DYNAMIC_SUBAGENT_PROMPT",
+                    "budget": None,
+                    "content": base,
+                }
+            ]
+            if actual_prompt is not None and actual_prompt.startswith(base):
+                dynamic_tail = actual_prompt[len(base) :].strip()
+                sections.append(
+                    {
+                        "id": "dynamic-role",
+                        "title": "主 Agent 动态赋予的角色与指令",
+                        "source": "最近一次调用 subagent_control 时传入的 agent / system_prompt",
+                        "budget": None,
+                        "content": dynamic_tail,
+                    }
+                )
+                return actual_prompt, sections
+            preview_tail = (
+                "当前委派角色：<主 Agent 按任务自定义的角色名称>\n\n"
+                "角色指令：\n<主 Agent 可选传入的 system_prompt 职责与输出要求>"
+            )
+            sections.append(
+                {
+                    "id": "dynamic-role",
+                    "title": "主 Agent 按需动态注入（角色名 + 自定义提示词）",
+                    "source": "调用 subagent_control(action='start') 时实时拼接",
+                    "budget": None,
+                    "content": preview_tail,
+                }
+            )
+            return f"{base}\n\n{preview_tail}", sections
+
         text = actual_prompt if actual_prompt is not None else role.system_prompt
         return text, [
             {
@@ -349,6 +397,12 @@ class AgentArchitecture:
             return service.preview_conversation_tools(user, room), (
                 f"由主 Agent 基础配置与账号实时长期记忆拼接组成。{label}。"
             )
+        if role.id == "subagent:dynamic":
+            user = scope[0] if scope else (vault_user or "local")
+            return service.preview_dynamic_subagent_tools(user), (
+                "显示动态子 Agent 基础模板与默认挂载的工作区/时间/记忆工具；"
+                "主 Agent 调用 subagent_control 时可按需追加自定义角色名与提示词。"
+            )
         if role.subagent is not None:
             return create_tools(role.subagent.tools, base_dir=service.base_dir), (
                 "委派角色的独立提示词与注册工具。"
@@ -358,8 +412,9 @@ class AgentArchitecture:
         if worker is None or vault_user is None:
             return (), "当前服务未启动此角色，显示内置基础提示词。"
         tools: list[Tool[Any]] = []
-        if role.kind == "memory":
-            tools.extend(create_memory_tools(worker.vaults[vault_user], actor="memory_agent"))
+        actor: MemoryActor = "memory_agent" if role.kind == "memory" else "perception_agent"
+        channel = "conversation" if role.kind == "memory" else "perception"
+        tools.extend(create_memory_tools(worker.vaults[vault_user], actor=actor, channel=channel))
         tools.append(
             create_perception_read_tool(
                 service.gateway.store,

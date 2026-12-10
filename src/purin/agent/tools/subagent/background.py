@@ -83,27 +83,42 @@ type BackgroundNotificationPublisher = Callable[[BackgroundTaskState], Awaitable
 class SubagentStatusInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task_id: NonemptyText | None = Field(
-        default=None, description="Omit to list tasks, or provide the task ID returned by start."
+        default=None,
+        description=(
+            "省略时列出本会话所有后台子任务；传入 start 返回的 task_id 可查看单个任务详情。"
+        ),
     )
 
 
 class SubagentControlInput(TaskSelection):
-    """Start or cancel background tasks for the current conversation."""
+    """启动或取消当前会话的后台协助子 Agent 任务。"""
 
-    action: Literal["start", "cancel"]
-    tasks: list[SubagentTask] | None = Field(default=None, min_length=1, max_length=8)
+    action: Literal["start", "cancel"] = Field(
+        description="操作类型：start（创建并启动后台子 Agent）或 cancel（取消指定子任务）。"
+    )
+    tasks: list[SubagentTask] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=8,
+        description="批量并行模式：一次创建 1~8 个不同角色/任务的子 Agent 并行执行。",
+    )
     task_id: NonemptyText | None = Field(
         default=None,
-        description="Task ID returned by start. Required for cancel.",
+        description="start 返回的任务 ID；仅在 action='cancel' 时必填。",
     )
 
     @model_validator(mode="after")
     def validate_mode(self) -> Self:
         if self.action == "start":
             if self.task_id is not None:
-                raise ValueError("start accepts agent/task or tasks only")
+                raise ValueError("start accepts task (with optional agent/system_prompt) or tasks")
             self.requested_tasks()
-        elif self.agent is not None or self.task is not None or self.tasks is not None:
+        elif (
+            self.agent is not None
+            or self.task is not None
+            or self.system_prompt is not None
+            or self.tasks is not None
+        ):
             raise ValueError("cancel accepts only task_id")
         elif self.task_id is None:
             raise ValueError("cancel requires task_id")
@@ -114,6 +129,7 @@ class SubagentControlInput(TaskSelection):
 class _Job:
     state: BackgroundTaskState
     handle: str
+    system_prompt: str | None = None
     worker: asyncio.Task[dict[str, Any]] | None = None
     finished: bool = False
 
@@ -153,8 +169,9 @@ class BackgroundSubagentManager:
 
     def __init__(
         self,
-        agents: Sequence[SubagentConfig],
+        agents: Sequence[SubagentConfig] = (),
         *,
+        default_agent: SubagentConfig | None = None,
         max_concurrency: int = 4,
         max_tasks: int = 128,
         max_output_bytes: int = 50 * 1024,
@@ -166,8 +183,10 @@ class BackgroundSubagentManager:
         if notification_publisher is not None and not callable(notification_publisher):
             raise TypeError("notification_publisher must be callable")
         self._agents = {agent.name: agent for agent in agents}
+        self._default_agent = default_agent
         self._delegate = create_subagent_tool(
             agents,
+            default_agent=default_agent,
             max_concurrency=max_concurrency,
             max_tasks=1,
             max_output_bytes=max_output_bytes,
@@ -195,23 +214,29 @@ class BackgroundSubagentManager:
         descriptions = "; ".join(
             f"{agent.name}: {agent.description}" for agent in self._agents.values()
         )
+        role_note = (
+            "无需预先配置角色，可按需自由设定 agent（角色名）与可选的 system_prompt（角色提示词），"
+            "把耗时调研、多步脚本分析或可拆分的并行工作交给子 Agent 协助完成。"
+            if default_agent is not None
+            else f"可用角色：{descriptions}"
+        )
+        if default_agent is not None and descriptions:
+            role_note += f" 预置角色：{descriptions}"
         self._tools: tuple[Tool[Any], ...] = (
             Tool(
                 "subagent_status",
-                "List retained background tasks in this conversation, or provide task_id to read "
-                "one task's status, output, error and notification status.",
+                "查看本会话后台子 Agent 任务列表，"
+                "或传入 task_id 查看单个子任务的状态、输出与错误信息。",
                 SubagentStatusInput,
                 self._read_status,
             ),
             Tool(
                 "subagent_control",
-                "Start or cancel background tasks in this conversation. "
-                "start: provide agent and task, or tasks (up to 8), with all required context. "
-                "Returns task IDs immediately. Completion, errors and cancellation are reported "
-                "automatically. Use subagent_status to look up progress or results. "
-                "cancel: supply task_id to request cancellation. "
-                "The state changes from cancelling to cancelled when cleanup finishes. "
-                f"Available agents: {descriptions}",
+                "按需创建或取消后台协助子 Agent 任务。"
+                "start：单任务传 task（可自定义 agent 角色名与 system_prompt 角色指令），"
+                "并行多任务传 tasks（最多 8 个）；子 Agent 不共享主会话历史，请在 task 中写全背景。"
+                "调用后立即返回 task_id，子 Agent 完成后会自动通知唤醒主 Agent 汇报结果。"
+                "cancel：传入 task_id 取消正在排队或运行的子任务。" + role_note,
                 SubagentControlInput,
                 self._control,
             ),
@@ -256,20 +281,30 @@ class BackgroundSubagentManager:
     async def __aexit__(self, *args: object) -> None:
         await self.aclose()
 
-    def start(self, agent: str, task: str, *, call_id: str = "") -> str:
+    def start(
+        self,
+        agent: str,
+        task: str,
+        *,
+        system_prompt: str | None = None,
+        call_id: str = "",
+    ) -> str:
         """启动单个后台任务，立即返回 ID，不等待模型或工具执行。"""
-        request = SubagentTask.model_validate({"agent": agent, "task": task}, strict=True)
+        request = SubagentTask.model_validate(
+            {"agent": agent, "system_prompt": system_prompt, "task": task}, strict=True
+        )
         return self._start_many([request], call_id)[0].state.task_id
 
     def _start_many(self, requests: Sequence[SubagentTask], call_id: str) -> list[_Job]:
         self._ensure_open()
         if not 1 <= len(requests) <= 8:
             raise ValueError("Provide between 1 and 8 background tasks per call")
-        unknown = sorted(
-            {request.agent for request in requests if request.agent not in self._agents}
-        )
-        if unknown:
-            raise ValueError(f"Unknown subagents: {', '.join(unknown)}")
+        if self._default_agent is None:
+            unknown = sorted(
+                {request.agent for request in requests if request.agent not in self._agents}
+            )
+            if unknown:
+                raise ValueError(f"Unknown subagents: {', '.join(unknown)}")
         # 只有结果通知已结束的旧记录可以淘汰；先检查容量，再创建任何任务。
         needed = max(0, len(self._jobs) + len(requests) - self._max_tasks)
         removable = [
@@ -289,7 +324,7 @@ class BackgroundSubagentManager:
             state = BackgroundTaskState(task_id, request.agent, request.task, call_id=call_id)
             handle = f"task-{self._handle_namespace}-{self._next_handle}"
             self._next_handle += 1
-            job = _Job(state, handle)
+            job = _Job(state, handle, system_prompt=request.system_prompt)
             self._jobs[task_id] = job
             self._task_ids_by_handle[handle] = task_id
             worker = asyncio.create_task(
@@ -312,7 +347,11 @@ class BackgroundSubagentManager:
             # 兼容立即执行的任务工厂，先完成 ID 与任务句柄登记。
             await asyncio.sleep(0)
             result = await self._delegate.execute(
-                SubagentInput(agent=job.state.agent, task=job.state.task),
+                SubagentInput(
+                    agent=job.state.agent,
+                    system_prompt=job.system_prompt,
+                    task=job.state.task,
+                ),
                 ToolContext(job.state.task_id, 1),
             )
             data: dict[str, Any] = json.loads(result.content)["results"][0]
