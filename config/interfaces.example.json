@@ -91,7 +91,7 @@
       },
       "records_storage_path": "../data/records",
       "poll_interval": 15,
-      "max_turns": 12,
+      "max_turns": 20,
       "model_timeout": 60,
       "max_batch_chars": 24000,
       "git_snapshot_enabled": false,

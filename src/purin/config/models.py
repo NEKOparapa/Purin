@@ -199,8 +199,12 @@ class DeepSeekWebSettings(_DeepSeekToolSettings):
         return ModelSettings.validate_url(value).rstrip("/")
 
 
+def _default_main_tools() -> list[ToolName]:
+    return ["read", "write", "edit", "exec"]
+
+
 class MainToolsSettings(ToolsSettings):
-    enabled: list[ToolName] = ["read", "write", "edit", "exec"]
+    enabled: list[ToolName] = Field(default_factory=_default_main_tools)
     web: DeepSeekWebSettings = Field(default_factory=DeepSeekWebSettings)
 
 
