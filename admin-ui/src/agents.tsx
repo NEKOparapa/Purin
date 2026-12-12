@@ -278,6 +278,12 @@ function RuntimeStatus({ agent, stale }: { agent: Agent; stale: boolean }) {
 
 const FULL_PROMPT_ID = '__assembled_full__'
 
+function FullPrompt({ text }: { text: string }) {
+  return text
+    ? <pre className="agent-prompt" aria-label="系统提示词全文">{text}</pre>
+    : <p className="muted">此 Agent 没有系统提示词。</p>
+}
+
 function readableSection(section: AgentPromptSection) {
   if (section.id !== 'agent-character' && section.id !== 'about-user') return section.content
   try {
@@ -306,14 +312,12 @@ function PromptSections({
 }) {
   if (sections.length <= 1) {
     const single = sections[0]
-    if (!assembled && !single?.content) return <p className="muted">此 Agent 没有系统提示词。</p>
     return <div className="agent-tool-section">
       {single?.source && <div className="agent-field-label">来源：{single.source}</div>}
-      <pre className="agent-prompt" aria-label="系统提示词全文">{single ? single.content : assembled}</pre>
+      <FullPrompt text={single?.content || assembled} />
     </div>
   }
 
-  const totalChars = Array.from(assembled).length
   const fullOpen = openIds.has(FULL_PROMPT_ID)
 
   return <div className="agent-tool-list">
@@ -348,7 +352,7 @@ function PromptSections({
       </details>
     })}
 
-    <details className="agent-tool-card" open={fullOpen}>
+    {actual && <details className="agent-tool-card" open={fullOpen}>
       <summary
         className="agent-tool-header"
         onClick={event => {
@@ -359,17 +363,17 @@ function PromptSections({
         <div className="agent-tool-title">
           <ChevronRight className="agent-tool-chevron" size={16} aria-hidden="true" />
           <span className="agent-tool-index">完整拼接</span>
-          <strong className="agent-section-title">{actual ? '该次请求的系统提示词全文' : '预览系统提示词全文'}</strong>
+          <strong className="agent-section-title">该次请求的系统提示词全文</strong>
           {!fullOpen && <span className="agent-tool-preview">展开核对含协议分隔标签与 JSON 封装的原始全文</span>}
         </div>
         <div className="agent-tool-badges">
-          <span className="agent-tool-badge">共 {totalChars.toLocaleString('zh-CN')} 字符</span>
+          <span className="agent-tool-badge">共 {Array.from(assembled).length.toLocaleString('zh-CN')} 字符</span>
         </div>
       </summary>
       {fullOpen && <div className="agent-tool-body">
-        <pre className="agent-prompt" aria-label="系统提示词全文">{assembled}</pre>
+        <FullPrompt text={assembled} />
       </div>}
-    </details>
+    </details>}
   </div>
 }
 
@@ -404,15 +408,16 @@ function InputInspector({ agent, selected, conversations, defaultConversation, r
   defaultConversation: string | null
   revision: string
 }) {
-  const [mode, setMode] = useState<'request' | 'preview' | 'config'>(agent.request ? 'request' : 'preview')
+  const [mode, setMode] = useState<'request' | 'preview' | 'full'>(agent.request ? 'request' : 'preview')
   const [room, setRoom] = useState(defaultConversation ?? '')
   const [pinned, setPinned] = useState('')
+  const previewing = mode !== 'request'
   const query = mode === 'request' && pinned
     ? new URLSearchParams({ request_id: pinned }).toString()
-    : mode === 'preview' && (agent.request || room !== (defaultConversation ?? ''))
+    : previewing && (agent.request || room !== (defaultConversation ?? ''))
       ? room ? new URLSearchParams({ conversation: room }).toString() : 'preview'
       : ''
-  const result = useInspection(agent.id, query, mode === 'preview' ? revision : '')
+  const result = useInspection(agent.id, query, previewing ? revision : '')
   const visible = query ? result?.data && { ...agent, ...result.data } : agent
   const expired = pinned && !agent.requests.some(r => r.id === pinned)
   return <div className="agent-input">
@@ -421,9 +426,9 @@ function InputInspector({ agent, selected, conversations, defaultConversation, r
         <button type="button" aria-pressed={mode === 'request'} disabled={!agent.request}
           onClick={() => setMode('request')}>实际请求</button>
         <button type="button" aria-pressed={mode === 'preview'}
-          onClick={() => setMode('preview')}>实时预览</button>
-        {selected === 'prompt' && <button type="button" aria-pressed={mode === 'config'}
-          onClick={() => setMode('config')}>基础配置</button>}
+          onClick={() => setMode('preview')}>{selected === 'prompt' ? '拼接内容' : '实时预览'}</button>
+        {selected === 'prompt' && <button type="button" aria-pressed={mode === 'full'}
+          onClick={() => setMode('full')}>完整预览</button>}
       </div>
       {mode === 'request' && <select aria-label="选择模型请求" value={pinned}
         onChange={event => setPinned(event.target.value)}>
@@ -431,34 +436,37 @@ function InputInspector({ agent, selected, conversations, defaultConversation, r
         {expired && <option value={pinned}>已移出最近请求</option>}
         {agent.requests.map(r => <option key={r.id} value={r.id}>{describeRequest(r)}</option>)}
       </select>}
-      {mode === 'preview' && conversations.length > 0 &&
+      {previewing && conversations.length > 0 &&
         <select aria-label="预览会话" value={room || defaultConversation || ''}
           onChange={event => setRoom(event.target.value)}>
           {conversations.map(id => <option key={id} value={id}>会话 · {id}</option>)}
         </select>}
     </div>
-    {mode === 'config' ? <section className="card agent-inspector">
-      <h2>基础系统提示词</h2>
-      <p className="agent-source">当前角色的基础模板，未追加记忆和运行时指令。</p>
-      <pre className="agent-prompt">{agent.configured_prompt || '未设置基础提示词。'}</pre>
-    </section> : !visible
+    {!visible
       ? <p className="card" role="status">{result?.error ?? '正在读取…'}</p>
-      : <Inspector key={mode + query} agent={visible} selected={selected} />}
+      : <Inspector key={(previewing ? 'preview' : 'request') + query}
+          agent={visible} selected={selected} fullPreview={mode === 'full'} />}
   </div>
 }
 
-function Inspector({ agent, selected }: { agent: Agent; selected: Exclude<GraphNode, 'runtime'> }) {
+function Inspector({ agent, selected, fullPreview = false }: {
+  agent: Agent
+  selected: Exclude<GraphNode, 'runtime'>
+  fullPreview?: boolean
+}) {
   const Icon = nodeIcons[selected]
   const bbChars = agent.blackboard?.chars ?? 0
   const sections = agent.prompt_sections ?? []
   const assembled = agent.assembled_prompt ?? agent.system_prompt
+  const showParts = selected === 'prompt' && !fullPreview && sections.length > 1
   const [openTools, setOpenTools] = useState<Set<string>>(() => new Set())
   const [openPrompts, setOpenPrompts] = useState<Set<string>>(
     () => new Set(sections.map(s => s.id)),
   )
   const allToolsOpen = agent.tools.length > 0 && agent.tools.every(t => openTools.has(t.name))
-  const allPromptIds = [...sections.map(s => s.id), FULL_PROMPT_ID]
-  const anyPromptOpen = sections.some(s => openPrompts.has(s.id)) || openPrompts.has(FULL_PROMPT_ID)
+  const allPromptIds = sections.map(s => s.id)
+  if (agent.request) allPromptIds.push(FULL_PROMPT_ID)
+  const anyPromptOpen = allPromptIds.some(id => openPrompts.has(id))
 
   function toggleSet(setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string) {
     setter(prev => {
@@ -473,9 +481,10 @@ function Inspector({ agent, selected }: { agent: Agent; selected: Exclude<GraphN
     <div className="agent-inspector-heading">
       <div className="agent-panel-title"><Icon size={19} aria-hidden="true" />
         <h2 id="inspector-title">{nodeLabels[selected]}</h2>
-        {selected === 'prompt' && sections.length > 1 && (
+        {showParts && (
           <span className="agent-count">{sections.length} 部分</span>
         )}
+        {fullPreview && <span className="agent-count">{Array.from(assembled).length.toLocaleString('zh-CN')} 字符</span>}
         {selected === 'tools' && <span className="agent-count">{agent.tools.length}</span>}
         {selected === 'blackboard' && agent.blackboard?.enabled && <span className="agent-count">
           {bbChars.toLocaleString('zh-CN')} 字符
@@ -490,7 +499,7 @@ function Inspector({ agent, selected }: { agent: Agent; selected: Exclude<GraphN
           {allToolsOpen ? '全部折叠' : '全部展开'}
         </button>
       )}
-      {selected === 'prompt' && sections.length > 1 && (
+      {showParts && (
         <button
           type="button"
           className="button secondary compact"
@@ -515,7 +524,8 @@ function Inspector({ agent, selected }: { agent: Agent; selected: Exclude<GraphN
       由感知 Agent 持续刷新，供主 Agent 理解用户当下处境与指代背景。
     </p>}
     <div className={selected === 'tools' ? 'agent-tool-browser' : undefined} key={agent.id + selected}>
-      {selected === 'prompt' && (
+      {fullPreview && <FullPrompt text={assembled} />}
+      {selected === 'prompt' && !fullPreview && (
         <PromptSections
           assembled={assembled}
           actual={Boolean(agent.request)}
