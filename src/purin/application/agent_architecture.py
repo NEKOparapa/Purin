@@ -1,8 +1,10 @@
 """Read-only inspection of the agents assembled by a conversation service."""
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -18,6 +20,7 @@ from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, pars
 from purin.memory.frontmatter import daily_reference
 from purin.memory.prompt import inspect_memory_prompt
 from purin.memory.security import SHARED_BLACKBOARD_PATH, MemoryActor, redact
+from purin.memory.vault import FileStamp, MemoryVault
 
 if TYPE_CHECKING:
     from purin.application.service import ConversationService
@@ -39,6 +42,10 @@ class AgentArchitecture:
     def __init__(self, service: "ConversationService") -> None:
         self.service = service
         self._generation = uuid4().hex
+        self._stamps: dict[str, FileStamp] | None = None
+        self._external_revision = 0
+        self._check_after = 0.0
+        self._check_lock = asyncio.Lock()
         cfg = service.config
         scheduler = service.scheduler
         self.roles = (
@@ -95,15 +102,20 @@ class AgentArchitecture:
             ),
         )
 
-    def snapshot(self, *, details: bool) -> dict[str, Any]:
+    async def snapshot(self, *, details: bool) -> dict[str, Any]:
         store = self.service.gateway.store
         activity = self.service.agent_activity
         scope = store.first_conversation_scope()
         # The account-only tool factory varies with the rooms available to its user.
         user = next(iter(self.service.scheduler.memory_vaults), None)
         rooms = store.user_conversation_ids(user) if user is not None else ()
+        owner = scope[0] if scope else user
+        vault = self.service.scheduler.memory_vaults.get(owner) if owner else None
+        if vault is not None:
+            await self._check_files(vault, force=details)
         revisions = tuple(activity.input_revision(role.id) for role in self.roles)
-        vault_fp = self._vault_fingerprint(scope[0] if scope else user)
+        today = store.now_utc().astimezone(ZoneInfo(store.timezone)).date()
+        vault_fp = (vault.revision if vault else None, self._external_revision, today)
         revision = sha256(
             repr((self._generation, scope, rooms, revisions, vault_fp)).encode()
         ).hexdigest()
@@ -111,25 +123,23 @@ class AgentArchitecture:
         for role in self.roles:
             row = {"id": role.id, "runtime": activity.snapshot(role.id)}
             if details:
-                row.update(self._detail(role, scope, user))
+                row.update(await self._detail(role, scope, user))
             agents.append(row)
         return {"observed_at": store.now_utc().isoformat(), "revision": revision, "agents": agents}
 
-    def _vault_fingerprint(self, user: str | None) -> tuple[tuple[str, str, int], ...] | None:
-        if user is None:
-            return None
-        vault = self.service.scheduler.memory_vaults.get(user)
-        if vault is None:
-            return None
-        try:
-            items = vault.list_files(max_depth=5)
-        except (OSError, ValueError):
-            return ()
-        return tuple(
-            (str(item["path"]), str(item["updated_at"]), int(str(item["bytes"])))
-            for item in items
-            if not item["is_dir"] and not str(item["path"]).startswith("log/")
-        )
+    async def _check_files(self, vault: MemoryVault, *, force: bool) -> None:
+        # Writes bump vault.revision immediately. Reconcile hand edits occasionally off-loop.
+        async with self._check_lock:
+            if not force and monotonic() < self._check_after:
+                return
+            try:
+                stamps = await asyncio.to_thread(vault.file_stamps)
+            except (OSError, ValueError):
+                stamps = None
+            if self._stamps != stamps:
+                self._stamps = stamps
+                self._external_revision += 1
+            self._check_after = monotonic() + 15
 
     def _blackboard_detail(
         self, scope: tuple[str, str] | None, vault_user: str | None
@@ -336,7 +346,7 @@ class AgentArchitecture:
             }
         ]
 
-    def _detail(
+    async def _detail(
         self,
         role: _Role,
         scope: tuple[str, str] | None,
@@ -356,8 +366,8 @@ class AgentArchitecture:
             except (OSError, ValueError) as exc:
                 tools = []
                 source = f"显示基础提示词。无法从当前配置装配工具（{type(exc).__name__}）。"
-        assembled_prompt, prompt_sections = self._prompt_breakdown(
-            role, actual_prompt, scope, vault_user
+        assembled_prompt, prompt_sections = await asyncio.to_thread(
+            self._prompt_breakdown, role, actual_prompt, scope, vault_user
         )
         model = role.model or self.service.config.model
         return {
@@ -375,7 +385,7 @@ class AgentArchitecture:
             "prompt_sections": prompt_sections,
             "tools": tools,
             "source": source,
-            "blackboard": self._blackboard_detail(scope, vault_user)
+            "blackboard": await asyncio.to_thread(self._blackboard_detail, scope, vault_user)
             if role.kind == "main"
             else None,
         }

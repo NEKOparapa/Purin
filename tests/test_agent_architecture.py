@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
+from unittest.mock import patch
 
 import aiohttp
 import pytest
@@ -183,11 +184,17 @@ def test_admin_agent_snapshot(
                 if with_vault:
                     assert main["system_prompt"].startswith("main base\n\n")
                     vault = service.scheduler.memory_vaults["local"]
+                    with patch.object(vault, "file_stamps", wraps=vault.file_stamps) as stamps:
+                        async with client.get(f"{base}/agents/activity", headers=headers) as resp:
+                            assert (await resp.json())["revision"] == actual["revision"]
+                        stamps.assert_not_called()
                     await vault.write_perception_markdown(
                         "blackboard/shared.md",
                         "<!-- updated_at: 2026-12-10T08:00:00+08:00 -->\n\n"
                         "# 共享黑板\n\n正在审查架构",
                     )
+                    async with client.get(f"{base}/agents/activity", headers=headers) as resp:
+                        assert (await resp.json())["revision"] != actual["revision"]
                     async with client.get(f"{base}/agents/snapshot", headers=headers) as response:
                         with_board = await response.json()
                     assert with_board["revision"] != actual["revision"]
@@ -195,6 +202,10 @@ def test_admin_agent_snapshot(
                     assert bb["enabled"] is True and bb["chars"] > 0
                     assert "<shared_blackboard" in bb["rendered"]
                     assert "正在审查架构" in bb["rendered"]
+                    (vault.root / "note" / "manual.md").write_text("# New", encoding="utf-8")
+                    with patch("purin.application.agent_architecture.monotonic", return_value=1e12):
+                        async with client.get(f"{base}/agents/activity", headers=headers) as resp:
+                            assert (await resp.json())["revision"] != with_board["revision"]
                 else:
                     assert main["system_prompt"] == "main base"
                 assert main["runtime"]["phase"] == "idle"

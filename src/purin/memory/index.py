@@ -29,14 +29,7 @@ class MemoryIndexEntry:
 def scan_index(vault: MemoryVault, *, today: date | None = None) -> tuple[MemoryIndexEntry, ...]:
     today = today or datetime.now(vault.zone).date()
     entries: list[MemoryIndexEntry] = []
-    for item in vault.list_files("note", max_depth=5):
-        path = str(item["path"])
-        if item["is_dir"] or path.startswith("note/archive/"):
-            continue
-        try:
-            metadata = vault.metadata(path)
-        except (OSError, ValueError, UnicodeError):
-            continue
+    for path, metadata in vault.note_metadata():
         if metadata.status == "archived" or metadata.expired(today):
             continue
         entries.append(MemoryIndexEntry(path, metadata))

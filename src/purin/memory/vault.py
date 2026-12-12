@@ -8,19 +8,19 @@ import stat
 import tempfile
 import threading
 from bisect import bisect_left
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from importlib.resources import files
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from time import monotonic
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 from uuid import uuid4
 from weakref import WeakKeyDictionary, WeakValueDictionary
 from zoneinfo import ZoneInfo
 
 from purin.memory.audit import audit_entry
-from purin.memory.frontmatter import parse_frontmatter
+from purin.memory.frontmatter import MemoryMetadata, parse_frontmatter
 from purin.memory.regex_search import RegexMatcher
 from purin.memory.security import (
     AREAS,
@@ -43,8 +43,11 @@ _READ_BYTES = 32 * 1024
 _SEARCH_SECONDS = 5.0
 _DEFAULT_TEMPLATE_PATHS = ("agent-character/character.md", "about-user/profile.md")
 
-if TYPE_CHECKING:
-    from purin.memory.frontmatter import MemoryMetadata
+type FileStamp = tuple[int, int, int, int, int]
+
+
+def _stamp(info: os.stat_result) -> FileStamp:
+    return info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_dev, info.st_ino
 
 
 class MemoryConflictError(ValueError):
@@ -262,6 +265,8 @@ class MemoryVault:
         self.git_snapshot_enabled = git_snapshot_enabled
         self.searcher = searcher or TextMemorySearcher()
         self._key = os.path.normcase(str(self.root))
+        self._notes: dict[str, tuple[FileStamp, MemoryMetadata]] = {}
+        self._revision = 0
         with _thread_registry_lock:
             self._thread_lock = _thread_locks.setdefault(self._key, threading.RLock())
 
@@ -298,6 +303,7 @@ class MemoryVault:
                 content = templates.joinpath(area, name).read_text(encoding="utf-8")
                 try:
                     _atomic_write(target, content.encode("utf-8"), overwrite=False)
+                    self._changed(path)
                 except FileExistsError:
                     pass
             # Only record completion after all areas have been handled, so startup can retry.
@@ -306,10 +312,8 @@ class MemoryVault:
             except FileExistsError:
                 pass
 
-    def resolve(self, path: str, *, directory: bool = False) -> Path:
-        self._check_root()
-        if path == "" and directory:
-            return self.root
+    @staticmethod
+    def _validate_path(path: str, directory: bool) -> list[str]:
         if (
             not path
             or "\\" in path
@@ -328,6 +332,13 @@ class MemoryVault:
             raise ValueError("Reserved device names are forbidden")
         if len(parts) > (4 if directory else 5):
             raise ValueError("Memory paths may have at most three nested directories")
+        return parts
+
+    def resolve(self, path: str, *, directory: bool = False) -> Path:
+        self._check_root()
+        if path == "" and directory:
+            return self.root
+        parts = self._validate_path(path, directory)
         candidate = self.root.joinpath(*parts)
         current = self.root
         for part in parts:
@@ -354,17 +365,97 @@ class MemoryVault:
                 raise ValueError("Memory file contains binary content")
             return raw.decode("utf-8-sig")
 
-    def metadata(self, path: str, text: str | None = None) -> "MemoryMetadata":
-        from purin.memory.frontmatter import MemoryMetadata
-
+    def metadata(self, path: str, text: str | None = None) -> MemoryMetadata:
         target = self.resolve(path)
         modified = datetime.fromtimestamp(target.stat().st_mtime, self.zone).date()
         content = self.read_text(path) if text is None else text
+        return self._parse_metadata(path, content, modified)
+
+    @staticmethod
+    def _parse_metadata(path: str, content: str, modified: date) -> MemoryMetadata:
         try:
             return parse_frontmatter(content, path=path, modified=modified)
         except (ValueError, UnicodeError):
             # A hand-edited malformed header must not break the entire prompt or file browser.
             return MemoryMetadata(PurePosixPath(path).stem, "[Frontmatter 格式无效]", modified)
+
+    @property
+    def revision(self) -> int:
+        """Successful in-process mutations are visible without taking the vault I/O lock."""
+        return self._revision
+
+    def _changed(self, path: str, new_path: str | None = None) -> None:
+        self._notes.pop(path, None)
+        if new_path:
+            self._notes.pop(new_path, None)
+        if not path.startswith("log/") or (new_path and not new_path.startswith("log/")):
+            self._revision += 1
+
+    def _walk(
+        self, path: str, depth: int, *, deadline: float | None = None, skip_logs: bool = False,
+    ) -> Iterator[tuple[str, os.stat_result]]:
+        """Stat only. Validate each directory before descent and resolve again on content reads."""
+        parent = self.resolve(path, directory=True)
+        if not parent.exists():
+            return
+        if not parent.is_dir():
+            raise ValueError("list path must be a directory")
+        with os.scandir(parent) as entries:
+            children = sorted(entries, key=lambda e: e.name)
+        for child in children:
+            if deadline is not None:
+                _search_remaining(deadline)
+            if child.name.startswith(".") or (skip_logs and not path and child.name == "log"):
+                continue
+            relative = f"{path}/{child.name}" if path else child.name
+            try:
+                if child.is_symlink() or child.is_junction():
+                    continue
+                info = child.stat(follow_symlinks=False)
+                directory = stat.S_ISDIR(info.st_mode)
+                if not directory and not stat.S_ISREG(info.st_mode):
+                    continue
+                self._validate_path(relative, directory)
+            except (ValueError, FileNotFoundError):
+                continue
+            yield relative, info
+            if directory and depth > 1:
+                yield from self._walk(relative, depth - 1, deadline=deadline, skip_logs=skip_logs)
+
+    def file_stamps(self) -> dict[str, FileStamp]:
+        """Cheap reconciliation for changes made outside the service, including removals."""
+        with self._thread_lock:
+            return {
+                path: _stamp(info) for path, info in self._walk("", 5, skip_logs=True)
+                if stat.S_ISREG(info.st_mode)
+            }
+
+    def _note(self, path: str, info: os.stat_result) -> MemoryMetadata:
+        stamp = _stamp(info)
+        cached = self._notes.get(path)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        modified = datetime.fromtimestamp(info.st_mtime, self.zone).date()
+        metadata = self._parse_metadata(path, self.read_text(path), modified)
+        self._notes[path] = stamp, metadata
+        return metadata
+
+    def note_metadata(self) -> list[tuple[str, MemoryMetadata]]:
+        with self._thread_lock:
+            files = dict(self._walk("note", 5))
+            for removed in self._notes.keys() - files.keys():
+                del self._notes[removed]
+        notes = []
+        for path, info in files.items():
+            if path.startswith("note/archive/") or not stat.S_ISREG(info.st_mode):
+                continue
+            # Release the shared write lock between cold reads on large vaults.
+            with self._thread_lock:
+                try:
+                    notes.append((path, self._note(path, info)))
+                except (OSError, ValueError):
+                    continue
+        return notes
 
     def list_files(
         self,
@@ -377,42 +468,23 @@ class MemoryVault:
         if not 1 <= max_depth <= 5:
             raise ValueError("max_depth must be between 1 and 5")
         with self._thread_lock:
-            parent = self.resolve(path, directory=True)
-            if not parent.exists():
-                return []
-            if not parent.is_dir():
-                raise ValueError("list path must be a directory")
             result: list[dict[str, object]] = []
-
-            def visit(directory: Path, depth: int) -> None:
-                for child in sorted(directory.iterdir(), key=lambda p: p.name):
-                    if _deadline is not None:
-                        _search_remaining(_deadline)
-                    if child.name.startswith(".") or _is_link(child):
-                        continue
-                    relative = child.relative_to(self.root).as_posix()
+            depth = max_depth if recursive else 1
+            for relative, info in self._walk(path, depth, deadline=_deadline):
+                directory = stat.S_ISDIR(info.st_mode)
+                item: dict[str, object] = {
+                    "path": relative,
+                    "is_dir": directory,
+                    "bytes": 0 if directory else info.st_size,
+                    "updated_at": datetime.fromtimestamp(info.st_mtime, self.zone).isoformat(),
+                }
+                if not directory and relative.startswith("note/"):
                     try:
-                        self.resolve(relative, directory=child.is_dir())
-                    except ValueError:
-                        continue
-                    info = child.stat()
-                    item: dict[str, object] = {
-                        "path": relative,
-                        "is_dir": child.is_dir(),
-                        "bytes": 0 if child.is_dir() else info.st_size,
-                        "updated_at": datetime.fromtimestamp(info.st_mtime, self.zone).isoformat(),
-                    }
-                    if child.is_file() and relative.startswith("note/"):
-                        try:
-                            metadata = self.metadata(relative)
-                            item.update(title=metadata.title, summary=metadata.summary)
-                        except (OSError, ValueError, UnicodeError):
-                            item.update(title=child.stem, summary="[文件不可读]")
-                    result.append(item)
-                    if child.is_dir() and recursive and depth < max_depth:
-                        visit(child, depth + 1)
-
-            visit(parent, 1)
+                        metadata = self._note(relative, info)
+                        item.update(title=metadata.title, summary=metadata.summary)
+                    except (OSError, ValueError):
+                        item.update(title=PurePosixPath(relative).stem, summary="[文件不可读]")
+                result.append(item)
             return result
 
     def read(
@@ -662,6 +734,7 @@ class MemoryVault:
                     os.replace(target, destination)
                 else:
                     _atomic_write(target, after.encode("utf-8"), overwrite=action != "create")
+                self._changed(path, new_path)
                 return {
                     "path": new_path if action == "rename" else path,
                     "action": action,
@@ -704,6 +777,7 @@ class MemoryVault:
                 else:
                     target.unlink(missing_ok=True)
                 raise
+            self._changed(path, new_path)
             return {
                 "path": new_path if action == "rename" else path,
                 "action": action,
@@ -785,6 +859,7 @@ class MemoryVault:
                 if _is_link(trash):
                     raise ValueError("Trash must not be a symlink or junction")
                 path.rename(trash / f"{uuid4().hex}__about-user__activity.md")
+                self._changed("about-user/activity.md")
 
     async def snapshot(self, reason: str) -> None:
         """Opt-in local snapshots only; never operate on an ancestor repository or push."""

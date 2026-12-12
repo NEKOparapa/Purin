@@ -149,7 +149,7 @@ class AdminPanel:
         if architecture is None:
             raise HTTPError(503, "agent_architecture_unavailable")
         details = request.match_info.route.name == "agent_snapshot"
-        return web.json_response(architecture.snapshot(details=details))
+        return web.json_response(await architecture.snapshot(details=details))
 
     async def records(self, request: web.Request) -> web.Response:
         scopes = request.app[HTTP_INTERFACE].gateway.store.conversation_scopes()
