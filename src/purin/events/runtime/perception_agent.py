@@ -31,7 +31,13 @@ from purin.memory.frontmatter import (
     serialize_frontmatter,
     split_frontmatter,
 )
-from purin.memory.security import SHARED_BLACKBOARD_PATH, redact
+from purin.memory.security import (
+    MAX_BLACKBOARD_BYTES,
+    MAX_FILE_BYTES,
+    SHARED_BLACKBOARD_PATH,
+    redact,
+    validate_content,
+)
 from purin.memory.vault import MemoryConflictError, MemoryVault, content_hash
 
 if TYPE_CHECKING:
@@ -40,6 +46,8 @@ if TYPE_CHECKING:
 _BLACKBOARD_META_RE = re.compile(
     r"^<!--\s*updated_at:\s*([^|>]+?)(?:\s*\|\s*dialogue_seq:\s*[0-9]{1,19})?\s*-->\s*\n?",
 )
+# Leave room for the review hash and archived status added by memory maintenance.
+_DAILY_ROLLOVER_BYTES = MAX_FILE_BYTES - 128
 
 PERCEPTION_SYSTEM_PROMPT = """你是 Purin 的独立后台感知 Agent。
 每次运行均从空白会话开始，跨次延续的状态仅来自输入附带的「当前共享黑板」与「今日活动记录」。
@@ -118,6 +126,17 @@ def parse_blackboard_text(text: str) -> BlackboardSnapshot:
     return BlackboardSnapshot(body=body.strip(), updated_at=updated_at)
 
 
+def _fit_blackboard(document: str) -> str:
+    # The generated header (including its 100-character summary) and timestamp
+    # precede the body. Budget the serialized bytes, including the final newline.
+    data = document.encode("utf-8")
+    if len(data) <= MAX_BLACKBOARD_BYTES:
+        return document
+    suffix = "…\n"
+    prefix = data[: MAX_BLACKBOARD_BYTES - len(suffix.encode("utf-8"))]
+    return prefix.decode("utf-8", errors="ignore").rstrip() + suffix
+
+
 def format_blackboard_document(
     body: str,
     *,
@@ -144,7 +163,7 @@ def format_blackboard_document(
         sources=("perception_agent",),
     )
     comment = f"<!-- updated_at: {now.isoformat()} -->\n\n"
-    return serialize_frontmatter(meta, comment + cleaned + "\n")
+    return _fit_blackboard(serialize_frontmatter(meta, comment + cleaned + "\n"))
 
 
 _OVERVIEW = re.compile(r"(?ms)^##[ \t]+今日概览[ \t]*\n(.*?)(?=^#{1,2}[ \t]+|\Z)")
@@ -264,13 +283,26 @@ class PerceptionPublication(BaseModel):
                 continue
         return False
 
+    def _daily_document(self, existing: str, base: str | None, marker: str) -> str:
+        current = daily_reference(existing)
+        if base == self.daily_base or base is None:
+            doc = merge_daily_markdown(
+                current, today=self.day, summary=self.summary, overview=self.overview,
+                entry=self.entry, mode=self.mode,
+            )
+        else:
+            # A merge decision applies only to the last entry the model actually saw.
+            doc = _append_daily_entry(current, self.entry)
+        return f"{doc.rstrip()}\n\n{marker}\n"
+
     async def publish(
         self, vault: MemoryVault, *, today: date, is_current: Callable[[], bool],
     ) -> None:
         if is_current():
             try:
                 await vault.write_perception_markdown(
-                    SHARED_BLACKBOARD_PATH, self.blackboard,
+                    # Jobs committed by older versions may still exceed the vault limit.
+                    SHARED_BLACKBOARD_PATH, _fit_blackboard(self.blackboard),
                     create_only=self.blackboard_base is None, expected_hash=self.blackboard_base,
                     reason="感知 Agent 刷新共享黑板",
                 )
@@ -279,6 +311,7 @@ class PerceptionPublication(BaseModel):
                 pass
         marker = f"<!-- purin-perception: {self.id} -->"
         path = f"note/daily/{self.day}.md"
+        part = 1
         while is_current():
             try:
                 text = await asyncio.to_thread(vault.read_text, path)
@@ -289,20 +322,31 @@ class PerceptionPublication(BaseModel):
                 return
             if self.day < today and await asyncio.to_thread(self._in_archive, vault, marker):
                 return
-            current = daily_reference(text)
-            if base == self.daily_base or base is None:
-                doc = merge_daily_markdown(
-                    current, today=self.day, summary=self.summary, overview=self.overview,
-                    entry=self.entry, mode=self.mode,
-                )
-            else:
-                # A merge decision applies only to the last entry the model actually saw.
-                doc = _append_daily_entry(current, self.entry)
+            doc = self._daily_document(text, base, marker)
+            if base is not None and len(doc.encode("utf-8")) > _DAILY_ROLLOVER_BYTES:
+                # Validate the new volume before moving the original. If interrupted
+                # after rename, the staged publication recreates the active path.
+                doc = self._daily_document("", None, marker)
+                await asyncio.to_thread(validate_content, doc)
+                if not is_current():
+                    return
+                try:
+                    await vault.write(
+                        "rename", path, new_path=f"note/daily/{self.day}.part-{part:04d}.md",
+                        actor="perception_agent", channel="perception", expected_hash=base,
+                        reason=f"感知 Agent 保留 {self.day} 已满日记分卷",
+                    )
+                except FileExistsError:
+                    part += 1
+                    continue
+                except (MemoryConflictError, FileNotFoundError):
+                    continue
+                base = None
             if not is_current():
                 return
             try:
                 await vault.write_perception_markdown(
-                    path, f"{doc.rstrip()}\n\n{marker}\n", expected_hash=base,
+                    path, doc, expected_hash=base,
                     create_only=base is None, reason=f"感知 Agent 记录 {self.day} 用户行为",
                 )
                 return

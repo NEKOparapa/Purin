@@ -265,14 +265,24 @@ class PerceptionAgentStore:
             (user, run_id),
         ).fetchone() is not None
 
-    def finish_publication(self, user: str, run_id: int, owner_id: str | None) -> None:
+    def finish_publication(
+        self, user: str, run_id: int, owner_id: str | None, *, error: str | None = None,
+    ) -> None:
         with self._store._transaction():
             if owner_id is not None:
                 self._store.sessions._require_scheduler(owner_id)
-            self._store._connection.execute(
+            removed = self._store._connection.execute(
                 "DELETE FROM perception_daily_publications WHERE user_id=? AND run_id=?",
                 (user, run_id),
-            )
+            ).rowcount
+            if removed and error is not None:
+                # Keep the transcript and committed activity cursor. Replaying the
+                # batch could repeat tools whose side effects have already landed.
+                self._store._connection.execute(
+                    "UPDATE agent_runs SET status='failed',error=? "
+                    "WHERE id=? AND user_id=? AND agent='perception' AND status='completed'",
+                    (error, run_id, user),
+                )
 
     def track_page(
         self,

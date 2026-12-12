@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import date, timedelta
@@ -19,6 +20,7 @@ from purin.memory.frontmatter import (
     serialize_frontmatter,
     split_frontmatter,
 )
+from purin.memory.security import MAX_FILE_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,14 @@ class DiaryPage(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     path: str
     page: int = Field(ge=1)
+
+
+def _diary_day(stem: str) -> date:
+    day = re.sub(r"\.part-[0-9]{4,}\Z", "", stem)
+    parsed = date.fromisoformat(day)
+    if parsed.isoformat() != day:
+        raise ValueError("Expected an ISO calendar date")
+    return parsed
 
 
 def _reviewed(meta: MemoryMetadata, body: str, today: date, archive: bool) -> str:
@@ -96,10 +106,10 @@ def collect_diaries(vault: MemoryVault, today: date, active_days: int, budget: i
         path = str(item["path"])
         stem = PurePosixPath(path).stem
         try:
-            day = date.fromisoformat(stem)
+            day = _diary_day(stem)
         except ValueError:
             continue
-        if stem != day.isoformat() or day >= today:
+        if day >= today:
             continue
         try:
             source = vault.read_text(path)
@@ -153,20 +163,26 @@ async def apply_diary_marks(
             source = await asyncio.to_thread(vault.read_text, mark.path)
             digest = content_hash(source)
             if digest == mark.original and digest != mark.reviewed:
-                meta = parse_frontmatter(source, path=mark.path, modified=date.fromisoformat(stem))
+                meta = parse_frontmatter(source, path=mark.path, modified=_diary_day(stem))
                 _, body = split_frontmatter(source)
                 updated = _reviewed(meta, body, today, mark.archive)
-                await vault.write(
-                    "replace" if source else "insert",
-                    mark.path,
-                    actor="memory_agent",
-                    channel="daily_behavior",
-                    reason=f"完成 {stem} 日记复盘",
-                    old_text=source,
-                    new_text=updated,
-                    content=updated,
-                    expected_hash=digest,
-                )
+                if len(updated.encode("utf-8")) > MAX_FILE_BYTES:
+                    # Legacy volumes can lack space even for the review metadata.
+                    # Preserve every entry and archive the exact reviewed source.
+                    logger.warning("日记已满，保留原文并跳过复盘标记 %s", mark.path)
+                    mark = replace(mark, reviewed=digest)
+                else:
+                    await vault.write(
+                        "replace" if source else "insert",
+                        mark.path,
+                        actor="memory_agent",
+                        channel="daily_behavior",
+                        reason=f"完成 {stem} 日记复盘",
+                        old_text=source,
+                        new_text=updated,
+                        content=updated,
+                        expected_hash=digest,
+                    )
             elif digest != mark.reviewed:
                 continue
             if mark.archive:

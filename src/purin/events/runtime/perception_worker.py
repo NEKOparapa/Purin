@@ -1,10 +1,13 @@
 """独立于主 Agent 调度队列的后台感知 Worker（按显著性积分桶唤醒）。"""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Mapping
 from functools import partial
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
+
+from pydantic import ValidationError
 
 from purin.agent import AgentContext, Model, ModelEvent, ToolResultMessage
 from purin.agent.tools.perception import create_perception_read_tool
@@ -17,11 +20,14 @@ from purin.events.storage.repositories.perception_agent import IndexedActivity
 from purin.events.storage.sqlite import SQLiteStore
 from purin.logging import log_context
 from purin.memory import MemoryVault
+from purin.memory.security import MemoryContentError
 
 if TYPE_CHECKING:
     from purin.agent.core.activity import RoleActivity
     from purin.agent.tools.registry import BackgroundToolFactory
     from purin.config.models import PerceptionAgentSettings
+
+logger = logging.getLogger(__name__)
 
 
 class _PerceptionRunModel:
@@ -94,13 +100,26 @@ class PerceptionWorker:
         if pending is None:
             return
         run_id, document = pending
-        publication = PerceptionPublication.model_validate_json(document)
-        today = self.store.now_utc().astimezone(ZoneInfo(self.timezone)).date()
-        await publication.publish(
-            self.vaults[user], today=today,
-            is_current=partial(repository.publication_is_current, user, run_id, owner_id),
-        )
-        repository.finish_publication(user, run_id, owner_id)
+        error = None
+        try:
+            publication = PerceptionPublication.model_validate_json(document)
+        except ValidationError:
+            # ValidationError includes the original input. Keep it out of logs and history.
+            error = "感知发布失败，待发布文档格式无效"
+        else:
+            today = self.store.now_utc().astimezone(ZoneInfo(self.timezone)).date()
+            try:
+                await publication.publish(
+                    self.vaults[user], today=today,
+                    is_current=partial(repository.publication_is_current, user, run_id, owner_id),
+                )
+            except MemoryContentError as exc:
+                error = f"感知发布失败，{exc}"
+        # Only deterministic document errors are terminal. I/O and lease errors
+        # leave the publication pending for retry without rerunning the model.
+        repository.finish_publication(user, run_id, owner_id, error=error)
+        if error is not None:
+            logger.warning("%s", error, extra={"user_id": user, "run_id": run_id})
 
     async def process_user(
         self, user: str, *, force: bool = False, owner_id: str | None = None,

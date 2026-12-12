@@ -29,6 +29,7 @@ from purin.memory.security import (
     SHARED_BLACKBOARD_PATH,
     SNAPSHOT_AREAS,
     MemoryActor,
+    MemoryContentError,
     check_write_permission,
     contains_secret,
     validate_content,
@@ -725,7 +726,7 @@ class MemoryVault:
                     path == SHARED_BLACKBOARD_PATH
                     and len(after.encode("utf-8")) > MAX_BLACKBOARD_BYTES
                 ):
-                    raise ValueError("Shared blackboard exceeds the 8 KiB limit")
+                    raise MemoryContentError("Shared blackboard exceeds the 8 KiB limit")
             if actor == "perception_agent" or path.startswith("log/") or (
                 new_path is not None and new_path.startswith("log/")
             ):

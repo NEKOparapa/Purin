@@ -48,10 +48,16 @@ def check_write_permission(
         raise PermissionError("Unknown memory actor")
 
 
+class MemoryContentError(ValueError):
+    """The document itself cannot be stored unchanged."""
+
+
 def validate_content(content: str) -> None:
     if "\x00" in content:
-        raise ValueError("Memory content must not contain NUL bytes")
+        raise MemoryContentError("Memory content must not contain NUL bytes")
     if len(content.encode("utf-8")) > MAX_FILE_BYTES:
-        raise ValueError("Memory file exceeds the 128 KiB limit")
+        raise MemoryContentError("Memory file exceeds the 128 KiB limit")
     if contains_secret(content):
-        raise ValueError("Memory content contains a credential or verification code; redact it")
+        raise MemoryContentError(
+            "Memory content contains a credential or verification code; redact it"
+        )
