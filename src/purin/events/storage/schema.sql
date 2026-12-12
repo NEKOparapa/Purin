@@ -353,6 +353,8 @@ CREATE INDEX history_output_event ON outputs(event_id);
 
 CREATE INDEX outputs_job ON outputs(job_id);
 
+CREATE INDEX outputs_pending_device ON outputs(device_id,seq) WHERE status='pending';
+
 CREATE TABLE perception_agent_state (
     user_id TEXT PRIMARY KEY,
     trigger_cutoff_utc TEXT NOT NULL DEFAULT '',

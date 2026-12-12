@@ -134,6 +134,18 @@ class SQLiteStore:
     def now_utc(self) -> datetime:
         return self._now()
 
+    def scheduler_status(self, owner_id: str) -> tuple[bool, int, int]:
+        """同一只读快照内检查租约、排队任务和等待设备确认的回复。"""
+        self._ensure_open()
+        lease, queued, pending = self._connection.execute(
+            "SELECT EXISTS(SELECT 1 FROM scheduler_lease "
+            "WHERE slot=1 AND owner_id=? AND expires_at>?), "
+            "(SELECT count(*) FROM dispatch_jobs WHERE status='queued'), "
+            "(SELECT count(*) FROM outputs WHERE status='pending' AND device_id IS NOT NULL)",
+            (owner_id, self._now().timestamp()),
+        ).fetchone()
+        return bool(lease), queued, pending
+
     @contextmanager
     def _transaction(self) -> Iterator[None]:
         self._ensure_open()

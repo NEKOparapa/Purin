@@ -103,6 +103,10 @@ class AgentArchitecture:
             ),
         )
 
+    def health(self) -> dict[str, object]:
+        """返回不含用户标识和请求内容的调度器健康快照。"""
+        return self.service.scheduler.health()
+
     async def snapshot(self, *, details: bool) -> dict[str, Any]:
         store = self.service.gateway.store
         activity = self.service.agent_activity

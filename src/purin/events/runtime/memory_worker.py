@@ -68,6 +68,10 @@ class MemoryWorker:
             for user, vault in self.vaults.items()
         }
 
+    @property
+    def retrying(self) -> bool:
+        return self._loop.retrying
+
     def wakeup(self, user_id: str | None = None) -> None:
         self._loop.wakeup(user_id)
 

@@ -8,7 +8,7 @@ from itertools import batched, chain, groupby
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from purin.agent.context.types import ContextCheckpoint, history_digest
+from purin.agent.context.types import ContextCheckpoint, HistoryPrefix, history_digest
 from purin.agent.core.types import (
     AssistantMessage,
     Message,
@@ -30,6 +30,13 @@ from purin.events.storage.codec import (
     encode_json,
     encode_messages,
 )
+from purin.events.storage.model_history import (
+    HistoryCursor,
+    HistoryWindow,
+    model_history_end,
+    project_rows,
+)
+from purin.events.storage.read_snapshot import read_snapshot
 
 if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
@@ -38,6 +45,10 @@ _JOB_FIELDS = (
     "job_id,event_id,user_id,conversation_id,layer,status,priority,attempts,error,"
     "wake_policy,coalesce_key,expires_at,superseded_by"
 )
+_EXPIRED_UNREAD = (
+    "status='queued' AND input_run_id IS NULL AND expires_at IS NOT NULL AND expires_at<=?"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class SessionInput:
@@ -52,16 +63,6 @@ class SessionInput:
 
 
 type _InboxEntry = tuple[int, str, SessionInput]
-
-
-def _model_history_end(messages: tuple[Message, ...], read_prefix: int | None) -> int:
-    """A budget failure preserves confirmed reads and their settled tool exchanges."""
-    if read_prefix is None:
-        return len(messages)
-    for index in range(len(messages) - 1, read_prefix - 1, -1):
-        if isinstance(messages[index], ToolResultMessage):
-            return index + 1
-    return read_prefix
 
 
 def _fit_inbox(
@@ -98,6 +99,7 @@ class SessionStore:
         self._store = store
         self._owner: str | None = None
         self._history_bases: dict[str, int] = {}
+        self._history_cursors: dict[str, HistoryCursor] = {}
         # A live run that has reached its budget must be able to finish even while
         # its next request is queued. Deferred jobs keep their original durable state.
         self._sealed_inboxes: set[str] = set()
@@ -229,18 +231,26 @@ class SessionStore:
             )
         self._owner = None
 
+    def _has_expired_unread_jobs(self) -> bool:
+        return self._store._connection.execute(
+            f"SELECT 1 FROM dispatch_jobs WHERE {_EXPIRED_UNREAD} LIMIT 1",
+            (self._store._now().timestamp(),),
+        ).fetchone() is not None
+
     def _expire_unread_jobs(self, now: float | None = None) -> int:
         cutoff = self._store._now().timestamp() if now is None else now
         cursor = self._store._connection.execute(
-            "UPDATE dispatch_jobs SET status='expired' "
-            "WHERE status='queued' AND input_run_id IS NULL "
-            "AND expires_at IS NOT NULL AND expires_at<=?",
+            f"UPDATE dispatch_jobs SET status='expired' WHERE {_EXPIRED_UNREAD}",
             (cutoff,),
         )
         return cursor.rowcount
 
     def expire_unread_jobs(self, *, owner_id: str | None = None) -> int:
         """将已到期的未读排队任务标记为 expired，并返回变更数量。"""
+        self._store._ensure_open()
+        if not self._has_expired_unread_jobs():
+            self._require_scheduler(owner_id)
+            return 0
         with self._store._transaction():
             self._require_scheduler(owner_id)
             return self._expire_unread_jobs()
@@ -273,6 +283,26 @@ class SessionStore:
         ).fetchall()
         return tuple(self.input_message(self._store.get_event(row["event_id"])) for row in rows)
 
+    def _claim_candidate(
+        self, excluded_conversations: Sequence[str], *, ordered: bool
+    ) -> sqlite3.Row | None:
+        excluded = ""
+        if excluded_conversations:
+            placeholders = ",".join("?" for _ in excluded_conversations)
+            excluded = f" AND conversation_id NOT IN ({placeholders})"
+        ordering = " ORDER BY priority,seq" if ordered else ""
+        row: sqlite3.Row | None = self._store._connection.execute(
+            "SELECT job_id,event_id,input_run_id,input_index FROM dispatch_jobs "
+            "WHERE status='queued' "
+            "AND wake_policy!='piggyback' "
+            "AND (input_run_id IS NOT NULL OR expires_at IS NULL OR expires_at>?) "
+            "AND conversation_id NOT IN "
+            "(SELECT conversation_id FROM dispatch_jobs WHERE status='running')"
+            f"{excluded}{ordering} LIMIT 1",
+            (self._store._now().timestamp(), *excluded_conversations),
+        ).fetchone()
+        return row
+
     def claim_next(
         self,
         excluded_conversations: Sequence[str] = (),
@@ -281,24 +311,19 @@ class SessionStore:
         defer_input: bool = False,
         expire_unread: bool = True,
     ) -> JobRecord | None:
+        # An idle poll should not compete for SQLite's writer lock. Never act on a
+        # probe result: both the lease and the highest-priority job can change.
+        self._store._ensure_open()
+        if self._claim_candidate(excluded_conversations, ordered=False) is None and not (
+            expire_unread and self._has_expired_unread_jobs()
+        ):
+            self._require_scheduler(owner_id)
+            return None
         with self._store._transaction():
             self._require_scheduler(owner_id)
             if expire_unread:
                 self._expire_unread_jobs()
-            excluded = ""
-            if excluded_conversations:
-                placeholders = ",".join("?" for _ in excluded_conversations)
-                excluded = f" AND conversation_id NOT IN ({placeholders})"
-            row = self._store._connection.execute(
-                "SELECT job_id,event_id,input_run_id,input_index FROM dispatch_jobs "
-                "WHERE status='queued' "
-                "AND wake_policy!='piggyback' "
-                "AND (input_run_id IS NOT NULL OR expires_at IS NULL OR expires_at>?) "
-                "AND conversation_id NOT IN "
-                "(SELECT conversation_id FROM dispatch_jobs WHERE status='running')"
-                f"{excluded} ORDER BY priority,seq LIMIT 1",
-                (self._store._now().timestamp(), *excluded_conversations),
-            ).fetchone()
+            row = self._claim_candidate(excluded_conversations, ordered=True)
             if row is None:
                 return None
             job_id = row["job_id"]
@@ -312,7 +337,7 @@ class SessionStore:
                     "JOIN dispatch_jobs j ON j.job_id=f.run_id WHERE f.run_id=?",
                     (row["input_run_id"],),
                 ).fetchone()
-                if previous and row["input_index"] >= _model_history_end(
+                if previous and row["input_index"] >= model_history_end(
                     decode_messages(previous["messages"]), previous["read_prefix"],
                 ):
                     self._store._connection.execute(
@@ -726,16 +751,18 @@ class SessionStore:
         self._sealed_inboxes.discard(run_id)
 
     def _history_rows(
-        self, conversation_id: str, user_id: str, *, exclude_run_id: str | None = None
+        self, conversation_id: str, user_id: str, *, exclude_run_id: str | None = None,
+        after_seq: int = 0,
     ) -> sqlite3.Cursor:
         self._store._ensure_open()
         self._store._check_scope(conversation_id, user_id)
         return self._store._connection.execute(
-            "SELECT j.messages,f.read_prefix FROM session_history h "
+            "SELECT h.seq,j.messages,f.read_prefix FROM session_history h "
             "JOIN dispatch_jobs j ON j.job_id=h.run_id "
             "LEFT JOIN session_context_failures f ON f.run_id=j.job_id "
-            "WHERE h.conversation_id=? AND (? IS NULL OR h.run_id IS NOT ?) ORDER BY h.seq",
-            (conversation_id, exclude_run_id, exclude_run_id),
+            "WHERE h.conversation_id=? AND h.seq>? "
+            "AND (? IS NULL OR h.run_id IS NOT ?) ORDER BY h.seq",
+            (conversation_id, after_seq, exclude_run_id, exclude_run_id),
         )
 
     def history(
@@ -760,40 +787,48 @@ class SessionStore:
         self, conversation_id: str, user_id: str, *, exclude_run_id: str | None = None
     ) -> tuple[tuple[Message, ...], tuple[int, ...]]:
         """Project legacy transcripts for the main model while preserving their audit slots."""
-        visible: list[Message] = []
-        omitted: list[int] = []
         rows = self._history_rows(conversation_id, user_id, exclude_run_id=exclude_run_id)
-        for row in rows:
-            messages = decode_messages(row["messages"])
-            end = _model_history_end(messages, row["read_prefix"])
-            start = len(visible) + len(omitted)
-            self._project_history(messages[:end], visible, omitted)
-            omitted.extend(range(start + end, start + len(messages)))
-        return tuple(visible), tuple(omitted)
+        window = project_rows(rows)
+        return window.messages, window.omitted
 
-    @staticmethod
-    def _project_history(
-        messages: tuple[Message, ...], visible: list[Message], omitted: list[int],
-    ) -> None:
-        for index, message in enumerate(messages, start=len(visible) + len(omitted)):
-            if (
-                isinstance(message, UserMessage) and message.source == "timeline"
-                or isinstance(message, ToolResultMessage) and message.name == "perception_read"
-            ):
-                omitted.append(index)
-                continue
-            if isinstance(message, AssistantMessage):
-                calls = tuple(call for call in message.tool_calls if call.name != "perception_read")
-                if len(calls) != len(message.tool_calls):
-                    if not calls and not message.text:
-                        omitted.append(index)
-                        continue
-                    # Provider replay data also carries the original calls and arguments.
-                    message = replace(
-                        message, tool_calls=calls, provider_data={},
-                        finish_reason="tool_calls" if calls else "stop",
-                    )
-            visible.append(message)
+    def _cursor(self, conversation: str, checkpoint: ContextCheckpoint) -> HistoryCursor:
+        # 本连接只能追加已提交的历史。其他连接写入后，重新从完整历史验证摘要。
+        version = self._store._connection.execute("PRAGMA data_version").fetchone()[0]
+        cursor = self._history_cursors.get(conversation)
+        if (
+            cursor is None or cursor.data_version != version
+            or cursor.prefix.count >= checkpoint.summarized_messages
+        ):
+            return HistoryCursor(0, 0, HistoryPrefix(), version)
+        return cursor
+
+    def resume_history(
+        self, run_id: str, accepts: Callable[[ContextCheckpoint], bool],
+    ) -> HistoryWindow:
+        """同一会话仅有一个运行，活动运行之后不会出现其他已提交的历史。"""
+        leader = self._leader(run_id)
+        conversation, user = leader.conversation_id, leader.user_id
+        checkpoint = self._stored_checkpoint(conversation)
+        if checkpoint is not None and not accepts(checkpoint):
+            checkpoint = None
+        with read_snapshot(self._store._connection):
+            if checkpoint is not None:
+                cursor = self._cursor(conversation, checkpoint)
+                rows = self._history_rows(
+                    conversation, user, exclude_run_id=run_id, after_seq=cursor.seq
+                )
+                window = project_rows(rows, cursor=cursor, checkpoint=checkpoint)
+                if window.valid_for_read(self.load_model_read_count(conversation, user)):
+                    assert window.cursor is not None
+                    self._history_cursors[conversation] = window.cursor
+                    self._history_bases[run_id] = window.audit_length
+                    return window
+            self._history_cursors.pop(conversation, None)
+            history, omitted = self.model_history(conversation, user, exclude_run_id=run_id)
+        if checkpoint is not None:
+            self._discard_checkpoint(conversation, checkpoint.prefix_digest)
+        self._history_bases[run_id] = len(history) + len(omitted)
+        return HistoryWindow(history, omitted)
 
     def load_model_read_count(self, conversation_id: str, user_id: str) -> int:
         """返回该会话已由主模型确认的连续原始消息数。"""
@@ -817,10 +852,7 @@ class SessionStore:
         ).fetchone()
         return int(row[0])
 
-    def load_context_checkpoint(
-        self, conversation_id: str, user_id: str, *, history: tuple[Message, ...] | None = None
-    ) -> ContextCheckpoint | None:
-        self._store._check_scope(conversation_id, user_id)
+    def _stored_checkpoint(self, conversation_id: str) -> ContextCheckpoint | None:
         row = self._store._connection.execute(
             "SELECT summary,summarized_messages,prefix_digest,compactions "
             "FROM session_model_state WHERE conversation_id=? AND summarized_messages>0",
@@ -828,21 +860,36 @@ class SessionStore:
         ).fetchone()
         if row is None:
             return None
-        checkpoint = ContextCheckpoint(**dict(row))
+        try:
+            return ContextCheckpoint(**dict(row))
+        except (TypeError, ValueError):
+            self._discard_checkpoint(conversation_id, row["prefix_digest"])
+            return None
+
+    def load_context_checkpoint(
+        self, conversation_id: str, user_id: str, *, history: tuple[Message, ...] | None = None
+    ) -> ContextCheckpoint | None:
+        self._store._check_scope(conversation_id, user_id)
+        checkpoint = self._stored_checkpoint(conversation_id)
+        if checkpoint is None:
+            return None
         if history is None:
             history, _ = self.model_history(conversation_id, user_id)
         cut = checkpoint.summarized_messages
         if cut <= len(history) and history_digest(history[:cut]) == checkpoint.prefix_digest:
             return checkpoint
+        self._discard_checkpoint(conversation_id, checkpoint.prefix_digest)
+        return None
+
+    def _discard_checkpoint(self, conversation_id: str, digest: str) -> None:
         # An old summary can itself contain removed observations. Rebuild it from
         # the visible transcript, keeping the original read cursor in audit coordinates.
         with self._store._transaction():
             self._store._connection.execute(
                 "UPDATE session_model_state SET summary='',summarized_messages=0,"
                 "prefix_digest='',compactions=0 WHERE conversation_id=? AND prefix_digest=?",
-                (conversation_id, checkpoint.prefix_digest),
+                (conversation_id, digest),
             )
-        return None
 
     def record_model_read(
         self,
@@ -884,8 +931,15 @@ class SessionStore:
             ) <= (previous["summarized_messages"], previous["compactions"]):
                 return
             # transform_context 可能改变 SDK 侧消息顺序和内容。只保存能在会话原文上重建的摘要。
-            history, _ = self.model_history(leader.conversation_id, leader.user_id)
-            if cut > len(history) or history_digest(history[:cut]) != checkpoint.prefix_digest:
+            cursor = self._cursor(leader.conversation_id, checkpoint)
+            rows = self._history_rows(
+                leader.conversation_id, leader.user_id, after_seq=cursor.seq
+            )
+            window = project_rows(rows)
+            local_cut = cut - cursor.prefix.count
+            if local_cut > len(window.messages) or (
+                cursor.prefix.digest(window.messages[:local_cut]) != checkpoint.prefix_digest
+            ):
                 return
             self._store._connection.execute(
                 "UPDATE session_model_state SET summary=?,summarized_messages=?,"

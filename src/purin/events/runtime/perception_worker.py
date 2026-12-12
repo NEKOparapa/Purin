@@ -81,6 +81,10 @@ class PerceptionWorker:
         self._loop = AccountWorkerLoop(self.vaults, "perception", max_backoff=600)
         self._locks = {user: asyncio.Lock() for user in self.vaults}
 
+    @property
+    def retrying(self) -> bool:
+        return self._loop.retrying
+
     def wakeup(self, user_id: str | None = None) -> None:
         self._loop.wakeup(user_id)
 

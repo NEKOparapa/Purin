@@ -23,6 +23,7 @@ class SessionRun:
         can_adopt_inputs: Callable[[tuple[UserMessage, ...], UserMessage | None, int, bool], bool],
         history_start: int,
         omitted_history_slots: tuple[int, ...] = (),
+        audit_offset: int = 0,
     ) -> None:
         if trigger.conversation_id is None:
             raise ValueError("Session runs require a conversation")
@@ -31,6 +32,7 @@ class SessionRun:
         self.owner_id = owner_id
         self._can_adopt_inputs = can_adopt_inputs
         self._omitted_history_slots = omitted_history_slots
+        self._audit_offset = audit_offset
         self._read_count = self._model_boundary(
             store.sessions.load_model_read_count(trigger.conversation_id, trigger.user_id)
         )
@@ -60,7 +62,8 @@ class SessionRun:
         )
 
     def _model_boundary(self, stored_boundary: int) -> int:
-        return stored_boundary - bisect_left(self._omitted_history_slots, stored_boundary)
+        local = max(0, stored_boundary - self._audit_offset)
+        return local - bisect_left(self._omitted_history_slots, local)
 
     def _compactable_inbox_boundary(self) -> int:
         if self._prior_mail_end:
@@ -72,7 +75,7 @@ class SessionRun:
         self, count: int, transcript: tuple[Message, ...], checkpoint: ContextCheckpoint | None
     ) -> None:
         self.store.sessions.record_model_read(
-            self.run_id, count + len(self._omitted_history_slots), checkpoint,
+            self.run_id, self._audit_offset + count + len(self._omitted_history_slots), checkpoint,
             messages=transcript, owner_id=self.owner_id,
         )
         self._read_count = count

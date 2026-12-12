@@ -1,6 +1,7 @@
 """Browser forms and memory views for the Purin administrator."""
 
 import asyncio
+import sqlite3
 from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
@@ -83,6 +84,7 @@ class AdminPanel:
         router = app.router
         router.add_get("/admin", self.home)
         router.add_get("/admin/", self.home)
+        router.add_get("/admin/health", self.health)
         router.add_get(LOGIN, self.login)
         router.add_post(LOGIN, self.login)
         router.add_post("/admin/logout", self.logout)
@@ -141,6 +143,17 @@ class AdminPanel:
 
     async def home(self, request: web.Request) -> web.Response:
         return redirect(request, _DEVICES)
+
+    async def health(self, request: web.Request) -> web.Response:
+        architecture = request.app[HTTP_INTERFACE].agent_architecture
+        if architecture is None:
+            raise HTTPError(503, "runtime_unavailable")
+        try:
+            snapshot = architecture.health()
+        except sqlite3.Error:
+            raise HTTPError(503, "runtime_health_unavailable") from None
+        status = 503 if snapshot["status"] == "unavailable" else 200
+        return web.json_response(snapshot, status=status)
 
     async def agents(self, request: web.Request) -> web.Response:
         return self._render(request, "agents")

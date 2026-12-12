@@ -11,7 +11,26 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 56
+SCHEMA_VERSION = 57
+
+
+def _upgrade_to_56(db: sqlite3.Connection) -> None:
+    db.execute(
+        "ALTER TABLE perception_agent_state ADD COLUMN "
+        "trigger_cutoff_utc TEXT NOT NULL DEFAULT ''"
+    )
+    update_trigger_cutoffs(db)
+
+
+def _upgrade_to_57(db: sqlite3.Connection) -> None:
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS outputs_pending_device "
+        "ON outputs(device_id,seq) WHERE status='pending'"
+    )
+
+
+# Each step upgrades its source version by one, all under the same transaction.
+_UPGRADES = {55: _upgrade_to_56, 56: _upgrade_to_57}
 
 
 class SchemaManager:
@@ -24,12 +43,9 @@ class SchemaManager:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
                 return
-            if version == 55:
-                db.execute(
-                    "ALTER TABLE perception_agent_state ADD COLUMN "
-                    "trigger_cutoff_utc TEXT NOT NULL DEFAULT ''"
-                )
-                update_trigger_cutoffs(db)
+            if version in _UPGRADES:
+                for source in range(version, SCHEMA_VERSION):
+                    _UPGRADES[source](db)
             elif version or db.execute(
                 "SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1"
             ).fetchone():

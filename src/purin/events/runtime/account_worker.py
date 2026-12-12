@@ -14,6 +14,12 @@ class AccountWorkerLoop:
         self._wakes = {user: asyncio.Event() for user in users}
         self._name = name
         self._max_backoff = max_backoff
+        self._retrying_accounts = 0
+
+    @property
+    def retrying(self) -> bool:
+        """Whether any account is waiting for its next retry."""
+        return self._retrying_accounts > 0
 
     def wakeup(self, user_id: str | None) -> None:
         if user_id is None:
@@ -65,7 +71,11 @@ class AccountWorkerLoop:
                     "后台任务稍后重试",
                     extra={"agent": self._name, "user_id": user, "error_type": type(exc).__name__},
                 )
-                await asyncio.sleep(backoff)
+                self._retrying_accounts += 1
+                try:
+                    await asyncio.sleep(backoff)
+                finally:
+                    self._retrying_accounts -= 1
                 backoff = min(self._max_backoff, backoff * 2)
             else:
                 backoff = _INITIAL_BACKOFF

@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         ContextState,
         ManagedContext,
     )
+    from purin.agent.context.types import HistoryPrefix
     from purin.agent.core.activity import RoleActivity
 
 _MEMORY_TRUNCATION_NOTICE = (
@@ -177,13 +178,29 @@ class AgentRunner:
         manager = self._context_manager
         return manager.checkpoint if isinstance(manager, SummaryContextManager) else None
 
-    def restore_context_checkpoint(self, checkpoint: "ContextCheckpoint") -> None:
+    @property
+    def history_checkpoint_filter(self) -> Callable[["ContextCheckpoint"], bool] | None:
+        """只有内置摘要管理器且无自定义历史变换时，才允许跳过已摘要的原文。"""
+        from purin.agent.context import SummaryContextManager
+
+        manager = self._context_manager
+        if self._transform_context is not None or not isinstance(manager, SummaryContextManager):
+            return None
+        return manager.accepts_checkpoint
+
+    def restore_context_checkpoint(
+        self, checkpoint: "ContextCheckpoint | None", *, prefix: "HistoryPrefix | None" = None
+    ) -> None:
         """从会话存储装入摘要，管理器在下一次 prepare 时校验真实历史。"""
         from purin.agent.context import SummaryContextManager
 
         self._ensure_idle()
         if isinstance(self._context_manager, SummaryContextManager):
-            self._context_manager.restore_checkpoint(checkpoint)
+            self._context_manager.restore_checkpoint(checkpoint, prefix=prefix)
+
+    def messages_since(self, start: int) -> tuple[Message, ...]:
+        """只复制本轮新增的消息，避免在结束回调中复制整个会话。"""
+        return deepcopy(tuple(self._messages[start:]))
 
     def subscribe(
         self, listener: EventListener, *, has_observers: Callable[[], bool] | None = None

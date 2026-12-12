@@ -7,6 +7,7 @@ from datetime import timedelta
 from purin.agent import Message, UserMessage
 from purin.events.core.types import EventRecord
 from purin.events.runtime.perception_agent import parse_blackboard_text
+from purin.events.storage.model_history import HistoryWindow
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory.security import redact
 from purin.memory.vault import MemoryVault
@@ -71,13 +72,17 @@ class ContextAssembler:
         exclude_run_id: str | None = None,
         vault: MemoryVault | None = None,
         use_blackboard: bool | None = None,
+        window: HistoryWindow | None = None,
     ) -> SessionContext:
         """Restore prior context. The session inbox admits and renders the trigger."""
         if trigger.layer not in ("conversation", "notification") or trigger.conversation_id is None:
             raise ValueError("Only conversation and notification events can trigger a run")
-        history, omitted = self.store.sessions.model_history(
-            trigger.conversation_id, trigger.user_id, exclude_run_id=exclude_run_id
-        )
+        if window is None:
+            history, omitted = self.store.sessions.model_history(
+                trigger.conversation_id, trigger.user_id, exclude_run_id=exclude_run_id
+            )
+        else:
+            history, omitted = window.messages, window.omitted
         if use_blackboard is None:
             use_blackboard = vault is not None
         blackboard = self.render_shared_blackboard(vault) if use_blackboard else None

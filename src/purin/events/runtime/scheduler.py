@@ -16,9 +16,9 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from purin.agent import AgentEvent, AgentRunner, Message
-from purin.events.core.types import EventError, JobRecord
+from purin.events.core.types import EventError, EventRecord, JobRecord
 from purin.events.ingress.gateway import EventGateway, WakeSource
-from purin.events.runtime.context import ContextAssembler
+from purin.events.runtime.context import ContextAssembler, ContextBundle, SessionContext
 from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.output import OutputRouter
 from purin.events.runtime.perception_worker import PerceptionWorker
@@ -111,9 +111,7 @@ class RunScheduler:
         self.memory_prompt_budgets = memory_prompt_budgets
         self.runner_factory = runner_factory
         self.assembler = assembler if assembler is not None else ContextAssembler(self.store)
-        self._context_for_run = (
-            assembler.assemble if assembler is not None else self.assembler.prepare_run
-        )
+        self._custom_assemble = assembler.assemble if assembler is not None else None
         self.output_router = (
             output_router if output_router is not None else OutputRouter(self.store)
         )
@@ -124,6 +122,7 @@ class RunScheduler:
         self.lease_seconds = lease_seconds
         self.delivery_retry_interval = delivery_retry_interval
         self._owner_id = f"scheduler_{uuid4().hex}"
+        self._worker_states: dict[str, str] = {}
         self._runners: dict[str, AgentRunner] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._pending_failures: dict[str, _PendingFailure] = {}
@@ -214,26 +213,58 @@ class RunScheduler:
     async def __aexit__(self, *args: object) -> None:
         await self.aclose()
 
-    async def _dispatch(self) -> None:
-        loop = asyncio.get_running_loop()
-        last_heartbeat = loop.time()
-        background: list[asyncio.Task[None]] = []
+    def _enabled_workers(self) -> dict[str, MemoryWorker | PerceptionWorker]:
+        workers: dict[str, MemoryWorker | PerceptionWorker] = {}
         if self.memory_worker is not None and self.memory_worker.vaults:
-            background.append(asyncio.create_task(
-                self._supervise_worker("memory", partial(self.memory_worker.run, self._owner_id)),
-                name="purin-memory-worker",
-            ))
+            workers["memory"] = self.memory_worker
         if (
             self.perception_worker is not None
             and self.perception_worker.vaults
             and self.perception_worker.settings.enabled
         ):
-            background.append(asyncio.create_task(
-                self._supervise_worker(
-                    "perception", partial(self.perception_worker.run, self._owner_id)
-                ),
-                name="purin-perception-worker",
-            ))
+            workers["perception"] = self.perception_worker
+        return workers
+
+    def health(self) -> dict[str, object]:
+        """汇总调度与重试状态，不暴露账户、任务标识或错误正文。"""
+        lease, queued, pending = self.store.scheduler_status(self._owner_id)
+        if self._error is not None:
+            scheduler = "failed"
+        elif self._dispatcher is None or self._dispatcher.done() or self._stopping:
+            scheduler = "stopped"
+        else:
+            scheduler = "running" if lease else "lease_lost"
+        workers = {"memory": "disabled", "perception": "disabled"}
+        initial = "starting" if scheduler == "running" else "stopped"
+        for name, worker in self._enabled_workers().items():
+            state = self._worker_states.get(name, initial)
+            workers[name] = "retrying" if worker.retrying else state
+        status = "ok"
+        if scheduler != "running":
+            status = "unavailable"
+        elif self._pending_failures or any(s in {"retrying", "stopped"} for s in workers.values()):
+            status = "degraded"
+        return {
+            "status": status,
+            "scheduler": scheduler,
+            "workers": workers,
+            "active_runs": len(self._workers),
+            "max_concurrency": self.max_concurrency,
+            "queued_jobs": queued,
+            "pending_outputs": pending,
+            "pending_failure_writes": len(self._pending_failures),
+        }
+
+    async def _dispatch(self) -> None:
+        loop = asyncio.get_running_loop()
+        last_heartbeat = loop.time()
+        background = [
+            asyncio.create_task(
+                self._supervise_worker(name, partial(worker.run, self._owner_id)),
+                name=f"purin-{name}-worker",
+            )
+            for name, worker in self._enabled_workers().items()
+        ]
         try:
             while not self._stopping:
                 self._wake.clear()
@@ -347,6 +378,7 @@ class RunScheduler:
         token = self._managed.set(True)
         try:
             while not self._stopping:
+                self._worker_states[agent] = "running"
                 try:
                     await run()
                 except (Exception, asyncio.CancelledError) as exc:
@@ -360,8 +392,10 @@ class RunScheduler:
                     )
                 else:
                     logger.error("后台 Agent 调度提前结束", extra={"agent": agent})
+                self._worker_states[agent] = "retrying"
                 await asyncio.sleep(_WORKER_RESTART_DELAY)
         finally:
+            self._worker_states[agent] = "stopped"
             self._managed.reset(token)
 
     def _spawn_delivery(self) -> asyncio.Task[int]:
@@ -398,6 +432,43 @@ class RunScheduler:
         ):
             await self._execute_job(job)
 
+    def _restore_runner(
+        self, job: JobRecord, event: EventRecord, vault: MemoryVault | None, use_blackboard: bool,
+    ) -> tuple[AgentRunner, ContextBundle | SessionContext, int]:
+        runner = self._runners.get(job.conversation_id)
+        if runner is None:
+            runner = self.runner_factory(job.conversation_id)
+            if not isinstance(runner, AgentRunner):
+                raise TypeError("runner_factory must return AgentRunner")
+            if any(existing is runner for existing in self._runners.values()):
+                raise ValueError("Each conversation requires a separate AgentRunner")
+
+        bundle: ContextBundle | SessionContext
+        window = None
+        if self._custom_assemble is not None:
+            bundle = self._custom_assemble(
+                event, exclude_run_id=job.job_id, vault=vault, use_blackboard=use_blackboard
+            )
+        else:
+            accepts = runner.history_checkpoint_filter
+            if accepts is not None:
+                window = self.store.sessions.resume_history(job.job_id, accepts)
+            bundle = self.assembler.prepare_run(
+                event, exclude_run_id=job.job_id, vault=vault, use_blackboard=use_blackboard,
+                window=window,
+            )
+        if window is not None:
+            runner.restore_context_checkpoint(window.checkpoint, prefix=window.prefix)
+        elif job.conversation_id not in self._runners:
+            checkpoint = self.store.sessions.load_context_checkpoint(
+                job.conversation_id, job.user_id, history=bundle.history
+            )
+            if checkpoint is not None:
+                runner.restore_context_checkpoint(checkpoint)
+        runner.restore_messages(bundle.history)
+        self._runners[job.conversation_id] = runner
+        return runner, bundle, window.audit_offset if window is not None else 0
+
     async def _execute_job(self, job: JobRecord) -> None:
         token = self._managed.set(True)
         captured: list[Message] = []
@@ -413,7 +484,7 @@ class RunScheduler:
                 captured.append(deepcopy(event.message))
             elif event.type == "agent_end" and runner is not None:
                 # 取消可能中断某个 message_end 回调；结束时读取已补齐工具结果的历史。
-                captured[:] = runner.state.messages[history_start:]
+                captured[:] = runner.messages_since(history_start)
             envelope = RuntimeEvent(
                 job.job_id, job.event_id, job.user_id, job.conversation_id, deepcopy(event)
             )
@@ -442,30 +513,15 @@ class RunScheduler:
                 and self.perception_worker.settings.enabled
                 and event.user_id in self.perception_worker.vaults
             )
-            bundle = self._context_for_run(
-                event, exclude_run_id=job.job_id, vault=vault, use_blackboard=use_blackboard
-            )
+            runner, bundle, audit_offset = self._restore_runner(job, event, vault, use_blackboard)
             history_start = len(bundle.history)
-            runner = self._runners.get(job.conversation_id)
-            if runner is None:
-                runner = self.runner_factory(job.conversation_id)
-                if not isinstance(runner, AgentRunner):
-                    raise TypeError("runner_factory must return AgentRunner")
-                if any(existing is runner for existing in self._runners.values()):
-                    raise ValueError("Each conversation requires a separate AgentRunner")
-                checkpoint = self.store.sessions.load_context_checkpoint(
-                    job.conversation_id, job.user_id, history=bundle.history
-                )
-                if checkpoint is not None:
-                    runner.restore_context_checkpoint(checkpoint)
-                self._runners[job.conversation_id] = runner
-            runner.restore_messages(bundle.history)
             unsubscribe = runner.subscribe(observe, has_observers=lambda: bool(self._listeners))
             session = SessionRun(
                 job.job_id, event, self.store, self._owner_id,
                 can_adopt_inputs=runner.can_adopt_inputs,
                 history_start=history_start,
                 omitted_history_slots=bundle.omitted_history_slots,
+                audit_offset=audit_offset,
             )
             self._input_signals[job.job_id] = session.control.wake
             suffix = ""

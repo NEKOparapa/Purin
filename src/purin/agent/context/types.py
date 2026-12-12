@@ -80,16 +80,42 @@ class ContextCheckpoint:
             raise ValueError("Checkpoint requires a SHA-256 prefix digest")
 
 
+class HistoryPrefix:
+    """已校验历史的可续算指纹。只在进程内保留 SHA 状态，不缓存原文。"""
+
+    def __init__(self) -> None:
+        self._hash = hashlib.sha256(b"[")
+        self._count = 0
+
+    @property
+    def count(self) -> int:
+        return self._count
+
+    def extend(self, messages: tuple[Message, ...]) -> "HistoryPrefix":
+        if not messages:
+            return self
+        # 与原来一次性编码整个 JSON 数组的格式一致，暂不写入最后的 ]。
+        result = HistoryPrefix()
+        result._hash = self._hash.copy()
+        if self._count:
+            result._hash.update(b",")
+        data = json.dumps(
+            [asdict(message) for message in messages],
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        )
+        result._hash.update(data[1:-1].encode("utf-8"))
+        result._count = self._count + len(messages)
+        return result
+
+    def digest(self, messages: tuple[Message, ...]) -> str:
+        complete = self.extend(messages)._hash.copy()
+        complete.update(b"]")
+        return complete.hexdigest()
+
+
 def history_digest(messages: tuple[Message, ...]) -> str:
     """对持久化消息的角色、正文、来源和完整工具协议取规范化指纹。"""
-    data = json.dumps(
-        [asdict(message) for message in messages],
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    )
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+    return HistoryPrefix().digest(messages)
 
 
 @dataclass(frozen=True, slots=True)

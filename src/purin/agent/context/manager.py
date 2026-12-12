@@ -1,7 +1,7 @@
 """保留原始历史，以增量摘要和最近完整消息块构建模型上下文。"""
 
 import asyncio
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from dataclasses import replace
 from typing import Literal
@@ -12,12 +12,12 @@ from purin.agent.context.types import (
     ContextLimitError,
     ContextState,
     EstimatedTokenCounter,
+    HistoryPrefix,
     ManagedContext,
     Summarizer,
     SummaryError,
     SummaryRequest,
     TokenCounter,
-    history_digest,
 )
 from purin.agent.core.errors import AgentBusyError
 from purin.agent.core.types import (
@@ -61,7 +61,7 @@ def _boundaries(messages: tuple[Message, ...]) -> tuple[int, ...]:
 class SummaryContextManager:
     """使用可替换摘要器管理一个会话的模型输入。
 
-    只有摘要、保留起点和前缀摘要值会缓存；原始消息一直由 Runner 保存。
+    Runner 持有工作窗口内的原文；可用已验证的历史指纹续算窗口之前的部分。
     prepare 成功后才提交状态，失败或取消不会破坏已有摘要。计数预算以
     所注入计数器为准；默认估算不能代替模型服务端的实际上下文限制。
     """
@@ -81,6 +81,8 @@ class SummaryContextManager:
         self.token_counter = token_counter if token_counter is not None else EstimatedTokenCounter()
         self.role = role
         self._state = ContextState()
+        self._prefix = HistoryPrefix()
+        self._window_checkpoint: ContextCheckpoint | None = None
         self._prefix_digest: str | None = None
         self._busy = False
 
@@ -99,9 +101,23 @@ class SummaryContextManager:
             self._state.compactions,
         )
 
-    def restore_checkpoint(self, checkpoint: ContextCheckpoint | None) -> None:
+    def accepts_checkpoint(self, checkpoint: ContextCheckpoint) -> bool:
+        """预算调小后，旧摘要不一定仍然适用。"""
+        size = self._check_count(self.token_counter.count_text(checkpoint.summary))
+        return size <= self.budget.max_summary_tokens
+
+    def restore_checkpoint(
+        self, checkpoint: ContextCheckpoint | None, *, prefix: HistoryPrefix | None = None
+    ) -> None:
         """装入持久摘要；prepare 会核对实际历史前缀、工具边界和未读位置。"""
+        if prefix is not None and (
+            checkpoint is None or prefix.count >= checkpoint.summarized_messages
+        ):
+            raise ValueError("History window must include the end of the summarized prefix")
         self.reset()
+        if prefix is not None:
+            self._prefix = prefix
+            self._window_checkpoint = checkpoint
         if checkpoint is not None:
             self._state = ContextState(
                 checkpoint.summary, checkpoint.summarized_messages, checkpoint.compactions
@@ -113,6 +129,8 @@ class SummaryContextManager:
         if self._busy:
             raise AgentBusyError("Context manager is preparing a request")
         self._state = ContextState()
+        self._prefix = HistoryPrefix()
+        self._window_checkpoint = None
         self._prefix_digest = None
 
     @staticmethod
@@ -126,7 +144,7 @@ class SummaryContextManager:
 
     def can_fit_pending(self, context: AgentContext, first_unread: int) -> bool:
         """Budget optional inbox entries without running a summarizer or advancing its state."""
-        cut = self._state.summarized_messages
+        cut = self._state.summarized_messages - self._prefix.count
         if cut <= first_unread:
             projection = self._project(context, cut, self._state.summary)
             if self._count(projection) <= self.budget.input_limit:
@@ -161,16 +179,25 @@ class SummaryContextManager:
         limit = self.budget.input_limit
         fixed = self._count(replace(context, messages=()))
         # 空摘要也保留标记开销，不能把消息挤满窗口后再追加摘要。
-        for cut in allowed_cuts:
-            if cut <= 0 or cut < previous_cut:
-                continue
+        def fits(cut: int) -> bool:
             tail = self._project(context, cut, "")
             tail_tokens = max(0, self._count(tail) - fixed)
             if tail_tokens > self.budget.keep_recent_tokens and cut != latest_start:
-                continue
+                return False
             available = limit - self._count(self._project(context, cut, "", include_summary=True))
-            if available >= self.budget.max_summary_tokens:
-                return cut, self.budget.max_summary_tokens
+            return available >= self.budget.max_summary_tokens
+
+        start = bisect_left(allowed_cuts, max(1, previous_cut))
+        # 默认计数按序列化字节累加，保留的消息越少，所需预算越小。
+        # 首次压缩长历史时按完整消息块二分，避免反复序列化所有后缀。
+        if type(self.token_counter) is EstimatedTokenCounter:
+            index = bisect_left(allowed_cuts, True, lo=start, key=fits)
+            if index < len(allowed_cuts):
+                return allowed_cuts[index], self.budget.max_summary_tokens
+        else:
+            for cut in allowed_cuts[start:]:
+                if fits(cut):
+                    return cut, self.budget.max_summary_tokens
         # 固定提示词和最近原子块较大时，可缩小摘要输出额度，不能再删最近请求。
         available = limit - self._count(
             self._project(context, latest_start, "", include_summary=True)
@@ -206,16 +233,24 @@ class SummaryContextManager:
         if fixed > self.budget.input_limit:
             raise ContextLimitError("Fixed model input exceeds the context budget")
 
-        previous_cut = self._state.summarized_messages
-        summary = self._state.summary
-        valid_cache = (
-            previous_cut > 0
-            and previous_cut in allowed_cuts
-            and self._check_count(self.token_counter.count_text(summary))
-            <= self.budget.max_summary_tokens
-            and history_digest(context.messages[:previous_cut]) == self._prefix_digest
-        )
-        if not valid_cache:
+        # The public checkpoint stays in full-history coordinates. Cuts, anchors and
+        # protected input boundaries refer to the messages actually held by this runner.
+        # A cancelled model attempt can have summarized part of the inbox. When the
+        # unread boundary moves back, retry from the last durable summary.
+        digest = None
+        for saved in (self.checkpoint, self._window_checkpoint):
+            if saved is None:
+                continue
+            previous_cut = saved.summarized_messages - self._prefix.count
+            if (
+                previous_cut in allowed_cuts and self.accepts_checkpoint(saved)
+                and self._prefix.digest(context.messages[:previous_cut]) == saved.prefix_digest
+            ):
+                summary, digest = saved.summary, saved.prefix_digest
+                break
+        else:
+            if self._prefix.count:
+                raise ContextLimitError("No valid summary covers the omitted history")
             previous_cut, summary = 0, ""
         projection = self._project(context, previous_cut, summary)
         tokens = self._count(projection)
@@ -245,15 +280,15 @@ class SummaryContextManager:
         if current is not None and current.cancelling():
             await asyncio.sleep(0)
             raise asyncio.CancelledError
-        digest = self._prefix_digest if valid_cache and cut == previous_cut else None
-        if cut and digest is None:
-            digest = history_digest(context.messages[:cut])
+        if cut and cut != previous_cut:
+            digest = self._prefix.digest(context.messages[:cut])
+        summarized = self._prefix.count + cut
         result = ManagedContext(
-            deepcopy(projection), tokens, self.budget.input_limit, compacted, cut
+            deepcopy(projection), tokens, self.budget.input_limit, compacted, summarized
         )
         self._state = ContextState(
             summary,
-            cut,
+            summarized,
             self._state.compactions + int(compacted),
             tokens,
         )
