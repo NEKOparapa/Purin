@@ -6,24 +6,21 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
-from zoneinfo import ZoneInfo
 
 from purin.agent import AgentRunner, Tool
 from purin.agent.core.activity import AgentActivity
 from purin.agent.tools import BackgroundSubagentManager, BackgroundTaskState
-from purin.agent.tools.calendar.calendar_query import calendar_tool
-from purin.agent.tools.calendar.holidays import HolidayCalendar
-from purin.agent.tools.calendar.time_query import time_tool
-from purin.agent.tools.devices import DeviceToolBindings
-from purin.agent.tools.memory import create_memory_tools
-from purin.agent.tools.perception import create_perception_read_tool
-from purin.agent.tools.registry import create_background_tools, create_conversation_tools
-from purin.agent.tools.web import create_web_tools
 from purin.application.agent_architecture import AgentArchitecture
-from purin.application.agents import create_background_manager, create_runner, create_tools
+from purin.application.agents import (
+    create_background_manager,
+    create_dynamic_subagent,
+    create_runner,
+    create_tools,
+)
+from purin.application.devices import DeviceService
 from purin.application.models import ConversationModel, ModelSet
-from purin.application.paths import _path
 from purin.application.runtime import create_scheduler
+from purin.application.tool_factory import ToolFactory
 from purin.config import AppConfig, ConfigError
 from purin.events.core import Device, EventError
 from purin.events.ingress import EventGateway
@@ -73,10 +70,8 @@ class ConversationService:
             base_dir=self.base_dir,
         )
         self.http: HTTPInterface | None = None
-        self._devices: DeviceToolBindings | None = None
-        self._tool_workspace = _path(self.config.tools.cwd, self.base_dir)
-        self._holidays = HolidayCalendar(store.holiday_years)
-        self._web_tools = create_web_tools(self.config.tools.web)
+        self._devices: DeviceService | None = None
+        self._tools = ToolFactory(self.config, self.scheduler, base_dir=self.base_dir)
         self._backgrounds: dict[str, BackgroundSubagentManager] = {}
         self._stack: AsyncExitStack | None = None
         self._closed = False
@@ -86,8 +81,8 @@ class ConversationService:
     def _make_runner(self, conversation_id: str) -> AgentRunner:
         if self._closed:
             raise RuntimeError("Conversation service is closing")
-        if self.http is None:
-            raise RuntimeError("HTTP interface has not been initialized")
+        if self._devices is None:
+            raise RuntimeError("Device service has not been initialized")
         user_id = self.gateway.store.get_conversation_user(conversation_id)
         background = self._backgrounds.get(conversation_id)
         if background is None:
@@ -115,7 +110,7 @@ class ConversationService:
                 self.config,
                 self.models,
                 base_dir=self.base_dir,
-                dynamic_tools=self._dynamic_subagent_tools(user_id),
+                dynamic_tools=self._tools.dynamic_subagent(user_id),
                 notification_publisher=publish,
                 activity=self.agent_activity,
             )
@@ -127,73 +122,38 @@ class ConversationService:
                 lambda ref: self.gateway.store.chat_image(ref, user_id, conversation_id),
             ),
             base_dir=self.base_dir,
-            additional_tools=self._conversation_tools(user_id, conversation_id, background),
+            additional_tools=self._tools.conversation(
+                self._devices, user_id, conversation_id, background,
+            ),
             activity=self.agent_activity.observe("main"),
         )
 
-    def _conversation_tools(
-        self, user: str, conversation: str | None, background: BackgroundSubagentManager | None
-    ) -> tuple[Tool[Any], ...]:
-        assert self.http is not None
-        return create_conversation_tools(
-            self.gateway.store,
-            conversation,
-            unbound_user=user,
-            timezone=self.config.events.perception.timezone,
-            workspace=self._tool_workspace,
-            vault=self.scheduler.memory_vaults.get(user),
-            allow_character_write=lambda: self.scheduler.memory_character_write_allowed,
-            reply_device_id=lambda: self.scheduler.reply_device_id,
-            devices=self._devices,
-            connectors=self.http.connectors,
-            web_tools=self._web_tools,
-            holidays=self._holidays,
-            background_tools=background.tools if background is not None else (),
-        )
-
-    def _dynamic_subagent_tools(self, user: str) -> tuple[Tool[Any], ...]:
-        store = self.gateway.store
-        tz = self.config.events.perception.timezone
-        tools: list[Tool[Any]] = [
-            time_tool(store.now_utc, ZoneInfo(tz)),
-            calendar_tool(store.now_utc, self._holidays),
-            *self._web_tools,
-        ]
-        vault = self.scheduler.memory_vaults.get(user)
-        if vault is not None:
-            tools.extend(
-                create_memory_tools(vault, actor="main_agent", allow_character_write=False)
-            )
-            tools.append(create_perception_read_tool(store, user, tz))
-        return tuple(tools)
-
     def preview_dynamic_subagent_tools(self, user: str) -> tuple[Tool[Any], ...]:
-        seen: set[str] = set()
-        unique: list[Tool[Any]] = []
-        for tool in (
-            *create_tools(self.config.tools, base_dir=self.base_dir),
-            *self._dynamic_subagent_tools(user),
-        ):
-            if tool.name not in seen:
-                seen.add(tool.name)
-                unique.append(tool)
-        return tuple(unique)
+        template = create_dynamic_subagent(
+            self.config,
+            self.models.main,
+            base_dir=self.base_dir,
+            additional_tools=self._tools.dynamic_subagent(user),
+        )
+        return tuple(template.tools)
 
     def preview_conversation_tools(
         self, user: str, conversation: str | None,
     ) -> tuple[Tool[Any], ...]:
         """Bind descriptors without registering a notification device or starting a runner."""
+        if self._devices is None:
+            raise RuntimeError("Device service has not been initialized")
         background = self._backgrounds.get(conversation) if conversation is not None else None
         if background is None:
             background = create_background_manager(
                 self.config,
                 self.models,
                 base_dir=self.base_dir,
-                dynamic_tools=self._dynamic_subagent_tools(user),
+                dynamic_tools=self._tools.dynamic_subagent(user),
             )
         return (
             *create_tools(self.config.tools, base_dir=self.base_dir),
-            *self._conversation_tools(user, conversation, background),
+            *self._tools.conversation(self._devices, user, conversation, background),
         )
 
     async def _close_backgrounds(self) -> None:
@@ -232,28 +192,15 @@ class ConversationService:
                     ),
                     base_dir=self.base_dir,
                 )
-                self.scheduler.notification_targets = self.http.devices.notification_targets
-                self._devices = DeviceToolBindings(
-                    self.http.devices.active,
-                    self.http.device_capabilities,
-                    self.http.history_files.resolve,
-                )
+                self._devices = self.http.device_service
+                self.scheduler.notification_targets = self._devices.notification_targets
                 for role_id, worker in (
                     ("perception", self.scheduler.perception_worker),
                     ("memory", self.scheduler.memory_worker),
                 ):
                     if worker is not None:
                         worker.activity = self.agent_activity.observe(role_id)
-                        worker.tool_factory = partial(
-                            create_background_tools,
-                            self.gateway.store,
-                            timezone=perception.timezone,
-                            workspace=self._tool_workspace,
-                            devices=self._devices,
-                            connectors=self.http.connectors,
-                            holidays=self._holidays,
-                            web_tools=self._web_tools,
-                        )
+                        worker.tool_factory = partial(self._tools.background, self._devices)
                 # 关闭顺序：网络入口、调度器、后台任务；最后由外层关闭模型和数据库。
                 stack.push_async_callback(self._close_backgrounds)
                 await stack.enter_async_context(self.scheduler)

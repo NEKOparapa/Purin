@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Self
 from aiohttp import web
 
 from purin.agent import Model
+from purin.agent.tools.devices import DeviceToolBindings
+from purin.application.devices import DeviceService
 from purin.config.models import (
     DEVICE_PLATFORM_TYPES,
     AudioPerceptionSettings,
@@ -23,7 +25,6 @@ from purin.config.models import (
 from purin.events.asr import DeepSeekASR
 from purin.events.core.salience import BUCKET_THRESHOLD
 from purin.events.ingress import EventGateway
-from purin.events.integrations.connectors import ConnectorManager
 from purin.events.integrations.devices import DeviceCapabilities
 from purin.events.storage.repositories.devices import DeviceIdentityConflict
 from purin.interfaces.audio import AudioUploadError, AudioUploads
@@ -95,8 +96,6 @@ class HTTPInterface:
         self.agent_architecture = agent_architecture
         self.geocoder = MobileGeocoder(gateway.store, partial(gateway.wakeup, "perception"))
         self.api_keys = api_keys
-        self.device_capabilities = DeviceCapabilities()
-        self.connectors = ConnectorManager()
         image = image_settings or ImagePerceptionSettings()
         image_directory = (
             Path(base_dir).resolve() / Path(image.storage_path).expanduser()
@@ -127,6 +126,14 @@ class HTTPInterface:
         self.history_files = HistoryFiles(image_directory, self.audio.directory)
         self.memory_vaults = dict(memory_vaults or {})
         self.devices = HTTPDevices(gateway.store, self.settings.devices, environ)
+        self.device_capabilities = DeviceCapabilities()
+        self.device_service = DeviceService(
+            DeviceToolBindings(
+                self.devices.active, self.device_capabilities, self.history_files.resolve,
+            ),
+            self.devices.notification_targets,
+        )
+        self.connectors = self.device_service.connectors
         self._app: web.Application | None = None
         self._runner: web.AppRunner | None = None
         self._lifecycle_lock = asyncio.Lock()
