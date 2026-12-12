@@ -20,12 +20,12 @@ class _Model:
         yield AssistantMessage("Observed the device state.")
 
 
-@pytest.mark.parametrize("across_days", [False, True], ids=["anchored-run", "continuation"])
-def test_late_perceptions_stay_in_history(tmp_path: Path, across_days: bool) -> None:
+@pytest.mark.parametrize("continuation", [False, True], ids=["anchored-run", "continuation"])
+def test_late_perceptions_stay_in_history(tmp_path: Path, continuation: bool) -> None:
     async def scenario() -> None:
         now = datetime(2026, 12, 8, 12, 0, 0, 654321, tzinfo=UTC)
         anchor = now - timedelta(hours=1)
-        cutoff = now if across_days else anchor
+        cutoff = now if continuation else anchor
         before = cutoff - timedelta(microseconds=1)
         db = tmp_path / "events.sqlite3"
         vault = MemoryVault(tmp_path / "memory", timezone="UTC")
@@ -44,8 +44,11 @@ def test_late_perceptions_stay_in_history(tmp_path: Path, across_days: bool) -> 
             gateway.register_conversation("main", "user")
             gateway.register_conversation("capture", "user")
             source = gateway.perception.connect("origin", conversation_id="main")
-            first = anchor - (timedelta(days=1) if across_days else timedelta(minutes=1))
-            await source.observe("device.state", "first", occurred_at=first)
+            # Only the 121st activity starts a continuation with its own time cutoff.
+            for age in range(120 if continuation else 1, 0, -1):
+                await source.observe(
+                    "device.state", age, occurred_at=anchor - timedelta(seconds=age),
+                )
             await source.observe("device.state", "second", occurred_at=anchor)
             worker = PerceptionWorker(store, {"user": vault}, _Model(), settings, timezone="UTC")
             worked, _ = await worker.process_user("user")

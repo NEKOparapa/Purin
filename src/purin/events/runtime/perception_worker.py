@@ -162,7 +162,6 @@ class PerceptionWorker:
                     user,
                     after_seq=after_seq,
                     through_seq=state.scored_seq,
-                    timezone=self.timezone,
                 )
                 if activities:
                     with repository.track_page(

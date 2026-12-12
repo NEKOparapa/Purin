@@ -26,7 +26,7 @@ def _activities(store: SQLiteStore, *rooms: str | None) -> tuple[IndexedActivity
             occurred_at=NOW + timedelta(seconds=index),
         ))
     _, rows = store.perception_agent.pending_page(
-        "u", after_seq=0, through_seq=len(rooms), timezone="Asia/Shanghai",
+        "u", after_seq=0, through_seq=len(rooms),
     )
     assert len(rows) == len(rooms)
     return rows

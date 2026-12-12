@@ -215,10 +215,9 @@ class PerceptionAgentStore:
         *,
         after_seq: int,
         through_seq: int,
-        timezone: str,
         limit: int = 120,
     ) -> tuple[int, tuple[IndexedActivity, ...]]:
-        """Select a contiguous receipt range and order its perception lines by event time."""
+        """Page by receipt count across dates, then order each page by event time."""
         self._store._ensure_open()
         rows = self._store._connection.execute(
             "SELECT i.seq,i.data,p.perception_line,p.dwell_threshold,p.deduct_short "
@@ -231,15 +230,9 @@ class PerceptionAgentStore:
         if not rows:
             return through_seq, ()
 
-        zone = ZoneInfo(timezone)
-        day = None
         selected: list[IndexedActivity] = []
         for row in rows:
             item = ActivityItem.model_validate_json(row["data"])
-            local_day = item.occurred_at.astimezone(zone).date()
-            if selected and local_day != day:
-                break
-            day = local_day
             selected.append(IndexedActivity(
                 row["seq"], item, row["perception_line"],
                 SHORT_DWELL_SECONDS if row["dwell_threshold"] is None else row["dwell_threshold"],
