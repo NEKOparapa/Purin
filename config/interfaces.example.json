@@ -31,8 +31,7 @@
   },
   "tools": {
     "web": {
-      "enabled": true,
-      "api_key_env": "DEEPSEEK_API_KEY"
+      "enabled": true
     },
     "enabled": [
       "read",

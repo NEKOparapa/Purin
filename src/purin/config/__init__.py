@@ -10,7 +10,6 @@ from purin.config.models import (
     ContextSettings,
     ConversationBindingSettings,
     DeepSeekASRSettings,
-    DeepSeekWebSettings,
     EventSettings,
     HTTPDeviceBinding,
     HTTPDeviceSettings,
@@ -26,6 +25,7 @@ from purin.config.models import (
     PerceptionSettings,
     SubagentSettings,
     ToolsSettings,
+    WebSettings,
 )
 
 __all__ = [
@@ -38,7 +38,6 @@ __all__ = [
     "ContextSettings",
     "ConversationBindingSettings",
     "DeepSeekASRSettings",
-    "DeepSeekWebSettings",
     "EventSettings",
     "HTTPSettings",
     "HTTPDeviceBinding",
@@ -54,6 +53,7 @@ __all__ = [
     "PerceptionSettings",
     "SubagentSettings",
     "ToolsSettings",
+    "WebSettings",
     "load_config",
     "save_config",
 ]

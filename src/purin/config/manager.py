@@ -20,7 +20,6 @@ from purin.config.models import (
     ContextSettings,
     ConversationBindingSettings,
     DeepSeekASRSettings,
-    DeepSeekWebSettings,
     EventSettings,
     HTTPAdminSettings,
     HTTPDeviceSettings,
@@ -34,6 +33,7 @@ from purin.config.models import (
     PerceptionSettings,
     SubagentSettings,
     ToolsSettings,
+    WebSettings,
 )
 
 _FIELD_NAMES = frozenset(
@@ -45,7 +45,6 @@ _FIELD_NAMES = frozenset(
         BackgroundSettings,
         ContextSettings,
         DeepSeekASRSettings,
-        DeepSeekWebSettings,
         EventSettings,
         ImagePerceptionSettings,
         LoggingSettings,
@@ -55,6 +54,7 @@ _FIELD_NAMES = frozenset(
         PerceptionSettings,
         SubagentSettings,
         ToolsSettings,
+        WebSettings,
         ConversationBindingSettings,
         HTTPAdminSettings,
         HTTPDeviceSettings,

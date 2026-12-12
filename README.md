@@ -122,6 +122,8 @@ Purin 采用 [uv](https://docs.astral.sh/uv/) 管理依赖，兼容 OpenAI Respo
 cp config/interfaces.example.json config/settings.json
 ```
 
+联网搜索和网页读取由 [DDGS](https://github.com/deedy5/ddgs) 提供，无需 API Key。默认启用，单次调用超时 45 秒，可通过 `tools.web.enabled` 和 `tools.web.timeout` 调整。搜索词会发送给搜索引擎，网页由后端直接访问。
+
 **2. 安装依赖并启动核心服务**
 
 ```bash

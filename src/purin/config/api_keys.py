@@ -10,16 +10,10 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 
-from purin.config.models import (
-    AppConfig,
-    ConfigError,
-    DeepSeekASRSettings,
-    DeepSeekWebSettings,
-    ModelSettings,
-)
+from purin.config.models import AppConfig, ConfigError, DeepSeekASRSettings, ModelSettings
 from purin.logging.setup import protect_secrets
 
-type _Settings = ModelSettings | DeepSeekASRSettings | DeepSeekWebSettings
+type _Settings = ModelSettings | DeepSeekASRSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,21 +146,6 @@ class APIKeyRegistry:
                     )
                 )
 
-        if config.tools.web.enabled:
-            web = config.tools.web
-            search_key_id = bind("web_search", web)
-            fetch_key_id = bind("web_fetch", web)
-            usages.extend(
-                (
-                    APIKeyUsage(
-                        "网络搜索", "联网工具", f"{web.base_url}/tools/search", search_key_id
-                    ),
-                    APIKeyUsage(
-                        "网页读取", "联网工具", f"{web.base_url}/tools/fetch", fetch_key_id
-                    ),
-                )
-            )
-
         self._calls = tuple(usages)
         self._values: dict[str, str] = self._load()
         protect_secrets(self._values.values())
@@ -188,13 +167,10 @@ class APIKeyRegistry:
         migrated = {
             key: value
             for key, value in saved.items()
-            if key.startswith("slot:") and key != "slot:web"
+            if key.startswith("slot:") and not key.startswith("slot:web")
         }
         for key_id, settings in self._settings.items():
             if key_id in migrated:
-                continue
-            if key_id in ("slot:web_search", "slot:web_fetch") and "slot:web" in saved:
-                migrated[key_id] = saved["slot:web"]
                 continue
             legacy_env = _legacy_env_key(settings)
             if legacy_env and legacy_env in saved:
@@ -225,8 +201,7 @@ class APIKeyRegistry:
 
     def provider(self, slot: str) -> Callable[[], str]:
         """每次发起请求时，从同一注册表获取该项独立的凭据。"""
-        target = "web_search" if slot == "web" and "web" not in self._slot else slot
-        return partial(self._resolve, self._slot[target])
+        return partial(self._resolve, self._slot[slot])
 
     def admin_overview(self) -> tuple[tuple[APIKeyUsage, ...], dict[str, APIKeyDetails]]:
         with self._lock:

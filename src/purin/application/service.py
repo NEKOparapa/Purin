@@ -18,7 +18,7 @@ from purin.agent.tools.devices import DeviceToolBindings
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import create_perception_read_tool
 from purin.agent.tools.registry import create_background_tools, create_conversation_tools
-from purin.agent.tools.web import open_web_tools
+from purin.agent.tools.web import create_web_tools
 from purin.application.agent_architecture import AgentArchitecture
 from purin.application.agents import create_background_manager, create_runner, create_tools
 from purin.application.models import ConversationModel, ModelSet
@@ -76,7 +76,7 @@ class ConversationService:
         self._devices: DeviceToolBindings | None = None
         self._tool_workspace = _path(self.config.tools.cwd, self.base_dir)
         self._holidays = HolidayCalendar(store.holiday_years)
-        self._web_tools: tuple[Tool[Any], ...] = ()
+        self._web_tools = create_web_tools(self.config.tools.web)
         self._backgrounds: dict[str, BackgroundSubagentManager] = {}
         self._stack: AsyncExitStack | None = None
         self._closed = False
@@ -212,21 +212,6 @@ class ConversationService:
                 return
             stack = AsyncExitStack()
             try:
-                web = self.config.tools.web
-                if web.enabled:
-                    search_key = (
-                        self.api_keys.provider("web_search")
-                        if self.api_keys
-                        else web.resolve_api_key
-                    )
-                    fetch_key = (
-                        self.api_keys.provider("web_fetch")
-                        if self.api_keys
-                        else web.resolve_api_key
-                    )
-                    self._web_tools = await stack.enter_async_context(
-                        open_web_tools(web, search_key, fetch_api_key=fetch_key)
-                    )
                 from purin.interfaces.http import HTTPInterface
 
                 perception = self.config.events.perception

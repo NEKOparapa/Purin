@@ -3,25 +3,20 @@ import json
 from pathlib import Path
 
 import pytest
-from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from bs4 import BeautifulSoup
 
-from purin.agent import ToolContext
-from purin.agent.tools.web import WebFetchInput, WebSearchInput, open_web_tools
 from purin.config.api_keys import APIKeyRegistry, subagent_slot
 from purin.config.models import (
     AppConfig,
     AudioPerceptionSettings,
     ConfigError,
-    DeepSeekWebSettings,
     EventSettings,
     HTTPAdminSettings,
     HTTPSettings,
     ImageModelSettings,
     ImagePerceptionSettings,
     InterfacesSettings,
-    MainToolsSettings,
     MemorySettings,
     PerceptionAgentSettings,
     PerceptionSettings,
@@ -34,7 +29,6 @@ from purin.interfaces.http import HTTPInterface
 
 def _sample_config(tmp_path: Path) -> AppConfig:
     return AppConfig(
-        tools=MainToolsSettings(web=DeepSeekWebSettings(enabled=True)),
         subagents=[SubagentSettings(name="researcher")],
         events=EventSettings(
             database_path=str(tmp_path / "events.sqlite3"),
@@ -81,8 +75,6 @@ def test_each_setting_has_independent_api_key_slot(
         "子 Agent · researcher",
         "截图识别",
         "语音转录",
-        "网络搜索",
-        "网页读取",
     ]
     key_ids = [u.key_id for u in usages]
     assert len(key_ids) == len(set(key_ids))
@@ -90,17 +82,15 @@ def test_each_setting_has_independent_api_key_slot(
     # Even though main, perception, memory, and subagent share ARK_API_KEY by default,
     # overriding perception only changes perception and leaves others on ARK_API_KEY.
     registry.update("slot:perception", "sk-perception-only-1111")
-    registry.update("slot:web_search", "sk-search-only-2222")
     registry.update("slot:asr", "sk-asr-only-3333")
 
     assert registry.provider("main")() == "sk-env-ark-0000"
     assert registry.provider("perception")() == "sk-perception-only-1111"
     assert registry.provider("memory")() == "sk-env-ark-0000"
     assert registry.provider(subagent_slot("researcher"))() == "sk-env-ark-0000"
-    assert registry.provider("web_search")() == "sk-search-only-2222"
     assert registry.provider("asr")() == "sk-asr-only-3333"
     with pytest.raises(ConfigError):
-        registry.provider("web_fetch")()
+        registry.provider("vision")()
 
     _, updated_details = registry.admin_overview()
     assert updated_details["slot:perception"].overridden is True
@@ -108,8 +98,8 @@ def test_each_setting_has_independent_api_key_slot(
     assert updated_details["slot:perception"].has_fallback is True
     assert updated_details["slot:main"].overridden is False
     assert updated_details["slot:main"].source == "环境变量"
-    assert updated_details["slot:web_fetch"].configured is False
-    assert updated_details["slot:web_fetch"].source == "待设置"
+    assert updated_details["slot:vision"].configured is False
+    assert updated_details["slot:vision"].source == "待设置"
 
     # Restarting preserves per-slot isolation (setting main does not leak to memory).
     monkeypatch.delenv("ARK_API_KEY", raising=False)
@@ -144,6 +134,9 @@ def test_legacy_saved_keys_migrate_cleanly_to_independent_slots(
             {
                 "env:ARK_API_KEY": "sk-legacy-ark-8888",
                 "env:DEEPSEEK_API_KEY": "sk-legacy-ds-9999",
+                "slot:web": "obsolete",
+                "slot:web_search": "obsolete",
+                "slot:web_fetch": "obsolete",
             }
         ),
         encoding="utf-8",
@@ -152,55 +145,10 @@ def test_legacy_saved_keys_migrate_cleanly_to_independent_slots(
     registry = APIKeyRegistry(cfg, base_dir=tmp_path)
     assert registry.provider("main")() == "sk-legacy-ark-8888"
     assert registry.provider("memory")() == "sk-legacy-ark-8888"
-    assert registry.provider("web_search")() == "sk-legacy-ds-9999"
-    assert registry.provider("web_fetch")() == "sk-legacy-ds-9999"
     assert registry.provider("asr")() == "sk-legacy-ds-9999"
 
-    registry.update("slot:web_fetch", "sk-new-fetch-7777")
-    assert registry.provider("web_search")() == "sk-legacy-ds-9999"
-    assert registry.provider("web_fetch")() == "sk-new-fetch-7777"
-    assert registry.provider("asr")() == "sk-legacy-ds-9999"
-
-
-def test_web_tools_use_separate_search_and_fetch_keys() -> None:
-    seen: dict[str, str] = {}
-
-    async def run() -> None:
-        app = web.Application()
-
-        async def handle_search(request: web.Request) -> web.Response:
-            seen["search"] = request.headers.get("Authorization", "")
-            return web.json_response(
-                {"results": [{"title": "Doc", "url": "https://example.com", "summary": "ok"}]}
-            )
-
-        async def handle_fetch(request: web.Request) -> web.Response:
-            seen["fetch"] = request.headers.get("Authorization", "")
-            return web.json_response({"title": "Doc", "content": "Hello"})
-
-        app.router.add_post("/v1/tools/search", handle_search)
-        app.router.add_post("/v1/tools/fetch", handle_fetch)
-
-        async with TestServer(app) as server:
-            settings = DeepSeekWebSettings(
-                enabled=True, base_url=f"http://127.0.0.1:{server.port}/v1"
-            )
-            async with open_web_tools(
-                settings,
-                lambda: "sk-search-token",
-                fetch_api_key=lambda: "sk-fetch-token",
-            ) as (search_tool, fetch_tool):
-                ctx = ToolContext(call_id="c1", turn=1)
-                r1 = await search_tool.execute(WebSearchInput(query="purin"), ctx)
-                r2 = await fetch_tool.execute(WebFetchInput(url="https://example.com"), ctx)
-                assert not r1.is_error
-                assert not r2.is_error
-
-    asyncio.run(run())
-    assert seen == {
-        "search": "Bearer sk-search-token",
-        "fetch": "Bearer sk-fetch-token",
-    }
+    registry.update("slot:asr", "sk-new-asr-7777")
+    assert all(not key.startswith("slot:web") for key in json.loads(probe._path.read_text()))
 
 
 def test_admin_keys_page_separates_settings_and_updates_independently(
@@ -241,7 +189,7 @@ def test_admin_keys_page_separates_settings_and_updates_independently(
                 soup = BeautifulSoup(await resp.text(), "html.parser")
 
             items = soup.select(".credential-item")
-            assert len(items) == 8
+            assert len(items) == 6
             titles = [item.select_one("h3").get_text(strip=True) for item in items]
             assert titles == [
                 "主 Agent",
@@ -250,32 +198,28 @@ def test_admin_keys_page_separates_settings_and_updates_independently(
                 "子 Agent · researcher",
                 "截图识别",
                 "语音转录",
-                "网络搜索",
-                "网页读取",
             ]
             csrf = soup.select_one('input[name="csrf"]')["value"]
 
-            # Update only 网络搜索; 网页读取 and 语音转录 remain待配置.
+            # Override only the vision key.
             async with client.post(
                 "/admin/keys",
                 headers={**headers, "Origin": origin, "HX-Request": "true"},
                 data={
                     "csrf": csrf,
-                    "key_id": "slot:web_search",
+                    "key_id": "slot:vision",
                     "operation": "update",
-                    "api_key": "sk-independent-search-5678",
+                    "api_key": "sk-independent-vision-5678",
                 },
             ) as update_resp:
                 assert update_resp.status == 200
                 updated = BeautifulSoup(await update_resp.text(), "html.parser")
 
-            search_card = updated.select_one("#setting-slot-web_search")
-            fetch_card = updated.select_one("#setting-slot-web_fetch")
+            vision_card = updated.select_one("#setting-slot-vision")
             asr_card = updated.select_one("#setting-slot-asr")
-            assert "已配置" in search_card.get_text()
-            assert "••••5678" in search_card.get_text()
-            assert "独立密钥" in search_card.get_text()
-            assert "待配置" in fetch_card.get_text()
+            assert "已配置" in vision_card.get_text()
+            assert "••••5678" in vision_card.get_text()
+            assert "独立密钥" in vision_card.get_text()
             assert "待配置" in asr_card.get_text()
 
             # Invalid API key with whitespace returns 400 on that item only.
@@ -284,28 +228,28 @@ def test_admin_keys_page_separates_settings_and_updates_independently(
                 headers={**headers, "Origin": origin, "HX-Request": "true"},
                 data={
                     "csrf": csrf,
-                    "key_id": "slot:web_fetch",
+                    "key_id": "slot:asr",
                     "operation": "update",
                     "api_key": "bad key",
                 },
             ) as bad_resp:
                 assert bad_resp.status == 400
                 bad_html = BeautifulSoup(await bad_resp.text(), "html.parser")
-                assert "密钥格式无效" in bad_html.select_one("#setting-slot-web_fetch").get_text()
+                assert "密钥格式无效" in bad_html.select_one("#setting-slot-asr").get_text()
 
-            # Clear 网络搜索 independent key.
+            # Clear the override.
             async with client.post(
                 "/admin/keys",
                 headers={**headers, "Origin": origin, "HX-Request": "true"},
                 data={
                     "csrf": csrf,
-                    "key_id": "slot:web_search",
+                    "key_id": "slot:vision",
                     "operation": "clear",
                 },
             ) as clear_resp:
                 assert clear_resp.status == 200
                 cleared = BeautifulSoup(await clear_resp.text(), "html.parser")
-                assert "待配置" in cleared.select_one("#setting-slot-web_search").get_text()
+                assert "待配置" in cleared.select_one("#setting-slot-vision").get_text()
 
     with SQLiteStore(records_storage_path=tmp_path / "records") as store:
         asyncio.run(check(store))
