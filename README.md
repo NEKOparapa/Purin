@@ -124,6 +124,8 @@ cp config/interfaces.example.json config/settings.json
 
 联网搜索和网页读取由 [DDGS](https://github.com/deedy5/ddgs) 提供，无需 API Key。默认启用，单次调用超时 45 秒，可通过 `tools.web.enabled` 和 `tools.web.timeout` 调整。搜索词会发送给搜索引擎，网页由后端直接访问。
 
+`tools.web.search_backend` 默认为 `"default"`，使用多个搜索源。若服务器无法访问这些搜索源，可设为 `"yandex"`，仅通过 DDGS 内置的 Yandex 引擎搜索。
+
 **2. 安装依赖并启动核心服务**
 
 ```bash

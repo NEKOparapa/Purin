@@ -168,6 +168,7 @@ class ToolsSettings(_Settings):
 class WebSettings(_Settings):
     enabled: bool = True
     timeout: PositiveNumber = 45
+    search_backend: Literal["default", "yandex"] = "default"
 
     @model_validator(mode="before")
     @classmethod

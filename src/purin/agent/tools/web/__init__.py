@@ -48,14 +48,24 @@ class WebFetchInput(BaseModel):
         return value
 
 
-def _search(args: WebSearchInput, timeout: int) -> list[dict[str, str]]:
-    # DDGS 9.16's Brave backend can return only relative /go/v1/ links.
-    results = DDGS(timeout=timeout).text(
-        args.query,
-        max_results=args.count,
-        region="cn-zh" if re.search(r"[\u4e00-\u9fff]", args.query) else "us-en",
-        backend="yahoo,duckduckgo,startpage,mojeek,wikipedia",
-    )
+def _search(args: WebSearchInput, settings: WebSettings) -> list[dict[str, str]]:
+    timeout = ceil(settings.timeout)
+    if settings.search_backend == "yandex":
+        # DDGS 9.16 ships Yandex but excludes it from its automatic engine registry.
+        from ddgs.engines.yandex import Yandex
+
+        rows = Yandex(timeout=timeout).search(args.query)
+        if rows is None:
+            raise DDGSException("Yandex search unavailable")
+        results = [vars(row) for row in rows]
+    else:
+        # DDGS 9.16's Brave backend can return only relative /go/v1/ links.
+        results = DDGS(timeout=timeout).text(
+            args.query,
+            max_results=args.count,
+            region="cn-zh" if re.search(r"[\u4e00-\u9fff]", args.query) else "us-en",
+            backend="yahoo,duckduckgo,startpage,mojeek,wikipedia",
+        )
     sources = []
     for item in results:
         if not isinstance(item, dict):
@@ -92,7 +102,7 @@ def create_web_tools(settings: WebSettings) -> tuple[Tool[Any], ...]:
         sources: list[dict[str, str]] = []
         try:
             async with asyncio.timeout(settings.timeout):
-                sources = await asyncio.to_thread(_search, args, timeout)
+                sources = await asyncio.to_thread(_search, args, settings)
                 if args.need_content:
                     await asyncio.gather(*(add_content(source) for source in sources[:3]))
         except (TimeoutError, TimeoutException):

@@ -4,7 +4,9 @@ import threading
 
 import pytest
 from ddgs.ddgs import DDGS
+from ddgs.engines.yandex import Yandex
 from ddgs.exceptions import DDGSException, TimeoutException
+from ddgs.results import TextResult
 from pydantic import ValidationError
 
 from purin.agent import ToolContext
@@ -18,10 +20,31 @@ URL = "https://example.org/"
 def test_web_configuration() -> None:
     legacy = {"api_key": "old", "base_url": URL, "api_key_env": "OLD_KEY", "timeout": 3}
     web = AppConfig.model_validate({"tools": {"web": legacy}}).tools.web
-    assert web.model_dump() == {"enabled": True, "timeout": 3}
+    assert web.model_dump() == {"enabled": True, "timeout": 3, "search_backend": "default"}
     assert create_web_tools(WebSettings(enabled=False)) == ()
     with pytest.raises(ValidationError):
         WebSettings.model_validate({"timout": 3})
+    with pytest.raises(ValidationError):
+        WebSettings.model_validate({"search_backend": "unknown"})
+
+
+def test_yandex_search_uses_only_selected_ddgs_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    def search(self, query):
+        assert query == "文档"
+        assert threading.current_thread() is not threading.main_thread()
+        return [TextResult("文档", URL, "摘要"), TextResult("其他", URL + "2", "更多")]
+
+    monkeypatch.setattr(DDGS, "text", lambda *a, **kw: pytest.fail("unexpected other engines"))
+    monkeypatch.setattr(Yandex, "search", search)
+    tool, _ = create_web_tools(WebSettings(search_backend="yandex"))
+    args = WebSearchInput(query="文档", count=1)
+    result = asyncio.run(tool.execute(args, CTX))
+    assert json.loads(result.content)["results"] == [
+        {"title": "文档", "url": URL, "summary": "摘要"}
+    ]
+
+    monkeypatch.setattr(Yandex, "search", lambda *a: None)
+    assert asyncio.run(tool.execute(args, CTX)).is_error
 
 
 def test_search_and_fetch_without_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
