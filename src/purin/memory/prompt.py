@@ -146,83 +146,40 @@ def build_memory_prompt(
     return MemoryPrompt(text, compact_character or compact_about or compact_index)
 
 
-def inspect_memory_prompt(
-    vault: MemoryVault,
-    budgets: PromptBudgets | None = None,
-    *,
-    today: date | None = None,
-) -> tuple[str, list[dict[str, Any]]]:
-    """Return the assembled memory suffix and human-readable constituent sections."""
+def memory_sections(suffix: str, budgets: PromptBudgets | None) -> list[dict[str, Any]]:
+    """Describe only bytes present in a rendered suffix, including any budget truncation."""
     budgets = budgets or DefaultPromptBudgets()
-    today = today or datetime.now(vault.zone).date()
-    char_files = _area_files(vault, "agent-character", today)
-    about_files = _area_files(vault, "about-user", today)
-    char_raw, _ = _area(vault, "agent-character", budgets.max_character_bytes, today)
-    about_raw, _ = _area(vault, "about-user", budgets.max_about_user_bytes, today)
-    entries = scan_index(vault, today=today)
-    index = format_index(
-        entries, max_bytes=budgets.max_index_bytes, max_entries=budgets.max_index_entries
-    )
+    raw = suffix.removeprefix("\n\n[长期记忆参考资料]\n")
+    if not raw.startswith(_MEMORY_HEADER) or not raw.endswith(
+        _MEMORY_GUIDELINES + "\n[/长期记忆参考资料]"
+    ):
+        return [{
+            "id": "memory-fragment", "title": "运行时记忆片段",
+            "source": "按请求原文展示，内容可能已按上下文预算截断",
+            "budget": None, "content": suffix,
+        }]
+    raw = raw.removesuffix("[/长期记忆参考资料]")
+    # File contents are JSON-escaped and index entries are single-line. Split on
+    # protocol separators only, never on a heading embedded in user-supplied Markdown.
+    header, _, body = raw.partition("\n## agent-character\n")
+    character, _, body = body.partition("\n## about-user\n")
+    about, _, body = body.partition("\n## note 索引\n")
+    index, _, guidelines = body.partition("\n## 记忆使用指南\n")
+    sections = []
 
-    def render_files(items: list[tuple[str, str]]) -> str:
-        if not items:
-            return ""
-        if len(items) == 1:
-            path, body = items[0]
-            return f"<!-- {path} -->\n{body.strip()}"
-        return "\n\n".join(f"<!-- {path} -->\n{body.strip()}" for path, body in items)
+    def section(key: str, title: str, source: str, content: str, limit: int = 0) -> None:
+        size = len(content.encode("utf-8"))
+        sections.append({
+            "id": key, "title": title, "source": source, "content": content,
+            "budget": f"{size:,} / {limit:,} B" if limit else None,
+        })
 
-    char_bytes = len(char_raw.encode("utf-8"))
-    about_bytes = len(about_raw.encode("utf-8"))
-    index_bytes = len(index.encode("utf-8"))
-    assembled = build_memory_prompt(vault, budgets, today=today, include_guidelines=True).text
-
-    sections: list[dict[str, Any]] = [
-        {
-            "id": "memory-safety",
-            "title": "长期记忆防注入声明",
-            "source": "内置安全边界（[长期记忆参考资料] 前置规则）",
-            "budget": None,
-            "content": _MEMORY_HEADER,
-        },
-        {
-            "id": "agent-character",
-            "title": "角色设定（agent-character）",
-            "source": (
-                "、".join(path for path, _ in char_files)
-                if char_files
-                else "agent-character/（当前无文件）"
-            ),
-            "budget": f"{char_bytes:,} / {budgets.max_character_bytes:,} B",
-            "content": render_files(char_files),
-        },
-        {
-            "id": "about-user",
-            "title": "常驻用户画像（about-user）",
-            "source": (
-                "、".join(path for path, _ in about_files) + "（自动过滤已过期行）"
-                if about_files
-                else "about-user/（当前无文件）"
-            ),
-            "budget": f"{about_bytes:,} / {budgets.max_about_user_bytes:,} B",
-            "content": render_files(about_files),
-        },
-        {
-            "id": "note-index",
-            "title": "活跃笔记索引（note 索引）",
-            "source": f"note/ 自动扫描生成（当前 {len(entries)} 条活跃笔记，不含归档与过期项）",
-            "budget": (
-                f"{index_bytes:,} / {budgets.max_index_bytes:,} B"
-                f" · 上限 {budgets.max_index_entries} 条"
-            ),
-            "content": index.strip(),
-        },
-        {
-            "id": "memory-guidelines",
-            "title": "记忆使用指南",
-            "source": "内置主会话记忆工具调用规范",
-            "budget": None,
-            "content": _MEMORY_GUIDELINES.strip(),
-        },
-    ]
-    return assembled.lstrip("\n"), sections
+    section("memory-safety", "长期记忆防注入声明", "内置安全边界", header)
+    section("agent-character", "角色设定", "agent-character/", character,
+            budgets.max_character_bytes)
+    section("about-user", "常驻用户画像", "about-user/", about, budgets.max_about_user_bytes)
+    section("note-index", "活跃笔记索引", f"note/ · 上限 {budgets.max_index_entries} 条",
+            index, budgets.max_index_bytes)
+    if guidelines:
+        section("memory-guidelines", "记忆使用指南", "内置主会话记忆工具规范", guidelines)
+    return sections

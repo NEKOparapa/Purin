@@ -30,6 +30,15 @@ export interface AgentPromptSection {
   content: string
 }
 
+export interface RequestSummary {
+  id: string
+  at: string
+  run_id: string | null
+  conversation: string | null
+  user: string | null
+  turn: number
+}
+
 export interface Agent {
   id: string
   name: string
@@ -40,6 +49,9 @@ export interface Agent {
   model_api: string
   model_source: string
   system_prompt: string
+  configured_prompt: string
+  request: RequestSummary | null
+  requests: RequestSummary[]
   assembled_prompt: string
   prompt_sections: AgentPromptSection[]
   tools: { name: string; description: string; parameters: Record<string, unknown> }[]
@@ -57,12 +69,41 @@ export interface Agent {
 
 interface Snapshot {
   agents: Agent[]
+  conversations: string[]
+  default_conversation: string | null
   observed_at: string
   revision: string
 }
 
-interface Activity extends Omit<Snapshot, 'agents'> {
+interface Activity extends Pick<Snapshot, 'observed_at' | 'revision'> {
   agents: Pick<Agent, 'id' | 'runtime'>[]
+}
+
+type Inspection = Pick<Agent, 'system_prompt' | 'assembled_prompt' | 'prompt_sections' |
+  'tools' | 'source' | 'request'>
+
+export function useInspection(role: string, query: string, revision: string) {
+  const [result, setResult] = useState<{key: string; data?: Inspection; error?: string}>()
+  const key = role + '?' + query
+  useEffect(() => {
+    if (!query) return
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 15000)
+    let disposed = false
+    const params = query === 'preview' ? '' : '&' + query
+    read<Inspection>('inspect?role=' + encodeURIComponent(role) + params, controller.signal)
+      .then(data => { if (!disposed) setResult({ key, data }) })
+      .catch(() => {
+        if (!disposed) setResult({ key, error: '无法读取所选内容，快照可能已过期，请重新选择。' })
+      })
+      .finally(() => window.clearTimeout(timeout))
+    return () => {
+      disposed = true
+      window.clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [role, query, key, revision])
+  return result?.key === key ? result : undefined
 }
 
 async function read<T>(resource: string, signal: AbortSignal): Promise<T> {
@@ -136,5 +177,8 @@ export function useAgentSnapshot() {
     }
   }, [revision])
 
-  return { snapshot, error, refresh: () => setRevision(n => n + 1) }
+  return { snapshot, error, refresh: () => {
+    latest.current = null
+    setRevision(n => n + 1)
+  } }
 }

@@ -110,6 +110,9 @@ def test_repeated_inputs_keep_revision_and_bounded_event_history() -> None:
             await runner.run("one batch", record_history=False)
         assert monitor.input_revision("memory") == 1
         assert monitor.last_input("memory") == ("", [])
+        requests = monitor.requests("memory")
+        assert len(requests) == len({r.id for r in requests}) == 8
+        assert "one batch" not in str(requests)
         events = monitor.snapshot("memory")["events"]
         assert len(events) == 32
         assert events[0]["status"] == "completed"

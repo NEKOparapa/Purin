@@ -20,6 +20,7 @@ from purin.events.storage.profiles import ProfileInput, ProfileStatus
 from purin.events.storage.repositories.memory import MemorySchedule
 from purin.events.storage.repositories.records import RecordItem
 from purin.events.storage.sqlite import SQLiteStore
+from purin.logging import log_context
 from purin.memory import MemoryVault
 
 if TYPE_CHECKING:
@@ -84,7 +85,7 @@ class MemoryWorker:
             user, "memory", channel, batch_key=batch_key, owner_id=owner_id,
             start_progress=start_progress,
             commit_progress=commit_progress,
-        ) as run:
+        ) as run, log_context(user_id=user, conversation_id=room):
             tools, receipts = prepare_background_tools(run, user, room, self.tool_factory)
             if diaries is not None and diaries.pages:
                 tools = (*tools, diaries.tool())

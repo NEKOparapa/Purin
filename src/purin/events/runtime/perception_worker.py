@@ -15,6 +15,7 @@ from purin.events.runtime.perception_agent import PerceptionAgentRunner, Percept
 from purin.events.storage.repositories.agent_runs import AgentRun
 from purin.events.storage.repositories.perception_agent import IndexedActivity
 from purin.events.storage.sqlite import SQLiteStore
+from purin.logging import log_context
 from purin.memory import MemoryVault
 
 if TYPE_CHECKING:
@@ -166,19 +167,20 @@ class PerceptionWorker:
                                 self.store, user, self.timezone, on_result=model.stage_tool_result
                             ),
                         )
-                        await agent.run(
-                            activities,
-                            now=self.store.now_utc(),
-                            run_id=run.tool_run_id,
-                            tools=tools,
-                            tool_receipts=receipts,
-                            on_batch_input=model.stage_batch,
-                            record_message=run.append,
-                            record_input=run.append,
-                            activity=self.activity,
-                            stage_publication=run.stage_perception_publication,
-                            validate_run=run.require_owner,
-                        )
+                        with log_context(user_id=user, conversation_id=room):
+                            await agent.run(
+                                activities,
+                                now=self.store.now_utc(),
+                                run_id=run.tool_run_id,
+                                tools=tools,
+                                tool_receipts=receipts,
+                                on_batch_input=model.stage_batch,
+                                record_message=run.append,
+                                record_input=run.append,
+                                activity=self.activity,
+                                stage_publication=run.stage_perception_publication,
+                                validate_run=run.require_owner,
+                            )
                     await self._publish_pending(user, owner_id)
                     worked = True
                 else:

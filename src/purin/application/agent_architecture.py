@@ -10,6 +10,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from purin.agent import Tool
+from purin.agent.core.activity import RequestInput
 from purin.agent.tools import DEFAULT_DYNAMIC_SUBAGENT_PROMPT
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import create_perception_read_tool
@@ -18,9 +19,9 @@ from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
 from purin.memory.frontmatter import daily_reference
-from purin.memory.prompt import inspect_memory_prompt
+from purin.memory.prompt import build_memory_prompt, memory_sections
 from purin.memory.security import SHARED_BLACKBOARD_PATH, MemoryActor, redact
-from purin.memory.vault import FileStamp, MemoryVault
+from purin.memory.vault import FileStamp
 
 if TYPE_CHECKING:
     from purin.application.service import ConversationService
@@ -42,7 +43,7 @@ class AgentArchitecture:
     def __init__(self, service: "ConversationService") -> None:
         self.service = service
         self._generation = uuid4().hex
-        self._stamps: dict[str, FileStamp] | None = None
+        self._stamps: dict[str, dict[str, FileStamp] | None] = {}
         self._external_revision = 0
         self._check_after = 0.0
         self._check_lock = asyncio.Lock()
@@ -107,38 +108,75 @@ class AgentArchitecture:
         activity = self.service.agent_activity
         scope = store.first_conversation_scope()
         # The account-only tool factory varies with the rooms available to its user.
-        user = next(iter(self.service.scheduler.memory_vaults), None)
-        rooms = store.user_conversation_ids(user) if user is not None else ()
-        owner = scope[0] if scope else user
-        vault = self.service.scheduler.memory_vaults.get(owner) if owner else None
-        if vault is not None:
-            await self._check_files(vault, force=details)
-        revisions = tuple(activity.input_revision(role.id) for role in self.roles)
+        vaults = self.service.scheduler.memory_vaults
+        user = scope[0] if scope else next(iter(vaults), None)
+        if vaults:
+            await self._check_files(force=details)
+        requests = {role.id: activity.requests(role.id) for role in self.roles}
+        revisions = tuple(items[0].id if items else None for items in requests.values())
+        scopes = store.conversation_scopes()
         today = store.now_utc().astimezone(ZoneInfo(store.timezone)).date()
-        vault_fp = (vault.revision if vault else None, self._external_revision, today)
+        vault_fp = (tuple(v.revision for v in vaults.values()), self._external_revision, today)
         revision = sha256(
-            repr((self._generation, scope, rooms, revisions, vault_fp)).encode()
+            repr((self._generation, scope, scopes, revisions, vault_fp)).encode()
         ).hexdigest()
         agents = []
         for role in self.roles:
-            row = {"id": role.id, "runtime": activity.snapshot(role.id)}
+            row: dict[str, Any] = {"id": role.id, "runtime": activity.snapshot(role.id)}
             if details:
-                row.update(await self._detail(role, scope, user))
+                history = requests[role.id]
+                row.update(await self._detail(role, scope, user, history[0] if history else None))
+                row["requests"] = [item.summary() for item in history]
+                row["configured_prompt"] = role.system_prompt
+                if role.kind == "main":
+                    row["blackboard"] = await asyncio.to_thread(
+                        self._blackboard_detail, scope, user
+                    )
+                else:
+                    row["blackboard"] = None
             agents.append(row)
-        return {"observed_at": store.now_utc().isoformat(), "revision": revision, "agents": agents}
+        result: dict[str, Any] = {
+            "observed_at": store.now_utc().isoformat(), "revision": revision, "agents": agents,
+        }
+        if details:
+            result["conversations"] = [room for _, room in scopes]
+            result["default_conversation"] = scope[1] if scope else None
+        return result
 
-    async def _check_files(self, vault: MemoryVault, *, force: bool) -> None:
+    async def inspect(
+        self, role_id: str, *, request_id: str | None, conversation: str | None,
+    ) -> dict[str, Any]:
+        role = next((item for item in self.roles if item.id == role_id), None)
+        if role is None:
+            raise LookupError("Unknown role")
+        if request_id is not None:
+            requests = self.service.agent_activity.requests(role.id)
+            captured = next((item for item in requests if item.id == request_id), None)
+            if captured is None:
+                raise LookupError("Request no longer available")
+            return await self._detail(role, None, None, captured)
+        store = self.service.gateway.store
+        scope = store.first_conversation_scope()
+        if conversation is not None:
+            scope = next((s for s in store.conversation_scopes() if s[1] == conversation), None)
+            if scope is None:
+                raise LookupError("Unknown conversation")
+        user = scope[0] if scope else next(iter(self.service.scheduler.memory_vaults), None)
+        return await self._detail(role, scope, user, None)
+
+    async def _check_files(self, *, force: bool) -> None:
         # Writes bump vault.revision immediately. Reconcile hand edits occasionally off-loop.
         async with self._check_lock:
             if not force and monotonic() < self._check_after:
                 return
-            try:
-                stamps = await asyncio.to_thread(vault.file_stamps)
-            except (OSError, ValueError):
-                stamps = None
-            if self._stamps != stamps:
-                self._stamps = stamps
-                self._external_revision += 1
+            for user, vault in self.service.scheduler.memory_vaults.items():
+                try:
+                    stamps = await asyncio.to_thread(vault.file_stamps)
+                except (OSError, ValueError):
+                    stamps = None
+                if self._stamps.get(user) != stamps:
+                    self._stamps[user] = stamps
+                    self._external_revision += 1
             self._check_after = monotonic() + 15
 
     def _blackboard_detail(
@@ -182,33 +220,35 @@ class AgentArchitecture:
     ) -> tuple[str, list[dict[str, Any]]]:
         store = self.service.gateway.store
         cfg = self.service.config
+        if actual_prompt is not None and not actual_prompt.startswith(role.system_prompt):
+            return actual_prompt, [{
+                "id": "request", "title": "实际系统提示词", "source": "请求快照",
+                "budget": None, "content": actual_prompt,
+            }]
         if role.kind == "main":
-            base = cfg.agent.system_prompt
-            sections: list[dict[str, Any]] = [
-                {
-                    "id": "base",
-                    "title": "基础系统指令",
-                    "source": "配置项 agent.system_prompt",
-                    "budget": None,
-                    "content": base,
-                }
-            ]
-            user = scope[0] if scope else vault_user
-            vault = self.service.scheduler.memory_vaults.get(user) if user is not None else None
-            if vault is not None:
-                tz = ZoneInfo(store.timezone)
-                today = store.now_utc().astimezone(tz).date()
-                suffix, mem_sections = inspect_memory_prompt(
-                    vault, self.service.scheduler.memory_prompt_budgets, today=today
-                )
-                sections.extend(mem_sections)
-                assembled = (
-                    actual_prompt
-                    if actual_prompt is not None
-                    else "\n\n".join(filter(None, (base, suffix)))
-                )
+            base = role.system_prompt
+            sections: list[dict[str, Any]] = [{
+                "id": "base", "title": "基础系统指令", "source": "agent.system_prompt",
+                "budget": None, "content": base,
+            }]
+            if actual_prompt is not None:
+                # Do not rebuild old requests from the current vault, even after compaction.
+                suffix = actual_prompt[len(base):]
+                if base:
+                    suffix = suffix.removeprefix("\n\n")
+                assembled = actual_prompt
             else:
-                assembled = actual_prompt if actual_prompt is not None else base
+                vault = self.service.scheduler.memory_vaults.get(vault_user) if vault_user else None
+                suffix = ""
+                if vault is not None:
+                    today = store.now_utc().astimezone(ZoneInfo(store.timezone)).date()
+                    suffix = build_memory_prompt(
+                        vault, self.service.scheduler.memory_prompt_budgets, today=today
+                    ).text
+                assembled = "\n\n".join(filter(None, (base, suffix)))
+            if suffix:
+                budgets = self.service.scheduler.memory_prompt_budgets
+                sections.extend(memory_sections(suffix, budgets))
             return assembled, sections
 
         if role.kind == "memory":
@@ -228,7 +268,7 @@ class AgentArchitecture:
                     {
                         "id": "runtime-channel",
                         "title": "运行时日期与来源规则",
-                        "source": "最近一次运行按触发渠道动态追加",
+                        "source": "该请求按触发渠道动态追加",
                         "budget": None,
                         "content": runtime_tail,
                     }
@@ -237,7 +277,7 @@ class AgentArchitecture:
             tz = ZoneInfo(store.timezone)
             today = store.now_utc().astimezone(tz).date()
             preview_tail = (
-                f"当前本地日期：{today}\n来源：maintenance（定时维护示例）\n{_MAINTENANCE.strip()}"
+                f"当前本地日期：{today}\n来源：maintenance\n{_MAINTENANCE}"
             )
             sections.append(
                 {
@@ -264,7 +304,7 @@ class AgentArchitecture:
             ]
             user = scope[0] if scope else vault_user
             vault = self.service.scheduler.memory_vaults.get(user) if user is not None else None
-            if vault is not None:
+            if actual_prompt is None and vault is not None:
                 tz = ZoneInfo(store.timezone)
                 today = store.now_utc().astimezone(tz).date()
                 daily_path = f"note/daily/{today.isoformat()}.md"
@@ -281,14 +321,14 @@ class AgentArchitecture:
                     [
                         {
                             "id": "continuity-blackboard",
-                            "title": "跨轮延续快照：当前共享黑板",
+                            "title": "输入预览 · 当前共享黑板",
                             "source": f"{SHARED_BLACKBOARD_PATH}（每次唤醒随本批感知输入一同注入）",
                             "budget": f"{len(bb_body):,} / {max_chars:,} 字",
                             "content": bb_body,
                         },
                         {
                             "id": "continuity-daily",
-                            "title": "跨轮延续快照：今日活动记录",
+                            "title": "输入预览 · 今日活动记录",
                             "source": f"{daily_path}（每次唤醒随本批感知输入一同注入）",
                             "budget": None,
                             "content": daily_body,
@@ -314,7 +354,7 @@ class AgentArchitecture:
                     {
                         "id": "dynamic-role",
                         "title": "主 Agent 动态赋予的角色与指令",
-                        "source": "最近一次调用 subagent_control 时传入的 agent / system_prompt",
+                        "source": "该请求的委派角色和指令",
                         "budget": None,
                         "content": dynamic_tail,
                     }
@@ -351,14 +391,14 @@ class AgentArchitecture:
         role: _Role,
         scope: tuple[str, str] | None,
         vault_user: str | None,
+        actual: RequestInput | None,
     ) -> dict[str, Any]:
-        actual = self.service.agent_activity.last_input(role.id)
         prompt = role.system_prompt
         actual_prompt: str | None = None
         if actual is not None:
-            prompt, tools = actual
-            actual_prompt = prompt
-            source = "最近一次模型请求实际使用的内容（跨账号和会话取最新一次）。"
+            actual_prompt = prompt = actual.prompt
+            tools = [asdict(tool) for tool in actual.tools]
+            source = "该轮模型请求使用的系统提示词和工具定义。"
         else:
             try:
                 bound, source = self._preview(role, scope, vault_user)
@@ -385,9 +425,7 @@ class AgentArchitecture:
             "prompt_sections": prompt_sections,
             "tools": tools,
             "source": source,
-            "blackboard": await asyncio.to_thread(self._blackboard_detail, scope, vault_user)
-            if role.kind == "main"
-            else None,
+            "request": actual.summary() if actual else None,
         }
 
     def _preview(
@@ -433,8 +471,8 @@ class AgentArchitecture:
             )
         )
         if worker.tool_factory is not None:
-            tools.extend(worker.tool_factory(vault_user, None))
-        source = f"显示内置提示词及账号 {vault_user} 未指定来源会话时的工具。"
+            tools.extend(worker.tool_factory(vault_user, scope[1] if scope else None))
+        source = f"显示内置提示词及账号 {vault_user} 的工具。"
         if role.kind == "memory":
-            source += "实际运行时按来源渠道动态追加整理规则。"
+            source += "此处以定时维护为例，实际规则由触发渠道决定。"
         return tools, source

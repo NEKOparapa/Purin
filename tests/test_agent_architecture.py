@@ -12,10 +12,16 @@ from purin.application.service import ConversationService
 from purin.config.models import AppConfig
 from purin.events.core import Device
 from purin.events.storage.sqlite import SQLiteStore
+from purin.memory import build_memory_prompt
+from purin.memory.prompt import memory_sections
 
 
 class EchoModel:
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
     async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
+        self.prompts.append(context.system_prompt)
         yield AssistantMessage(text="ok")
 
 
@@ -125,9 +131,8 @@ def test_admin_agent_snapshot(
                         "note-index",
                         "memory-guidelines",
                     ]
-                    assert rows["main"]["assembled_prompt"].startswith(
-                        "main base\n\n[长期记忆参考资料]"
-                    )
+                    suffix = build_memory_prompt(service.scheduler.memory_vaults["local"]).text
+                    assert rows["main"]["assembled_prompt"] == "main base\n\n" + suffix
                     assert len(rows["memory"]["prompt_sections"]) == 2
                     assert [s["id"] for s in rows["perception"]["prompt_sections"]] == [
                         "base",
@@ -181,6 +186,25 @@ def test_admin_agent_snapshot(
                     actual = await response.json()
                 assert actual["revision"] != scoped["revision"]
                 main = actual["agents"][0]
+                assert main["request"]["run_id"] == receipt.job_id
+                assert main["request"]["conversation"] == "room"
+                assert main["request"]["user"] == "local"
+                assert main["assembled_prompt"] == rows["main"]["assembled_prompt"]
+                assert main["assembled_prompt"] in model.prompts
+                assert main["prompt_sections"] == rows["main"]["prompt_sections"]
+                assert main["configured_prompt"] == "main base"
+                inspect = f"{base}/agents/inspect?role=main"
+                pinned = inspect + "&request_id=" + main["request"]["id"]
+                async with client.get(pinned, headers=trusted, allow_redirects=False) as resp:
+                    assert resp.status == 303
+                for path, status in [
+                    (pinned + "&conversation=room", 400),
+                    (inspect + "&request_id=unknown", 404),
+                    (inspect + "&conversation=missing", 404),
+                    (inspect + "&role=memory", 400),
+                ]:
+                    async with client.get(path, headers=headers) as resp:
+                        assert resp.status == status
                 if with_vault:
                     assert main["system_prompt"].startswith("main base\n\n")
                     vault = service.scheduler.memory_vaults["local"]
@@ -206,6 +230,33 @@ def test_admin_agent_snapshot(
                     with patch("purin.application.agent_architecture.monotonic", return_value=1e12):
                         async with client.get(f"{base}/agents/activity", headers=headers) as resp:
                             assert (await resp.json())["revision"] != with_board["revision"]
+                    async with client.get(inspect + "&conversation=room", headers=headers) as resp:
+                        preview = await resp.json()
+                    assert preview["request"] is None
+                    assert "manual.md" in preview["assembled_prompt"]
+                    assert "manual.md" in str(preview["prompt_sections"])
+                    async with client.get(f"{base}/agents/snapshot", headers=headers) as resp:
+                        unchanged = (await resp.json())["agents"][0]
+                    assert unchanged["prompt_sections"] == main["prompt_sections"]
+                    assert unchanged["assembled_prompt"] == main["assembled_prompt"]
+                    store.register_conversation("second", "local")
+                    second = await service.gateway.conversation.connect("phone", "second").send(
+                        "another private chat"
+                    )
+                    assert second.job_id
+                    async with asyncio.timeout(5):
+                        await service.scheduler.wait(second.job_id)
+                    async with client.get(f"{base}/agents/snapshot", headers=headers) as resp:
+                        latest = (await resp.json())["agents"][0]
+                    assert latest["request"]["conversation"] == "second"
+                    assert latest["assembled_prompt"] == preview["assembled_prompt"]
+                    assert latest["prompt_sections"] == preview["prompt_sections"]
+                    async with client.get(pinned, headers=headers) as resp:
+                        saved = await resp.json()
+                    assert saved["request"] == main["request"]
+                    assert saved["prompt_sections"] == main["prompt_sections"]
+                    assert saved["assembled_prompt"] == main["assembled_prompt"]
+                    assert "private chat" not in str(saved)
                 else:
                     assert main["system_prompt"] == "main base"
                 assert main["runtime"]["phase"] == "idle"
@@ -214,3 +265,9 @@ def test_admin_agent_snapshot(
                 assert {t["name"] for t in main["tools"]} == descriptors.keys()
 
     asyncio.run(run())
+
+
+def test_partial_memory_is_shown_verbatim() -> None:
+    suffix = "\n\n[长期记忆参考资料]\n部分内容\n[截断]\n[/长期记忆参考资料]"
+    sections = memory_sections(suffix, None)
+    assert [item["content"] for item in sections] == [suffix]

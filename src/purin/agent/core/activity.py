@@ -8,8 +8,10 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
+from uuid import uuid4
 
 from purin.agent.core.types import AgentContext, RunStatus, ToolDefinition
+from purin.logging import get_log_context
 
 
 @dataclass(slots=True)
@@ -29,13 +31,32 @@ class _Event:
     prompt_chars: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class RequestInput:
+    id: str
+    at: str
+    run_id: str | None
+    conversation: str | None
+    user: str | None
+    turn: int
+    prompt: str
+    tools: tuple[ToolDefinition, ...]
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "id": self.id, "at": self.at, "turn": self.turn, "run_id": self.run_id,
+            "conversation": self.conversation, "user": self.user,
+        }
+
+
 @dataclass(slots=True)
 class RoleActivity:
     """All writes and snapshot reads happen on the service event loop."""
 
     _active: dict[object, _Run] = field(default_factory=dict)
     _events: deque[_Event] = field(default_factory=lambda: deque(maxlen=32))
-    _input: tuple[str, tuple[ToolDefinition, ...]] | None = None
+    # Keep a bounded, process-local history. No messages, arguments or tool results.
+    requests: deque[RequestInput] = field(default_factory=lambda: deque(maxlen=8))
     revision: int = 0
 
     def _record(
@@ -53,11 +74,18 @@ class RoleActivity:
 
     @contextmanager
     def model_request(self, runner: object, turn: int, context: AgentContext) -> Iterator[None]:
-        current = (context.system_prompt, context.tools)
-        if current != self._input:
-            # A provider can mutate its request. Keep only the prompt and tool declarations.
-            self._input = deepcopy(current)
+        previous = self.requests[0] if self.requests else None
+        tools = previous.tools if previous and context.tools == previous.tools else deepcopy(
+            context.tools
+        )
+        if previous is None or previous.prompt != context.system_prompt or tools != previous.tools:
             self.revision += 1
+        fields = get_log_context()
+        self.requests.appendleft(RequestInput(
+            uuid4().hex, datetime.now(UTC).isoformat(), fields.get("run_id"),
+            fields.get("conversation_id"), fields.get("user_id"), turn,
+            context.system_prompt, tools,
+        ))
         self._active[runner].phase = "model"
         self._record("model_start", turn, prompt_chars=len(context.system_prompt))
         status: RunStatus = "error"
@@ -102,10 +130,10 @@ class RoleActivity:
         }
 
     def last_input(self) -> tuple[str, list[dict[str, Any]]] | None:
-        if self._input is None:
+        if not self.requests:
             return None
-        prompt, tools = self._input
-        return prompt, [asdict(tool) for tool in tools]
+        latest = self.requests[0]
+        return latest.prompt, [asdict(tool) for tool in latest.tools]
 
 
 class AgentActivity:
@@ -129,3 +157,6 @@ class AgentActivity:
 
     def input_revision(self, role_id: str) -> int:
         return self._role(role_id).revision
+
+    def requests(self, role_id: str) -> tuple[RequestInput, ...]:
+        return tuple(self._role(role_id).requests)

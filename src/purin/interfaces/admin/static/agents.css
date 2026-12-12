@@ -55,6 +55,24 @@
 .agent-status-unknown i { background: #ad731f; }
 .agent-workbench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 30%); gap: 1rem; }
 .agent-node-detail { min-width: 0; scroll-margin-top: 1rem; }
+.agent-input { display: grid; gap: 0.65rem; grid-template-columns: minmax(0, 1fr); }
+.agent-input-controls {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0.6rem;
+}
+.agent-input-modes {
+  display: flex; padding: 0.2rem; border-radius: 0.6rem; background: #e0e7f1;
+}
+.agent-input-modes button {
+  padding: 0.42rem 0.75rem; border-radius: 0.42rem; border: 0; font: inherit;
+  background: transparent; color: var(--muted); font-size: 0.86rem; cursor: pointer;
+}
+.agent-input-modes button[aria-pressed="true"] {
+  color: var(--accent); background: white; box-shadow: 0 1px 3px #14234520; font-weight: 600;
+}
+.agent-input-modes button:disabled { opacity: 0.55; cursor: default; }
+.agent-input-controls select {
+  width: auto; max-width: 100%; padding: 0.45rem 0.6rem; font-size: 0.85rem;
+}
 .agent-map, .agent-runtime, .agent-inspector { display: flex; flex-direction: column; gap: 0.8rem; }
 .agent-runtime .agent-panel-title { flex-wrap: wrap; }
 .agent-runtime .agent-status { margin-left: auto; }

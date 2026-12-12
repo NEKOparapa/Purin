@@ -99,6 +99,7 @@ class AdminPanel:
         router.add_get("/admin/agents", self.agents)
         router.add_get("/admin/agents/snapshot", self.agent_data, name="agent_snapshot")
         router.add_get("/admin/agents/activity", self.agent_data, name="agent_activity")
+        router.add_get("/admin/agents/inspect", self.inspect_agent)
         scoped = _RECORDS + "/c-{admin_conversation}"
         for path, handler in (
             ("/history", record_data.history),
@@ -150,6 +151,25 @@ class AdminPanel:
             raise HTTPError(503, "agent_architecture_unavailable")
         details = request.match_info.route.name == "agent_snapshot"
         return web.json_response(await architecture.snapshot(details=details))
+
+    async def inspect_agent(self, request: web.Request) -> web.Response:
+        architecture = request.app[HTTP_INTERFACE].agent_architecture
+        if architecture is None:
+            raise HTTPError(503, "agent_architecture_unavailable")
+        query = request.query
+        if (
+            set(query) not in ({"role"}, {"role", "request_id"}, {"role", "conversation"})
+            or any(len(query.getall(key)) != 1 or not query[key] for key in query)
+        ):
+            raise HTTPError(400, "invalid_query")
+        try:
+            result = await architecture.inspect(
+                query["role"], request_id=query.get("request_id"),
+                conversation=query.get("conversation"),
+            )
+        except LookupError:
+            raise HTTPError(404, "agent_input_not_found") from None
+        return web.json_response(result)
 
     async def records(self, request: web.Request) -> web.Response:
         scopes = request.app[HTTP_INTERFACE].gateway.store.conversation_scopes()

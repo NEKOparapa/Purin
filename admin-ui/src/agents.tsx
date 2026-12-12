@@ -6,11 +6,13 @@ import {
 } from 'lucide-react'
 import { AgentGraph, type GraphNode } from './agent-graph'
 import {
+  useInspection,
   useAgentSnapshot,
   type Agent,
   type AgentBlackboard,
   type AgentEvent,
   type AgentPromptSection,
+  type RequestSummary,
 } from './agent-snapshot'
 
 const roleIcons = { main: Layers3, perception: Radio, memory: BookOpen, subagent: GitBranch }
@@ -276,13 +278,28 @@ function RuntimeStatus({ agent, stale }: { agent: Agent; stale: boolean }) {
 
 const FULL_PROMPT_ID = '__assembled_full__'
 
+function readableSection(section: AgentPromptSection) {
+  if (section.id !== 'agent-character' && section.id !== 'about-user') return section.content
+  try {
+    return section.content.split('\n').map(line => {
+      const file = JSON.parse(line)
+      return `<!-- ${file.path} -->\n${file.content}`
+    }).join('\n\n')
+  } catch {
+    // A byte-budget truncation can end inside a JSON record. Keep it verbatim.
+    return section.content
+  }
+}
+
 function PromptSections({
   assembled,
+  actual,
   sections,
   openIds,
   onToggle,
 }: {
   assembled: string
+  actual: boolean
   sections: AgentPromptSection[]
   openIds: Set<string>
   onToggle: (id: string) => void
@@ -325,7 +342,7 @@ function PromptSections({
         {isOpen && <div className="agent-tool-body">
           <div className="agent-field-label">来源：{section.source}</div>
           {section.content
-            ? <pre className="agent-prompt">{section.content}</pre>
+            ? <pre className="agent-prompt">{readableSection(section)}</pre>
             : <p className="muted">（此部分当前为空）</p>}
         </div>}
       </details>
@@ -342,7 +359,7 @@ function PromptSections({
         <div className="agent-tool-title">
           <ChevronRight className="agent-tool-chevron" size={16} aria-hidden="true" />
           <span className="agent-tool-index">完整拼接</span>
-          <strong className="agent-section-title">实际发送给模型的拼接全文</strong>
+          <strong className="agent-section-title">{actual ? '该次请求的系统提示词全文' : '预览系统提示词全文'}</strong>
           {!fullOpen && <span className="agent-tool-preview">展开核对含协议分隔标签与 JSON 封装的原始全文</span>}
         </div>
         <div className="agent-tool-badges">
@@ -367,10 +384,66 @@ function BlackboardPanel({ blackboard }: { blackboard: AgentBlackboard | null })
       <div><dt>最后更新</dt><dd>{blackboard.updated_at
         ? new Date(blackboard.updated_at).toLocaleString('zh-CN') : '暂无记录'}</dd></div>
     </dl>
-    <div className="agent-field-label" style={{ marginTop: '0.6rem' }}>实际注入主 Agent 的上下文内容</div>
+    <div className="agent-field-label">当前共享黑板预览（独立于历史请求）</div>
     {blackboard.rendered
       ? <pre className="agent-prompt" aria-label="共享黑板全文">{blackboard.rendered}</pre>
       : <p className="muted">当前共享黑板为空，待感知 Agent 写入后将自动在主会话尾部注入。</p>}
+  </div>
+}
+
+function describeRequest(request: RequestSummary) {
+  const scope = request.conversation ?? request.user ?? '未指定会话'
+  const run = request.run_id ? ' · ' + request.run_id.slice(-8) : ''
+  return `${new Date(request.at).toLocaleString('zh-CN')} · ${scope}${run} · 第 ${request.turn} 轮`
+}
+
+function InputInspector({ agent, selected, conversations, defaultConversation, revision }: {
+  agent: Agent
+  selected: 'prompt' | 'tools'
+  conversations: string[]
+  defaultConversation: string | null
+  revision: string
+}) {
+  const [mode, setMode] = useState<'request' | 'preview' | 'config'>(agent.request ? 'request' : 'preview')
+  const [room, setRoom] = useState(defaultConversation ?? '')
+  const [pinned, setPinned] = useState('')
+  const query = mode === 'request' && pinned
+    ? new URLSearchParams({ request_id: pinned }).toString()
+    : mode === 'preview' && (agent.request || room !== (defaultConversation ?? ''))
+      ? room ? new URLSearchParams({ conversation: room }).toString() : 'preview'
+      : ''
+  const result = useInspection(agent.id, query, mode === 'preview' ? revision : '')
+  const visible = query ? result?.data && { ...agent, ...result.data } : agent
+  const expired = pinned && !agent.requests.some(r => r.id === pinned)
+  return <div className="agent-input">
+    <div className="agent-input-controls" role="group" aria-label="查看来源">
+      <div className="agent-input-modes">
+        <button type="button" aria-pressed={mode === 'request'} disabled={!agent.request}
+          onClick={() => setMode('request')}>实际请求</button>
+        <button type="button" aria-pressed={mode === 'preview'}
+          onClick={() => setMode('preview')}>实时预览</button>
+        {selected === 'prompt' && <button type="button" aria-pressed={mode === 'config'}
+          onClick={() => setMode('config')}>基础配置</button>}
+      </div>
+      {mode === 'request' && <select aria-label="选择模型请求" value={pinned}
+        onChange={event => setPinned(event.target.value)}>
+        <option value="">跟随最新请求</option>
+        {expired && <option value={pinned}>已移出最近请求</option>}
+        {agent.requests.map(r => <option key={r.id} value={r.id}>{describeRequest(r)}</option>)}
+      </select>}
+      {mode === 'preview' && conversations.length > 0 &&
+        <select aria-label="预览会话" value={room || defaultConversation || ''}
+          onChange={event => setRoom(event.target.value)}>
+          {conversations.map(id => <option key={id} value={id}>会话 · {id}</option>)}
+        </select>}
+    </div>
+    {mode === 'config' ? <section className="card agent-inspector">
+      <h2>基础系统提示词</h2>
+      <p className="agent-source">当前角色的基础模板，未追加记忆和运行时指令。</p>
+      <pre className="agent-prompt">{agent.configured_prompt || '未设置基础提示词。'}</pre>
+    </section> : !visible
+      ? <p className="card" role="status">{result?.error ?? '正在读取…'}</p>
+      : <Inspector key={mode + query} agent={visible} selected={selected} />}
   </div>
 }
 
@@ -427,7 +500,17 @@ function Inspector({ agent, selected }: { agent: Agent; selected: Exclude<GraphN
         </button>
       )}
     </div>
-    {(selected === 'prompt' || selected === 'tools') && <p className="agent-source">{agent.source}</p>}
+    {(selected === 'prompt' || selected === 'tools') && <div className="agent-source">
+      {agent.request ? <>
+        <p><strong>{describeRequest(agent.request)}</strong></p>
+        <p>运行 ID · <code>{agent.request.run_id ?? '未知'}</code></p>
+        <p>每个角色仅保留本次服务启动以来最近 8 次请求。{agent.source}</p>
+      </> : <>
+        <p>按当前配置预览，实际内容可能受任务和上下文预算影响。{agent.source}</p>
+        {agent.kind === 'perception' && selected === 'prompt' &&
+          <p>共享黑板与今日活动记录随任务输入提供，系统提示词全文不包含这两项。</p>}
+      </>}
+    </div>}
     {selected === 'blackboard' && <p className="agent-source">
       由感知 Agent 持续刷新，供主 Agent 理解用户当下处境与指代背景。
     </p>}
@@ -435,6 +518,7 @@ function Inspector({ agent, selected }: { agent: Agent; selected: Exclude<GraphN
       {selected === 'prompt' && (
         <PromptSections
           assembled={assembled}
+          actual={Boolean(agent.request)}
           sections={sections}
           openIds={openPrompts}
           onToggle={id => toggleSet(setOpenPrompts, id)}
@@ -536,8 +620,7 @@ function AgentBrowser() {
   function inspect(node: GraphNode) {
     setSelectedNode(node)
     const panel = detail.current
-    if (panel && window.matchMedia('(max-width: 40rem)').matches &&
-        panel.getBoundingClientRect().top > window.innerHeight - 70) {
+    if (panel && panel.getBoundingClientRect().top > window.innerHeight - 100) {
       const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
       panel.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' })
     }
@@ -604,6 +687,10 @@ function AgentBrowser() {
       <div ref={detail} id="agent-node-detail" className="agent-node-detail" key={agent.id}>
         {activeNode === 'runtime'
           ? <RecentActivity agent={agent} />
+          : activeNode === 'prompt' || activeNode === 'tools'
+          ? <InputInspector key={agent.id + activeNode} agent={agent} selected={activeNode}
+              conversations={snapshot.conversations} defaultConversation={snapshot.default_conversation}
+              revision={snapshot.revision} />
           : <Inspector key={agent.id} agent={agent} selected={activeNode} />}
       </div>
     </>}
