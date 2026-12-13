@@ -29,6 +29,7 @@ from purin.events.storage.sqlite import SQLiteStore
 from purin.logging import get_logger
 
 if TYPE_CHECKING:
+    from purin.interfaces.admin.auth import AdminAuth
     from purin.interfaces.http import HTTPInterface
 
 logger = get_logger(__name__)
@@ -48,10 +49,12 @@ class ConversationService:
         store: SQLiteStore,
         *,
         base_dir: str | Path = ".",
+        admin_auth: "AdminAuth | None" = None,
     ) -> None:
         if not config.interfaces.http.enabled:
             raise ConfigError("The HTTP interface must be enabled")
         self.config = config.model_copy(deep=True)
+        self._admin_auth = admin_auth
         self.agent_activity = AgentActivity(enabled=config.interfaces.http.admin.enabled)
         self.models = models
         self.api_keys = models.api_keys
@@ -164,7 +167,7 @@ class ConversationService:
             if isinstance(outcome, BaseException):
                 logger.error("后台任务关闭失败", extra={"error_type": type(outcome).__name__})
 
-    async def start(self) -> None:
+    async def start(self, *, listen: bool = True) -> None:
         async with self._lock:
             if self._closed:
                 raise RuntimeError("Conversation service is closed")
@@ -178,6 +181,8 @@ class ConversationService:
                 self.http = HTTPInterface(
                     self.config.interfaces.http,
                     self.gateway,
+                    admin_auth=self._admin_auth,
+                    public_url=self.config.setup.public_url if self.config.setup else None,
                     api_keys=self.api_keys,
                     audio_settings=perception.audio,
                     image_settings=perception.image,
@@ -204,7 +209,8 @@ class ConversationService:
                 # 关闭顺序：网络入口、调度器、后台任务；最后由外层关闭模型和数据库。
                 stack.push_async_callback(self._close_backgrounds)
                 await stack.enter_async_context(self.scheduler)
-                await stack.enter_async_context(self.http)
+                stack.push_async_callback(self.http.aclose)
+                await self.http.start(listen=listen)
             except BaseException:
                 self._closed = True
                 await stack.aclose()

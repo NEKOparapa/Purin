@@ -2,14 +2,14 @@
 
 import json
 import os
-import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 
+from purin.config.bootstrap import private_dir, write_private_json
 from purin.config.models import AppConfig, ConfigError, DeepSeekASRSettings, ModelSettings
 from purin.logging.setup import protect_secrets
 
@@ -37,7 +37,7 @@ class APIKeyDetails:
     has_fallback: bool = False
 
 
-def _valid(value: object) -> bool:
+def valid_api_key(value: object) -> bool:
     return (
         isinstance(value, str)
         and 1 <= len(value) <= 4096
@@ -49,25 +49,6 @@ def _valid(value: object) -> bool:
 
 def subagent_slot(name: str) -> str:
     return "subagent-" + sha256(name.encode()).hexdigest()
-
-
-def _private_file(db: Path) -> Path:
-    override = os.environ.get("PURIN_SETTINGS_DIR")
-    if override:
-        directory = Path(override).expanduser()
-        if not directory.is_absolute():
-            raise ConfigError("PURIN_SETTINGS_DIR must be absolute")
-    else:
-        if os.name == "nt":
-            root = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-        else:
-            root = Path(os.environ.get("XDG_CONFIG_HOME", ""))
-            if not root.is_absolute():
-                root = Path.home() / ".config"
-        directory = root / "purin"
-    # Keep independent installations isolated, outside both the event data and tool workspace.
-    instance = sha256(os.fsencode(os.path.normcase(str(db)))).hexdigest()
-    return directory / instance / "api-keys.json"
 
 
 def _legacy_env_key(settings: _Settings) -> str | None:
@@ -89,8 +70,7 @@ class APIKeyRegistry:
         self.can_provision = http.enabled and http.admin.enabled
         self._path: Path | None = None
         if config.events.database_path != ":memory:":
-            db = (Path(base_dir) / Path(config.events.database_path).expanduser()).resolve()
-            self._path = _private_file(db)
+            self._path = private_dir(config, Path(base_dir)) / "api-keys.json"
 
         def bind(slot: str, settings: _Settings) -> str:
             key_id = f"slot:{slot}"
@@ -160,7 +140,7 @@ class APIKeyRegistry:
         except (OSError, UnicodeError, ValueError, RecursionError):
             raise ConfigError("Cannot read saved API key settings") from None
         if not isinstance(saved, dict) or not all(
-            isinstance(k, str) and _valid(v) for k, v in saved.items()
+            isinstance(k, str) and valid_api_key(v) for k, v in saved.items()
         ):
             raise ConfigError("Invalid saved API key settings")
 
@@ -178,21 +158,8 @@ class APIKeyRegistry:
         return migrated
 
     def _save(self, values: dict[str, str]) -> None:
-        if self._path is None:
-            return
-        directory = self._path.parent
-        # Private directory also provides the inheritable ACL on Windows.
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor, name = tempfile.mkstemp(dir=directory)
-        temp = Path(name)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(values, stream, ensure_ascii=True)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp, self._path)
-        finally:
-            temp.unlink(missing_ok=True)
+        if self._path is not None:
+            write_private_json(self._path, values)
 
     def _resolve(self, key_id: str) -> str:
         # _values is published as an immutable snapshot only after the atomic rename.
@@ -214,7 +181,7 @@ class APIKeyRegistry:
                 has_fallback = bool(fallback)
                 overridden = key_id in self._values
                 value = self._values[key_id] if overridden else fallback
-                suffix = value[-4:] if len(value) >= 8 and _valid(value) else ""
+                suffix = value[-4:] if len(value) >= 8 and valid_api_key(value) else ""
                 masked = "••••" + suffix if value else None
                 env = settings.api_key_env if settings.api_key is None else None
                 if overridden:
@@ -236,22 +203,35 @@ class APIKeyRegistry:
             return self._calls, details
 
     def update(self, key_id: str, api_key: str) -> None:
-        if key_id not in self._settings:
+        self.update_many({key_id: api_key})
+
+    def update_many(
+        self, values: Mapping[str, str], *, clear: Collection[str] = ()
+    ) -> None:
+        """首次设置的多个独立密钥必须一起生效，任意一项无效都不写入。"""
+        changes = dict(values)
+        removed = set(clear)
+        # 重试时取消勾选的后台角色可能已停用，仍需清理前次写入的独立密钥。
+        if (
+            not changes.keys() <= self._settings.keys()
+            or removed - self._settings.keys() - {"slot:perception", "slot:memory"}
+        ):
             raise KeyError("Unknown API key setting")
-        if not _valid(api_key):
+        if changes.keys() & removed:
+            raise ValueError("Cannot set and clear the same API key")
+        if not all(valid_api_key(value) for value in changes.values()):
             raise ValueError("Invalid API key")
         with self._lock:
-            updated = {**self._values, key_id: api_key}
+            updated = {**self._values, **changes}
+            for key_id in removed:
+                updated.pop(key_id, None)
+            if updated == self._values:
+                return
             self._save(updated)
-            protect_secrets((api_key,))
+            protect_secrets(changes.values())
             self._values = updated
 
     def clear(self, key_id: str) -> None:
         if key_id not in self._settings:
             raise KeyError("Unknown API key setting")
-        with self._lock:
-            if key_id not in self._values:
-                return
-            updated = {key: value for key, value in self._values.items() if key != key_id}
-            self._save(updated)
-            self._values = updated
+        self.update_many({}, clear=(key_id,))

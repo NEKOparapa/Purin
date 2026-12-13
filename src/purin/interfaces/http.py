@@ -56,6 +56,7 @@ from purin.memory import MemoryVault
 if TYPE_CHECKING:
     from purin.application.agent_architecture import AgentArchitecture
     from purin.config.api_keys import APIKeyRegistry
+    from purin.interfaces.admin.auth import AdminAuth
 
 logger = get_logger(__name__)
 
@@ -81,16 +82,19 @@ class HTTPInterface:
         bucket_threshold: int = BUCKET_THRESHOLD,
         memory_vaults: Mapping[str, MemoryVault] | None = None,
         agent_architecture: "AgentArchitecture | None" = None,
+        admin_auth: "AdminAuth | None" = None,
+        public_url: str | None = None,
         base_dir: str | Path = ".",
     ) -> None:
         self.settings = settings.model_copy(deep=True)
+        self.public_url = public_url
         self.pairing = pairing.PairingCodes() if self.settings.admin.enabled else None
         self._admin = None
         if self.settings.admin.enabled:
             from purin.interfaces.admin.routes import AdminPanel
 
             self._admin = AdminPanel(
-                self.settings.admin, environ, bucket_threshold=bucket_threshold
+                self.settings.admin, environ, bucket_threshold=bucket_threshold, auth=admin_auth
             )
         self.gateway = gateway
         self.agent_architecture = agent_architecture
@@ -345,7 +349,14 @@ class HTTPInterface:
             return ()
         return tuple((str(address[0]), int(address[1])) for address in self._runner.addresses)
 
-    async def start(self) -> None:
+    @property
+    def server(self) -> web.Server:
+        """已完成应用启动的请求处理器，也可交给安装向导的现有监听端口。"""
+        if self._runner is None or self._runner.server is None:
+            raise RuntimeError("HTTP application has not started")
+        return self._runner.server
+
+    async def start(self, *, listen: bool = True) -> None:
         async with self._lifecycle_lock:
             if self._closed:
                 raise RuntimeError("HTTP interface is closed")
@@ -354,7 +365,8 @@ class HTTPInterface:
             runner = web.AppRunner(self.create_app(), access_log=None, shutdown_timeout=10)
             try:
                 await runner.setup()
-                await web.TCPSite(runner, self.settings.host, self.settings.port).start()
+                if listen:
+                    await web.TCPSite(runner, self.settings.host, self.settings.port).start()
             except BaseException:
                 await runner.cleanup()
                 raise

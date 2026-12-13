@@ -1,0 +1,131 @@
+<div id="setup-flow">
+  <aside class="steps">
+    <h1>首次设置</h1>
+    <ol>
+      {% set step = 3 if welcome else 2 if ticket else 1 %}
+      {% for label, detail in [('连接模型', '验证主 Agent 的对话能力'),
+                                ('基础偏好', '设置称呼、角色和记忆'),
+                                ('添加设备', '启用后，随时可以配对')] %}
+      <li{% if step > loop.index %} class="complete"{% elif step == loop.index %} aria-current="step"{% endif %}>
+        <span aria-hidden="true">{{ '✓' if step > loop.index else loop.index }}</span>
+        <div>{{ label }}<small>{{ detail }}</small></div>
+      </li>
+      {% endfor %}
+    </ol>
+  </aside>
+  <section class="card" aria-labelledby="step-title">
+    {% if welcome %}
+    <h2 id="step-title">Purin 已就绪</h2>
+    <p class="intro">主模型已连接。添加桌面端、手机或墨水屏，开始第一次对话。</p>
+    <div class="first-device" hx-get="/admin/devices?section=wait" hx-trigger="every 4s" hx-swap="none">
+      <strong>设备连接地址</strong>
+      <code>{{ origin }}</code>
+      {% if local_only %}
+      <p>这个地址仅限本机。跨设备配对前，请将代理域名和配置中的 <code>setup.public_url</code> 改为各设备都能访问的 HTTPS 地址，再重启服务。</p>
+      {% else %}
+      <p>用手机扫码，或在客户端粘贴邀请链接。每份邀请可连接一台设备，{{ pairing_minutes }} 分钟内有效。</p>
+      {% endif %}
+    </div>
+    <div class="actions device-actions">
+      <a href="/admin/devices">稍后再说</a>
+      {% include "fragments/device_add.html" %}
+    </div>
+    {% include "fragments/device_pairing.html" %}
+    {% else %}
+    <h2 id="step-title" tabindex="-1">{{ '设置个人偏好' if ticket else '连接主模型' }}</h2>
+    <p class="notice error" role="alert"{% if not error %} hidden{% endif %}>{{ error }}</p>
+    {% if not ticket %}
+    <p class="intro">选择服务商，或填写兼容 OpenAI 接口的模型信息。</p>
+    <form method="post" action="/admin/setup/test" autocomplete="off"
+          hx-post="/admin/setup/test" hx-target="#setup-flow" hx-swap="outerHTML"
+          hx-disabled-elt="find button">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <fieldset class="presets" hidden>
+        <legend>服务商</legend>
+        <div>
+          {% for provider, url, protocol, model in presets %}
+          <label>
+            <input type="radio" name="provider" value="{{ provider }}"
+                   data-url="{{ url }}" data-api="{{ protocol }}" data-model="{{ model }}">
+            {{ provider }}
+          </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+      <label class="field">接口地址 <span lang="en">Base URL</span>
+        <input type="url" name="base_url" value="{{ values.base_url }}" required maxlength="2048"
+               spellcheck="false" autocapitalize="none" placeholder="https://example.com/v1">
+      </label>
+      <div class="pair">
+        <label class="field">协议
+          <select name="api" required>
+            <option value="responses"{% if values.api == 'responses' %} selected{% endif %}>Responses</option>
+            <option value="chat_completions"{% if values.api == 'chat_completions' %} selected{% endif %}>Chat Completions</option>
+          </select>
+        </label>
+        <label class="field">模型 ID
+          <input name="model" required value="{{ values.model }}" maxlength="256"
+                 spellcheck="false" autocapitalize="none" placeholder="填写服务商提供的模型 ID">
+        </label>
+      </div>
+      <label class="field">API Key
+        <input name="api_key" type="password" required maxlength="4096" autocomplete="off"
+               spellcheck="false" autocapitalize="none" placeholder="输入主模型密钥">
+      </label>
+      <div class="actions">
+        <p>将向上方地址发送一次简短的测试请求，可能产生少量费用。</p>
+        <button class="button primary" type="submit">
+          <span>测试连接并继续</span><span class="pending">正在测试…</span>
+        </button>
+      </div>
+    </form>
+    {% else %}
+    <p class="intro">已连接 <strong>{{ verified_model }}</strong>，验证结果自测试成功起 15 分钟内有效。以下偏好均可跳过。</p>
+    <form method="post" action="/admin/setup/finish" autocomplete="off"
+          hx-post="/admin/setup/finish" hx-target="#setup-flow" hx-swap="outerHTML"
+          hx-disabled-elt="#setup-flow button">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="ticket" value="{{ ticket }}">
+      <div class="pair">
+        <label class="field">怎么称呼你
+          <input name="nickname" maxlength="64" value="{{ nickname }}" placeholder="可选">
+        </label>
+        <label class="field">时区
+          <select name="timezone" required>
+            {% for zone in zones %}
+            <option value="{{ zone }}"{% if zone == timezone %} selected{% endif %}>{{ zone }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <label class="field">Purin 的角色
+        <textarea name="character" rows="3" maxlength="2000"
+                  placeholder="例如，一位温和的个人助理，先给结论，必要时再解释。">{{ character }}</textarea>
+      </label>
+      <fieldset class="options">
+        <legend>后台任务 <span>可选</span></legend>
+        <label>
+          <input type="checkbox" name="share_key" value="1"{% if share_key %} checked{% endif %}>
+          <span>允许以下任务使用主模型密钥<small>仅限相同接口地址。后台调用会消耗模型额度。</small></span>
+        </label>
+        <label>
+          <input type="checkbox" name="memory" value="1"{% if memory %} checked{% endif %}>
+          <span>长期记忆<small>定期整理对话与记录，保存到本地。需要允许使用密钥。</small></span>
+        </label>
+        <label>
+          <input type="checkbox" name="perception" value="1"{% if perception %} checked{% endif %}>
+          <span>日常感知<small>整理设备上传的动态，写入每日记录。需要开启长期记忆。</small></span>
+        </label>
+      </fieldset>
+      <div class="actions">
+        <a href="/admin/setup?step=model">重新测试模型</a>
+        <button class="button primary" type="submit">
+          <span>启用 Purin</span><span class="pending">正在启用…</span>
+        </button>
+        <button class="button secondary" type="submit" name="skip" value="1" formnovalidate>跳过偏好并启用</button>
+      </div>
+    </form>
+    {% endif %}
+    {% endif %}
+  </section>
+</div>

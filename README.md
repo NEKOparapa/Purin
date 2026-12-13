@@ -112,33 +112,58 @@ flowchart LR
 
 ## 🚀 快速开始
 
-Purin 采用 [uv](https://docs.astral.sh/uv/) 管理依赖，兼容 OpenAI Responses / Chat Completions 接口协议。
+准备好 [uv](https://docs.astral.sh/uv/)、支持 OpenAI Responses 或 Chat Completions 的模型服务，以及一个能从设备访问的 HTTPS 地址。新装不需要复制示例 JSON，也不需要提前生成设备令牌。
 
-**1. 准备配置**
-
-将示例配置复制为本地配置文件，并按需设置模型 API 密钥与管理后台口令环境变量（如 `PURIN_ADMIN_PASSWORD`）：
+**1. 在服务器上初始化**
 
 ```bash
-cp config/interfaces.example.json config/settings.json
+uv run --locked --extra openai --extra interfaces python -m purin init
 ```
 
-联网搜索和网页读取由 [DDGS](https://github.com/deedy5/ddgs) 提供，无需 API Key。默认启用，单次调用超时 45 秒，可通过 `tools.web.enabled` 和 `tools.web.timeout` 调整。搜索词会发送给搜索引擎，网页由后端直接访问。
+按提示填写外部 HTTPS 地址、本机 HTTP 端口、时区和管理员口令（16–1024 个字符）。命令检查端口和目录，创建 `config/settings.json` 和 `config/Caddyfile`，然后启动首次设置服务。默认监听 `127.0.0.1:8080`。仅在本机体验可接受默认的 `https://localhost`，手机或其他设备配对需要改用各端可达、证书受信任的域名。
+
+**2. 通过 HTTPS 打开后台**
+
+已经使用同机反向代理时，将该域名转发至 Purin 本机端口，保留原始 `Host` 并由代理覆盖 `X-Forwarded-Proto` 为 `https`。如使用 [Caddy](https://caddyserver.com/docs/automatic-https)，可在同机的另一个终端加载生成的配置。使用公网域名时请先配置 DNS，并确认 Caddy 能接收 80 和 443 端口的流量。
+
+```bash
+caddy run --config config/Caddyfile
+```
+
+访问初始化命令打印的地址，例如 `https://purin.example.com/admin`，使用部署口令登录。管理后台和设备配对都要求 HTTPS，只有来自回环地址的代理才能提供可信协议头。Purin 不会自动安装或启动代理。
+
+**3. 测试主模型并启用**
+
+1. 选择服务商或自定义接口，核对协议、Base URL 和模型 ID，输入 API Key。点击「测试连接并继续」会发出一条简短请求，可能产生少量费用。测试不发送用户档案和会话历史。
+2. 选填称呼、角色和时区。长期记忆和日常感知默认关闭，只有授权后才将主模型密钥分别写入所选任务的独立密钥槽。感知依赖记忆。跳过偏好即可只启用主对话。
+3. 点击「启用 Purin」。服务会启动调度器和已选任务，成功后打开「设备绑定」。点击「添加第一台设备」生成 5 分钟有效的单设备邀请，扫码或粘贴链接完成配对。也可稍后再添加。
+
+启用前只提供登录、设置和存活检查，`GET /health` 返回 `setup_required`。启动失败会保留向导供重试，已经写入的私有密钥及偏好可能保留。测试结果有效期为 15 分钟，服务器重启或过期后需要重新测试。完成后 `/health` 返回 `ok`，首次设置路由关闭。
+
+### 后续启动和无人值守部署
+
+重启或继续未完成的初始化使用同一条命令。不要重复执行 `init`，它会拒绝覆盖现有配置或事件库。
+
+```bash
+uv run --locked --extra openai --extra interfaces python -m purin
+```
+
+无人值守部署请通过服务管理器注入 `PURIN_ADMIN_PASSWORD`，每次启动都需提供。用 `--no-start` 只生成配置，然后由服务管理器执行上面的启动命令。
+
+```bash
+uv run --locked --extra openai --extra interfaces python -m purin init --no-start --public-url https://purin.example.com --port 8080 --timezone Asia/Shanghai
+```
+
+- 自定义路径使用 `--config /path/to/config/settings.json`，后续启动使用同一路径。相对数据路径以配置文件所在目录为基准。
+- 交互设置的管理员口令只保存加盐哈希。模型密钥以可读取的 JSON 保存在实例私有目录中，请限制该目录的访问权限。默认位于 Windows 的 `%LOCALAPPDATA%/purin` 或 Linux 的 `$XDG_CONFIG_HOME/purin`（未设置时为 `~/.config/purin`），也可指定绝对路径 `PURIN_SETTINGS_DIR`。子目录由数据库绝对路径确定。部署和重启需保持运行用户、私有目录和数据库路径一致。
+- 手工配置关闭了后台时，运行 `uv run --locked --extra openai --extra interfaces python -m purin admin enable` 可备份原配置并启用后台，重启后生效。新装已默认启用。
+- 新装默认关闭主机文件、命令执行、截图识别及录音感知。联网搜索和网页读取由 [DDGS](https://github.com/deedy5/ddgs) 提供，默认启用。搜索词会发送给搜索引擎，网页由后端直接访问。可通过 `tools.web.enabled` 关闭或用 `tools.web.timeout` 调整默认 45 秒的超时。
 
 `tools.web.search_backend` 默认为 `"default"`，使用多个搜索源。若服务器无法访问这些搜索源，可设为 `"yandex"`，仅通过 DDGS 内置的 Yandex 引擎搜索。
 
-**2. 安装依赖并启动核心服务**
-
-```bash
-uv sync --locked --extra openai --extra interfaces
-uv run python -m purin --config config/settings.json
-```
-
-**3. 扫码配对你的第一台设备**
-
-打开 Web 管理面板（`/admin`），在 **「设备」** 页面点击 **「添加设备」** 生成配对二维码或邀请链接，使用桌面端、手机端或墨水屏终端扫码/粘贴，即可开启同一段跨端对话。
-
 ## 运行与升级
 
+- **实例配置**。备份 `settings.json`、反向代理配置和实例私有目录，妥善保护其中的凭据。更换域名时请同步更新代理配置和 `setup.public_url`，设备邀请使用该地址。
 - **升级前备份**。停止服务后备份事件数据库及其同名 WAL 文件、记忆目录和附件目录。启动时，Purin 在一个事务中将 SQLite v55 或 v56 逐级升级到 v57，为待确认的设备回复建立部分索引。旧版程序无法直接打开 v57 数据库，回退程序时需同时恢复升级前的备份。
 - **长会话恢复**。启用 `context.enabled` 后，主 Agent 使用已校验的摘要和近期原文恢复上下文。重启后首次恢复、其他连接修改数据库或摘要校验失败时会重新读取完整历史。历史查询和审计仍保留全部原文。自定义上下文变换与自定义组装器继续使用完整历史。
 - **运行检查**。`GET /health` 用于确认 HTTP 服务存活。开启管理后台并登录后，可访问 `GET /admin/health` 查看调度器租约、记忆和感知任务的运行状态、活跃运行数、排队任务数及待设备确认的回复数。排队数包含等待搭载的通知。后台任务正在退避重试或有失败状态待写回时返回 `degraded`，调度器不可用时返回 HTTP 503。此接口不会主动请求模型。

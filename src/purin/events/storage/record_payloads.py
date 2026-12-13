@@ -1,21 +1,15 @@
 """Recoverable large record payloads. SQLite rows reference only fully written files."""
 
-import errno
 import os
 import re
-import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
+from purin._file_lock import try_lock
 from purin.events.core.types import EventError
-
-if sys.platform == "win32":
-    import msvcrt
-else:
-    import fcntl
 
 
 def payload_path(directory: Path, relative: str) -> Path:
@@ -27,21 +21,6 @@ def payload_path(directory: Path, relative: str) -> Path:
         if component.is_symlink() or component.is_junction():
             raise EventError("Record storage cannot contain symbolic links")
     return path
-
-
-def _try_lock(file: BinaryIO) -> bool:
-    # Keep other processes' recovery passes away from an active import. The OS
-    # releases this lock even when the importer dies before committing its rows.
-    try:
-        if sys.platform == "win32":
-            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as exc:
-        if exc.errno not in (errno.EACCES, errno.EAGAIN):
-            raise
-        return False
-    return True
 
 
 class PayloadAttempt:
@@ -65,7 +44,7 @@ class PayloadAttempt:
         guard.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with guard.open("a+b") as file:
             file.seek(0)
-            while not _try_lock(file):
+            while not try_lock(file):
                 time.sleep(0.01)
             yield
 
@@ -73,7 +52,7 @@ class PayloadAttempt:
         with self._guard():
             self.lock = self.marker.open("x+b")
             try:
-                if not _try_lock(self.lock):
+                if not try_lock(self.lock):
                     raise OSError("Record payload staging is busy")
             except BaseException:
                 self.release()
@@ -101,7 +80,7 @@ class PayloadAttempt:
             except FileNotFoundError:
                 return False
             try:
-                if _try_lock(file):
+                if try_lock(file):
                     self.lock = file
                     return True
             finally:

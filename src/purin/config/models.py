@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
@@ -11,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    HttpUrl,
     JsonValue,
     SecretStr,
     StringConstraints,
@@ -464,10 +466,49 @@ class InterfacesSettings(_Settings):
     http: HTTPSettings = Field(default_factory=HTTPSettings)
 
 
+class SetupSettings(_Settings):
+    """只有显式创建的实例才进入初始化流程。"""
+
+    completed: bool = False
+    version: Literal[1] = 1
+    public_url: str | None = None
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def validate_version(cls, value: Any) -> Any:
+        if type(value) is not int:
+            raise ValueError("setup.version must be an integer")
+        return value
+
+    @field_validator("public_url")
+    @classmethod
+    def validate_public_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        # 先检查原文，避免 URL 规范化吞掉用户名、路径、空查询或片段。
+        if not value.isprintable() or not re.fullmatch(
+            r"https://(?:\[[0-9a-f:.]+\]|[^:/?#@%\\\s\[\]]+)(?::[0-9]{1,5})?/?",
+            value,
+            re.IGNORECASE,
+        ):
+            raise ValueError("public_url must be an HTTPS origin without credentials or path")
+        url = HttpUrl(value)
+        host = url.host or ""
+        if not url.port or not host or len(host) > 253:
+            raise ValueError("Invalid public_url host or port")
+        if not host.startswith("[") and not all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in host.split(".")
+        ):
+            raise ValueError("Invalid public_url host")
+        return str(url).removesuffix("/")
+
+
 class AppConfig(_Settings):
     """完整应用配置；模型对象和工具执行器由运行层按此配置创建。"""
 
     schema_version: Literal[1] = 1
+    setup: SetupSettings | None = None
     model: ModelSettings = Field(default_factory=ModelSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
@@ -484,6 +525,16 @@ class AppConfig(_Settings):
         if type(value) is not int:
             raise ValueError("schema_version must be an integer")
         return value
+
+    @model_validator(mode="after")
+    def validate_setup(self) -> Self:
+        if self.setup is not None and not self.setup.completed:
+            http = self.interfaces.http
+            if not http.enabled or not http.admin.enabled:
+                raise ValueError("Pending setup requires both HTTP and admin to be enabled")
+            if self.events.database_path == ":memory:":
+                raise ValueError("Pending setup requires a persistent database path")
+        return self
 
     @model_validator(mode="after")
     def validate_subagents(self) -> Self:

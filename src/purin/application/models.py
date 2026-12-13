@@ -1,10 +1,12 @@
 """按配置打开模型客户端，并统一管理凭据与关闭顺序。"""
 
+import asyncio
 import base64
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from purin.agent import AgentContext, Model, ModelEvent, UserMessage
 from purin.agent.core.types import ImageMessage
@@ -14,6 +16,9 @@ from purin.config.models import (
     ConfigError,
     ModelSettings,
 )
+
+if TYPE_CHECKING:
+    from openai import AsyncOpenAI
 
 
 class ConversationModel:
@@ -51,31 +56,39 @@ class ConversationModel:
 
 
 @asynccontextmanager
-async def open_model(
-    settings: ModelSettings,
-    *,
-    api_key: Callable[[], str] | None = None,
-    allow_missing: bool = False,
-) -> AsyncIterator[Model]:
-    """按协议创建模型并负责客户端关闭；可选 SDK 仅在调用时加载。"""
+async def _client(settings: ModelSettings) -> AsyncIterator["AsyncOpenAI"]:
     try:
         from openai import AsyncOpenAI
-
-        from purin.agent.providers import OpenAIChatModel, OpenAIResponsesModel
     except ImportError as exc:
         raise ConfigError("请先通过 uv sync --extra openai 安装模型适配器依赖") from exc
-    async with AsyncOpenAI(
-        # The managed client always supplies Authorization on the individual request.
-        # Do not resolve here: a missing credential can be provisioned after startup.
-        api_key="per-request"
-        if api_key and allow_missing
-        else (api_key or settings.resolve_api_key)(),
+    # 初始化系统代理和证书时可能阻塞。客户端不持有任何角色的真实密钥。
+    client = await asyncio.to_thread(
+        AsyncOpenAI,
+        api_key="per-request",
         base_url=settings.base_url,
         timeout=settings.timeout,
         max_retries=settings.max_retries,
-    ) as client:
-        adapter = OpenAIResponsesModel if settings.api == "responses" else OpenAIChatModel
-        yield adapter(client, settings.model, extra_body=settings.extra_body, api_key=api_key)
+    )
+    async with client:
+        yield client
+
+
+def _adapter(
+    client: "AsyncOpenAI", settings: ModelSettings, api_key: Callable[[], str]
+) -> Model:
+    from purin.agent.providers import OpenAIChatModel, OpenAIResponsesModel
+
+    adapter = OpenAIResponsesModel if settings.api == "responses" else OpenAIChatModel
+    return adapter(client, settings.model, extra_body=settings.extra_body, api_key=api_key)
+
+
+@asynccontextmanager
+async def open_model(
+    settings: ModelSettings, *, api_key: Callable[[], str] | None = None
+) -> AsyncIterator[Model]:
+    """独立打开单个模型，供首次配置验证使用。"""
+    async with _client(settings) as client:
+        yield _adapter(client, settings, api_key or settings.resolve_api_key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,17 +108,23 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
     """打开主模型、子模型及已启用的媒体处理模型，退出时统一关闭。"""
     async with AsyncExitStack() as stack:
         keys = APIKeyRegistry(config, base_dir=base_dir)
+        main_client = await stack.enter_async_context(_client(config.model))
 
-        async def model_for(settings: ModelSettings, slot: str) -> Model:
-            return await stack.enter_async_context(
-                open_model(settings, api_key=keys.provider(slot), allow_missing=keys.can_provision)
-            )
+        async def model_for(settings: ModelSettings | None, slot: str) -> Model:
+            provider = keys.provider(slot)
+            if not keys.can_provision:
+                provider()  # 未启用后台时，仍需在启动阶段核实所有密钥。
+            # 只有继承主模型的角色共享连接。每个适配器在请求时解析各自的密钥。
+            if settings is None:
+                return _adapter(main_client, config.model, provider)
+            client = await stack.enter_async_context(_client(settings))
+            return _adapter(client, settings, provider)
 
-        main = await model_for(config.model, "main")
+        main = await model_for(None, "main")
         subagents: dict[str, Model] = {}
         for settings in config.subagents:
             subagents[settings.name] = await model_for(
-                settings.model or config.model, subagent_slot(settings.name)
+                settings.model, subagent_slot(settings.name)
             )
         image_settings = config.events.perception.image
         image_model = None
@@ -115,10 +134,10 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
         perception_model = None
         memory = config.events.memory
         if memory.enabled and memory.user_dirs:
-            memory_model = await model_for(memory.model or config.model, "memory")
+            memory_model = await model_for(memory.model, "memory")
         perception = config.events.perception_agent
         if memory.enabled and memory.user_dirs and perception.enabled:
-            perception_model = await model_for(perception.model or config.model, "perception")
+            perception_model = await model_for(perception.model, "perception")
         yield ModelSet(
             main=main,
             subagents=subagents,

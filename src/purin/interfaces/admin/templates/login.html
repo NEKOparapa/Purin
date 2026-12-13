@@ -1,9 +1,12 @@
 {% extends "layout.html" %}
-{% block title %}管理员登录{% endblock %}
+{% block title %}{{ '首次设置' if first_setup else '管理员登录' }}{% endblock %}
 {% block content %}
 <section class="card login-card">
   <div class="wordmark">Purin<span>管理后台</span></div>
-  <h1>管理员登录</h1>
+  <h1>{{ '首次设置' if first_setup else '管理员登录' }}</h1>
+  {% if first_setup %}
+  <p class="muted page-heading">请输入部署时设置的管理员口令，登录后即可连接模型并启用 Purin。</p>
+  {% endif %}
   {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
   <form class="form-stack" method="post" action="/admin/login">
     <label for="password">管理员口令</label>

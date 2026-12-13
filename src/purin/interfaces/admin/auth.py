@@ -1,18 +1,21 @@
 """HTTPS-only administrator sessions for a single Purin process."""
 
 import asyncio
+import json
 import os
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from hashlib import pbkdf2_hmac
 from hmac import compare_digest
+from pathlib import Path
 from secrets import token_bytes, token_urlsafe
 from time import monotonic
 
 from aiohttp import web
 from multidict import MultiDictProxy
 
+from purin.config.bootstrap import write_private_json
 from purin.config.models import ConfigError, HTTPAdminSettings
 from purin.interfaces.http_routes.common import HTTPError, trusted_https
 from purin.logging.setup import protect_secrets
@@ -22,6 +25,47 @@ _COOKIE = "__Host-purin-admin"
 _SESSION_TTL = 8 * 3600
 _LOGIN_WINDOW = 60
 _LOGIN_LIMIT = 12
+_ITERATIONS = 600_000
+
+
+def _hash(password: str, salt: bytes) -> bytes:
+    return pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _ITERATIONS)
+
+
+def _derive_password(password: str) -> tuple[bytes, bytes]:
+    if not 16 <= len(password) <= 1024 or not password.strip():
+        raise ConfigError("Admin password must contain 16–1024 characters")
+    salt = token_bytes(16)
+    return salt, _hash(password, salt)
+
+
+def save_admin_password(path: Path, password: str) -> None:
+    """仅将随机盐和口令校验值保存到实例私有目录。"""
+    salt, digest = _derive_password(password)
+    write_private_json(path, {
+        "algorithm": "pbkdf2-sha256",
+        "iterations": _ITERATIONS,
+        "salt": salt.hex(),
+        "digest": digest.hex(),
+    })
+
+
+def _load_admin_password(path: Path) -> tuple[bytes, bytes]:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(record, dict)
+            or record.get("algorithm") != "pbkdf2-sha256"
+            or record.get("iterations") != _ITERATIONS
+        ):
+            raise ValueError
+        salt = bytes.fromhex(record["salt"])
+        digest = bytes.fromhex(record["digest"])
+        if len(salt) != 16 or len(digest) != 32:
+            raise ValueError
+        return salt, digest
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        raise ConfigError("Cannot read saved administrator password") from None
 
 
 @dataclass(frozen=True)
@@ -46,19 +90,27 @@ def form_value[T](form: MultiDictProxy[T], key: str) -> str:
 
 
 class AdminAuth:
-    def __init__(self, settings: HTTPAdminSettings, environ: Mapping[str, str] | None) -> None:
+    def __init__(
+        self,
+        settings: HTTPAdminSettings,
+        environ: Mapping[str, str] | None,
+        *,
+        password_file: Path | None = None,
+    ) -> None:
         values = os.environ if environ is None else environ
-        password = values.get(settings.password_env, "")
-        if not 16 <= len(password) <= 1024 or not password.strip():
-            raise ConfigError(f"Set {settings.password_env} to a 16–1024 character password")
-        protect_secrets((password,))
-        self._salt = token_bytes(16)
-        self._password_hash = self._hash(password)
+        if settings.password_env in values or password_file is None:
+            password = values.get(settings.password_env, "")
+            try:
+                self._salt, self._password_hash = _derive_password(password)
+            except ConfigError:
+                raise ConfigError(
+                    f"Set {settings.password_env} to a 16–1024 character password"
+                ) from None
+            protect_secrets((password,))
+        else:
+            self._salt, self._password_hash = _load_admin_password(password_file)
         self._sessions: dict[str, AdminSession] = {}
         self._attempts: deque[float] = deque()
-
-    def _hash(self, password: str) -> bytes:
-        return pbkdf2_hmac("sha256", password.encode("utf-8"), self._salt, 600_000)
 
     def _get(self, request: web.Request) -> AdminSession | None:
         token = request.cookies.get(_COOKIE, "")
@@ -86,7 +138,8 @@ class AdminAuth:
         self._attempts.append(now)
         if not 16 <= len(password) <= 1024:
             return False
-        return compare_digest(await asyncio.to_thread(self._hash, password), self._password_hash)
+        digest = await asyncio.to_thread(_hash, password, self._salt)
+        return compare_digest(digest, self._password_hash)
 
     def start(self, request: web.Request, response: web.Response) -> None:
         self._sessions.pop(request.cookies.get(_COOKIE, ""), None)
@@ -141,7 +194,9 @@ class AdminAuth:
                 return web.Response(status=403, text="表单来源无效，请刷新页面后重试。")
             if request.content_type != "application/x-www-form-urlencoded":
                 return web.Response(status=415, text="不支持的表单格式。")
-            request = request.clone(client_max_size=16 * 1024)
+            # 角色描述经表单编码后，2000 个中文字符可能超过 16 KiB。
+            limit = 32 if path == "/admin/setup/finish" else 16
+            request = request.clone(client_max_size=limit * 1024)
             if session is not None and not login:
                 csrf = form_value(await request.post(), "csrf").encode("utf-8")
                 if not compare_digest(csrf, session.csrf.encode("utf-8")):

@@ -1,0 +1,10 @@
+<form method="post" action="/admin/devices" hx-post="/admin/devices"
+      hx-target="#device-pairing-area" hx-select="#device-pairing-area" hx-swap="outerHTML"
+      hx-disabled-elt="find button">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="operation" value="pair">
+  <button type="submit" id="add-device" class="button primary" aria-haspopup="dialog">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+    {{ '添加第一台设备' if welcome else '添加设备' }}
+  </button>
+</form>

@@ -5,6 +5,7 @@ import sqlite3
 from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import available_timezones
 
 import segno
@@ -70,8 +71,11 @@ class AdminPanel:
         environ: Mapping[str, str] | None,
         *,
         bucket_threshold: int,
+        auth: AdminAuth | None = None,
+        landing_page: str = _DEVICES,
     ) -> None:
-        self.auth = AdminAuth(settings, environ)
+        self.auth = auth or AdminAuth(settings, environ)
+        self.landing_page = landing_page
         self.templates = Environment(
             loader=PackageLoader("purin.interfaces.admin"),
             autoescape=select_autoescape(),
@@ -80,14 +84,19 @@ class AdminPanel:
         self.templates.globals["record_pages"] = _RECORD_PAGES
         self.templates.globals["bucket_threshold"] = bucket_threshold
 
-    def add_routes(self, app: web.Application) -> None:
+    def add_session_routes(self, app: web.Application) -> None:
         router = app.router
         router.add_get("/admin", self.home)
         router.add_get("/admin/", self.home)
-        router.add_get("/admin/health", self.health)
         router.add_get(LOGIN, self.login)
         router.add_post(LOGIN, self.login)
         router.add_post("/admin/logout", self.logout)
+        router.add_static("/admin/static", Path(__file__).parent / "static")
+
+    def add_routes(self, app: web.Application) -> None:
+        self.add_session_routes(app)
+        router = app.router
+        router.add_get("/admin/health", self.health)
         router.add_get(_DEVICES, self.devices)
         router.add_post(_DEVICES, self.devices)
         router.add_get(_KEYS, self.keys)
@@ -112,7 +121,6 @@ class AdminPanel:
             ("/items/{item_id}", record_data.get_item_content),
         ):
             router.add_get(scoped + path, handler)
-        router.add_static("/admin/static", Path(__file__).parent / "static")
 
     def _render(
         self,
@@ -142,7 +150,7 @@ class AdminPanel:
         )
 
     async def home(self, request: web.Request) -> web.Response:
-        return redirect(request, _DEVICES)
+        return redirect(request, self.landing_page)
 
     async def health(self, request: web.Request) -> web.Response:
         architecture = request.app[HTTP_INTERFACE].agent_architecture
@@ -221,7 +229,7 @@ class AdminPanel:
 
     async def login(self, request: web.Request) -> web.Response:
         if self.auth.signed_in(request):
-            return redirect(request, _DEVICES)
+            return redirect(request, self.landing_page)
         if request.method != "POST":
             return self._render(request, "login")
         valid = await self.auth.check_password(form_value(await request.post(), "password"))
@@ -233,7 +241,7 @@ class AdminPanel:
             return response
         if not valid:
             return self._render(request, "login", status=401, error="管理员口令错误。")
-        response = redirect(request, _DEVICES)
+        response = redirect(request, self.landing_page)
         self.auth.start(request, response)
         return response
 
@@ -252,7 +260,8 @@ class AdminPanel:
             form = await request.post()
             operation = form_value(form, "operation")
             if operation == "pair" and interface.pairing is not None:
-                pair_url = f"https://{request.host}/#purin-pair={interface.pairing.create()}"
+                origin = interface.public_url or f"https://{request.host}"
+                pair_url = f"{origin}/#purin-pair={interface.pairing.create()}"
             elif operation == "delete":
                 device_id = form_value(form, "device_id").strip()
                 try:
@@ -266,6 +275,16 @@ class AdminPanel:
                 error, status = "不支持的设备操作。", 400
 
         bindings = interface.devices.list()
+        if request.method == "GET":
+            if request.query.get("section") == "wait":
+                return redirect(request, _DEVICES) if bindings else web.Response(status=204)
+            if not bindings and request.query.get("welcome") == "1":
+                origin = interface.public_url or f"https://{request.host}"
+                return self._render(
+                    request, "setup", welcome=True, origin=origin,
+                    local_only=urlsplit(origin).hostname in {"localhost", "127.0.0.1", "::1"},
+                    pairing_minutes=PAIRING_MINUTES,
+                )
         profiles = {
             user: store.devices.profiles(user)
             for user in {binding.user_id for binding, _ in bindings}

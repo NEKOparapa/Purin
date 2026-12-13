@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN" hx-history="false">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"historyCacheSize":0,"historyRestoreAsHxRequest":false,"selfRequestsOnly":true,"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"responseHandling":[{"code":"[23]..|400","swap":true},{"code":"[45]..","swap":false,"error":true}]}'>
+  <title>首次设置 · Purin</title>
+  <link rel="stylesheet" href="/admin/static/admin.css">
+  <link rel="stylesheet" href="/admin/static/setup.css">
+  <script src="/admin/static/htmx.min.js" defer></script>
+  {% if welcome %}
+  <link rel="stylesheet" href="/admin/static/devices.css">
+  <script src="/admin/static/admin.js" defer></script>
+  <script src="/admin/static/devices.js" defer></script>
+  {% else %}
+  <script src="/admin/static/setup.js" defer></script>
+  {% endif %}
+</head>
+<body class="setup">
+  <header class="setup-header">
+    <div class="wordmark">
+      <svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <rect width="36" height="36" rx="11" fill="currentColor"/>
+        <path d="M11 11Q11.5 9 14 9h8q2.5 0 3 2l3 13Q18 28 8 24z" fill="#ffdc8d"/>
+        <path d="M10 15l1-4q.5-2 3-2h8q2.5 0 3 2l1 4q-8 2.5-16 0" fill="#ef9757"/>
+        <path d="M14 19v1m8-1v1m-5 1q1 1 2 0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </svg>
+      Purin
+    </div>
+    <form action="/admin/logout" method="post">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="button secondary" type="submit">退出登录</button>
+    </form>
+  </header>
+  <main>
+    {% include "fragments/setup.html" %}
+  </main>
+</body>
+</html>
