@@ -10,7 +10,7 @@ from pydantic import AwareDatetime, JsonValue, field_validator
 
 from purin.config.models import HTTPDeviceBinding
 from purin.events.core import DuplicateEventError, EventError, Receipt
-from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY
+from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY, CAMERA_SPAN_STATE_KEY
 from purin.events.core.desktop import WINDOW_SPAN_STATE_KEY
 from purin.events.ingress import EventGateway
 from purin.interfaces.desktop_window import DIGEST_PREFIX, DesktopSpan
@@ -47,6 +47,10 @@ async def perception(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     binding = interface.authenticate(request)
     data = await read_input(request, _PerceptionInput, "invalid_perception")
+    if data.state_key == CAMERA_SPAN_STATE_KEY:
+        if binding.device_type != "maixcam":
+            raise HTTPError(403, "camera_device_forbidden")
+        raise HTTPError(400, "camera_span_required")
     if data.state_key == AUDIO_RECORDING_STATE_KEY:
         raise HTTPError(400, "event_rejected")
     return await _activity_receipt(_observe(interface.gateway, binding, data))
@@ -130,11 +134,20 @@ async def desktop_window(request: web.Request) -> web.Response:
     return await interface.desktop_windows.submit(request, interface.authenticate(request))
 
 
+@routes.post("/v1/perceptions/camera-span")
+async def camera_span(request: web.Request) -> web.Response:
+    interface = request.app[HTTP_INTERFACE]
+    binding = interface.authenticate(request)
+    if binding.device_type != "maixcam":
+        raise HTTPError(403, "camera_device_forbidden")
+    return await interface.desktop_windows.submit(request, binding)
+
+
 @routes.post("/v1/perceptions/audio")
 async def audio_submit(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     binding = interface.authenticate(request)
-    if binding.device_type != "esp32":
+    if binding.device_type not in ("esp32", "maixcam"):
         raise HTTPError(403, "audio_device_forbidden")
     return await interface.audio.submit(request, binding)
 

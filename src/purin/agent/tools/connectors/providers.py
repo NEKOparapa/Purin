@@ -4,7 +4,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 
 from purin.events.integrations.connectors import device_connector_tools
-from purin.events.integrations.devices import DeviceCapabilities
+from purin.events.integrations.devices import MAIXCAM_TOOLS, DeviceCapabilities
 from purin.events.integrations.mcp_client import McpToolInfo
 from purin.events.storage.repositories.connectors import ConnectorRecord
 from purin.events.storage.sqlite import SQLiteStore
@@ -68,4 +68,11 @@ def device_providers(
     for device_id in sorted(devices):
         if device_id not in managed and (native := native_connector(device_id, capabilities)):
             providers.append(native)
+        if capabilities:
+            for name in MAIXCAM_TOOLS:
+                if name in capabilities.tools(device_id):
+                    label = "现场拍照" if name == "maixcam_snapshot" else "短时收音"
+                    providers.append(BuiltinConnector(
+                        f"purin:{name}", f"MaixCAM {label}", device_tool_info(name), device_id
+                    ))
     return providers

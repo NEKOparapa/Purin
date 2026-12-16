@@ -1,10 +1,11 @@
 {% macro device_row(device, archived=false) %}
   {% set binding = device.binding %}
-  {% set types = {"desktop":"桌面端","mobile":"手机","esp32":"ESP32"} %}
+  {% set types = {"desktop":"桌面端","mobile":"手机","esp32":"ESP32","maixcam":"MaixCAM"} %}
   {% set device_type = binding.device_type %}
   {% set platform, icon = {
     "windows": ("Windows", "desktop"), "macos": ("macOS", "desktop"),
-    "android": ("Android", "mobile"), "ios": ("iOS", "mobile"), "esp32": ("ESP32", "esp32")
+    "android": ("Android", "mobile"), "ios": ("iOS", "mobile"),
+    "esp32": ("ESP32", "esp32"), "maixcam": ("MaixCAM", "maixcam")
   }.get(device.platform, (types.get(device_type, "HTTP 设备"), device_type)) %}
   <li class="device-row">
     <div class="device-identity">
@@ -15,6 +16,8 @@
         {% elif icon == "esp32" %}
           <rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx=".6"/>
           <path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>
+        {% elif icon == "maixcam" %}
+          <rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M9 6l1.2-2h3.6L15 6"/><circle cx="12" cy="12.5" r="3.5"/>
         {% elif icon == "desktop" %}
           <rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3m-4 .5h8"/>
         {% else %}
@@ -24,6 +27,9 @@
       </span>
       <div>
         <h3>{{ device.name or binding.device_id }}</h3>
+        {% if device.sensing and not archived %}
+          <small>{{ {"active":"感知中", "paused":"隐私暂停", "vision_error":"视觉异常", "audio_error":"麦克风异常"}[device.sensing] }}</small>
+        {% endif %}
         {% if device.name and device.name != binding.device_id %}<code>{{ binding.device_id }}</code>{% endif %}
       </div>
     </div>

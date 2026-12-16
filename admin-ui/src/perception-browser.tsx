@@ -97,6 +97,8 @@ function RuleResult({ data }: { data: PerceptionStages }) {
     return <p>手机上报的前台停留时长不足 1 秒，已整条过滤。</p>
   if (data.filter_reason === 'mobile_short_dwell')
     return <p>手机应用前台停留时间过短，已整条过滤。</p>
+  if (data.filter_reason === 'audio_ambient_noise')
+    return <p>环境音转写仅包含音乐标记、字幕等内容，已过滤（0 分）。</p>
   if (data.filter_reason === 'audio_empty')
     return <p>录音片段未识别到有效语音，已过滤（0 分）。</p>
   if (data.audio_transcription === 'pending') return <p className="stage-note">录音正在后台转写…</p>

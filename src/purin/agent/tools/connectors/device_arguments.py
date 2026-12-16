@@ -85,6 +85,10 @@ _CODING_TASK = TypeAdapter(_CodingTask)
 _STATUS = TypeAdapter(_Args)
 
 
+class _Listen(_Args):
+    seconds: int = Field(default=5, ge=1, le=10, description="从现在开始收音的秒数")
+
+
 class _Alarm(_Args):
     hour: int = Field(ge=0, le=23, description="手机本地时间，24 小时制")
     minute: int = Field(ge=0, le=59)
@@ -261,6 +265,10 @@ def _contract(name: str) -> tuple[str, TypeAdapter[Any]] | None:
         return _ANDROID[name]
     if name == "obsidian":
         return "查询笔记库、列出、搜索、读取、写入或追加笔记", _OBSIDIAN
+    if name == "maixcam_snapshot":
+        return "请 MaixCAM 现拍一张照片并返回场景描述。仅在用户要求时调用。", _STATUS
+    if name == "maixcam_listen":
+        return "请 MaixCAM 短时收音并返回语音转写。仅在用户要求时调用。", TypeAdapter(_Listen)
     if name == "device_status":
         return "查询设备运行状态", _STATUS
     if name in {"powershell", "cmd", "sh", "bash", "pwsh"}:

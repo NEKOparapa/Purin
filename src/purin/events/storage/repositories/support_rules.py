@@ -213,6 +213,7 @@ class RuleEngine:
             "desktop.window_span",
             "mobile.app_usage",
             "mobile.location",
+            "camera.presence_span",
         )
         mode = (
             "observing"

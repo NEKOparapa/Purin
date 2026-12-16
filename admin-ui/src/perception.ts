@@ -7,9 +7,13 @@ export function batchInputs(item: HistoryItem) {
 export const labels: Record<string, string> = {
   'mobile.location': '地点',
   'mobile.app_activity': 'Purin移动端',
+  'camera.presence_span': '空间画面感知',
   'audio.recording': '录音片段',
   'reader.progress': '阅读进度',
   'recorder.state': '录音器状态',
+  scene: '场景',
+  ambient_audio: '环境音',
+  motion_events: '动作变化',
   domain: '网站',
   title: '标题',
   window_title: '窗口',
@@ -57,7 +61,9 @@ export function perceptionLabel(item: HistoryItem) {
   const key = text(payload.state_key)
   const bookTitle = key === 'reader.progress' ? text(value.title) : ''
   const baseTitle =
-    text(value.foreground_app) || labels[key] || key || text(item.raw?.type) || '设备观测'
+    payload.capture_mode === 'ambient'
+      ? '环境语音（说话者未确认）'
+      : text(value.foreground_app) || labels[key] || key || text(item.raw?.type) || '设备观测'
   const audioSeconds =
     key === 'audio.recording' &&
     typeof value.samples === 'number' &&
@@ -67,7 +73,7 @@ export function perceptionLabel(item: HistoryItem) {
       : null
   return {
     title: bookTitle ? `${baseTitle} · 《${bookTitle}》` : baseTitle,
-    subject: text(value.window_title) || text(value.title),
+    subject: text(value.window_title) || text(value.title) || text(value.scene),
     source: text(item.raw?.device_id) || item.source,
     duration:
       typeof value.duration_seconds === 'number'

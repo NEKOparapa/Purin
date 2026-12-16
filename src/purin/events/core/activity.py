@@ -16,8 +16,14 @@ from purin.events.core.presentation import body_text, origin_text, timestamp_tex
 from purin.events.core.types import AudioSegmentData, EventRecord, Identifier, _Record
 
 MOBILE_USAGE_STATE_KEY = "mobile.app_usage"
+CAMERA_SPAN_STATE_KEY = "camera.presence_span"
 AUDIO_RECORDING_STATE_KEY = "audio.recording"
 READER_PROGRESS_STATE_KEY = "reader.progress"
+
+_AMBIENT_AUDIO_LABELS: dict[str, str] = {
+    "music": "外放音乐/媒体",
+    "speech": "有人声",
+}
 
 
 class ActivityItem(_Record):
@@ -61,6 +67,8 @@ def perception_activity(event: EventRecord) -> ActivityItem:
         content = {key: payload[key] for key in ("subject", "state_key", "value")}
         if payload.get("state_key") == "mobile.location" and "map_location" in payload:
             content["map_location"] = payload["map_location"]
+        if payload.get("capture_mode") == "ambient":
+            content["capture_mode"] = "ambient"
         if payload.get("state_key") == AUDIO_RECORDING_STATE_KEY and "transcript" in payload:
             content["transcript"] = payload["transcript"]
     else:
@@ -113,6 +121,7 @@ def audio_recording_activity(
         content={
             "state_key": AUDIO_RECORDING_STATE_KEY,
             "transcript": transcript,
+            "capture_mode": event.payload.get("capture_mode", "manual"),
             "recording_id": audio.recording_id,
             "sequence": audio.sequence,
         },
@@ -227,6 +236,11 @@ def desktop_visual_activity(
     end = datetime.fromisoformat(str(last["occurred_at"]))
     assert start.tzinfo is not None
     _, visuals = window_span_details(value, start, end, zone or start.tzinfo)
+    if event.payload.get("state_key") == CAMERA_SPAN_STATE_KEY:
+        scene = value.get("scene")
+        heading = f"场景「{scene.strip() if isinstance(scene, str) and scene.strip() else '房间'}」"
+    else:
+        heading = f"应用「{value['foreground_app']}」"
     return perception_activity(event).model_copy(
         update={
             "activity_id": event.event_id + ":visual",
@@ -237,7 +251,7 @@ def desktop_visual_activity(
             "known_at": known_at,
             "content": "\n".join(
                 [
-                    f"应用「{value['foreground_app']}」",
+                    heading,
                     visuals,
                     device_label(value, event.device_id),
                 ]
@@ -246,20 +260,52 @@ def desktop_visual_activity(
     )
 
 
+def _camera_span_lines(
+    value: dict[str, JsonValue],
+    device_id: str,
+    started: datetime,
+    ended: datetime,
+    seconds: int | float,
+    zone: tzinfo,
+) -> list[str]:
+    raw_scene = value.get("scene")
+    scene = (
+        " ".join(raw_scene.split()) if isinstance(raw_scene, str) and raw_scene.strip() else "房间"
+    )
+    local_start, local_end = started.astimezone(zone), ended.astimezone(zone)
+    clock = "%H:%M:%S" if local_start.date() == local_end.date() else "%m-%d %H:%M:%S"
+    lines = [
+        f"空间驻留 · {scene}（{int(seconds)}s）",
+        f"{local_start.strftime(clock)} → {local_end.strftime(clock)}",
+    ]
+    motion = value.get("motion_events")
+    if type(motion) is int and motion > 0:
+        lines.append(f"动作变化：{motion} 次")
+    ambient = value.get("ambient_audio")
+    if isinstance(ambient, str) and ambient in _AMBIENT_AUDIO_LABELS:
+        lines.append(f"环境音：{_AMBIENT_AUDIO_LABELS[ambient]}")
+    if value.get("visual_observations"):
+        _, visuals = window_span_details(value, started, ended, zone)
+        if visuals:
+            lines.append(visuals)
+    lines.append(device_label(value, device_id))
+    return lines
+
+
 def _app_span(
     content: dict[str, JsonValue], device_id: str, zone: tzinfo | None = None
 ) -> tuple[str, datetime] | None:
     value = content.get("value")
     key = content.get("state_key")
-    if key not in (WINDOW_SPAN_STATE_KEY, MOBILE_USAGE_STATE_KEY) or not isinstance(value, dict):
+    if (
+        key not in (WINDOW_SPAN_STATE_KEY, MOBILE_USAGE_STATE_KEY, CAMERA_SPAN_STATE_KEY)
+        or not isinstance(value, dict)
+    ):
         return None
-    app = value.get("foreground_app")
     start, end = value.get("started_at"), value.get("ended_at")
     seconds = value.get("duration_seconds")
     if not (
-        isinstance(app, str)
-        and app
-        and isinstance(start, str)
+        isinstance(start, str)
         and isinstance(end, str)
         and isinstance(seconds, (float, int))
         and not isinstance(seconds, bool)
@@ -273,6 +319,14 @@ def _app_span(
     if started.tzinfo is None or ended.tzinfo is None or started > ended:
         return None
     zone = zone or started.tzinfo
+    if key == CAMERA_SPAN_STATE_KEY:
+        return (
+            "\n".join(_camera_span_lines(value, device_id, started, ended, seconds, zone)),
+            ended,
+        )
+    app = value.get("foreground_app")
+    if not (isinstance(app, str) and app):
+        return None
     if key == MOBILE_USAGE_STATE_KEY:
         local_start, local_end = started.astimezone(zone), ended.astimezone(zone)
         clock = "%H:%M:%S" if local_start.date() == local_end.date() else "%m-%d %H:%M:%S"
@@ -303,7 +357,12 @@ def activity_message(item: ActivityItem) -> UserMessage:
     source = "录音" if item.source_id.startswith("recording:") else item.source_id
     origin = origin_text("活动更新 · 感知", item.device_id, source)
     if item.event_type == AUDIO_RECORDING_STATE_KEY and isinstance(content, dict):
-        text = "录音转写：" + body_text(content.get("transcript", ""))
+        prefix = (
+            "环境语音（说话者未确认）："
+            if content.get("capture_mode") == "ambient"
+            else "录音转写："
+        )
+        text = prefix + body_text(content.get("transcript", ""))
     elif item.event_type == "state.observed" and isinstance(content, dict):
         subject = content.get("subject")
         state_key = content.get("state_key")

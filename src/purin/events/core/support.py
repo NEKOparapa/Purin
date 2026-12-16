@@ -23,6 +23,7 @@ CATALOG: dict[str, dict[str, type]] = {
     "desktop.window_span": {"foreground_app": str},
     "mobile.app_usage": {"foreground_app": str},
     "mobile.location": {"kind": str},
+    "camera.presence_span": {"scene": str, "ambient_audio": str},
 }
 
 

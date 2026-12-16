@@ -38,6 +38,7 @@ from purin.interfaces.http_routes import (
     connectors,
     conversation,
     history,
+    maixcam,
     notifications,
     pairing,
     questions,
@@ -127,6 +128,7 @@ class HTTPInterface:
             api_key=self.asr_key,
         )
         self.chat_media_slots = asyncio.Semaphore(4)
+        self.active_captures: set[str] = set()
         self.history_files = HistoryFiles(image_directory, self.audio.directory)
         self.memory_vaults = dict(memory_vaults or {})
         self.devices = HTTPDevices(gateway.store, self.settings.devices, environ)
@@ -326,6 +328,7 @@ class HTTPInterface:
             capture.routes,
             connectors.routes,
             terminal_tools.routes,
+            maixcam.routes,
             history.routes,
             notifications.routes,
             questions.routes,

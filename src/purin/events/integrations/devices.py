@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Sequence
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -10,6 +10,8 @@ from purin.config.models import HTTPDeviceBinding
 
 type ToolName = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$")]
 DEVICE_FRESH_SECONDS = 15
+type SensingState = Literal["active", "paused", "vision_error", "audio_error"]
+MAIXCAM_TOOLS = ("maixcam_snapshot", "maixcam_listen")
 
 
 def bound_device_names(
@@ -24,11 +26,25 @@ def bound_device_names(
     }
 
 
+def notification_devices(
+    bindings: Iterable[HTTPDeviceBinding], user_id: str, conversation_id: str
+) -> frozenset[str]:
+    """The MaixCAM app does not receive chat or notification deliveries."""
+    return frozenset(
+        b.device_id
+        for b in bindings
+        if b.user_id == user_id
+        and b.conversation_id == conversation_id
+        and b.device_type != "maixcam"
+    )
+
+
 class DeviceCapabilities:
     """Authenticated traffic indicates presence; only claims renew advertised tools."""
 
     def __init__(self) -> None:
         self._last_seen: dict[str, float] = {}
+        self._sensing: dict[str, tuple[float, SensingState]] = {}
         self._advertised: dict[str, tuple[float, tuple[str, ...]]] = {}
 
     def observe(self, device_id: str) -> None:
@@ -36,10 +52,23 @@ class DeviceCapabilities:
 
     def forget(self, device_id: str) -> None:
         self._last_seen.pop(device_id, None)
+        self._sensing.pop(device_id, None)
         self._advertised.pop(device_id, None)
 
-    def update(self, device_id: str, tools: Sequence[str]) -> None:
+    def sensing(self, device_id: str) -> SensingState | None:
+        state = self._sensing.get(device_id)
+        if state and monotonic() - state[0] <= DEVICE_FRESH_SECONDS:
+            return state[1]
+        return None
+
+    def update(
+        self, device_id: str, tools: Sequence[str], *, sensing: SensingState | None = None
+    ) -> None:
         now = monotonic()
+        if sensing:
+            self._sensing[device_id] = (now, sensing)
+        else:
+            self._sensing.pop(device_id, None)
         self._last_seen[device_id] = now
         if tools:
             self._advertised[device_id] = (now, tuple(tools))

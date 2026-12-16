@@ -7,7 +7,7 @@ from pydantic import JsonValue
 from purin.agent import ToolContext
 from purin.config.models import HTTPDeviceBinding
 from purin.events.core.coding_agents import CODING_AGENT_NAMES, CODING_TASK_TIMEOUT_SECONDS
-from purin.events.integrations.devices import DeviceCapabilities, bound_device_names
+from purin.events.integrations.devices import MAIXCAM_TOOLS, DeviceCapabilities, bound_device_names
 from purin.events.storage.sqlite import SQLiteStore
 
 
@@ -45,6 +45,12 @@ class DeviceConnectorCalls:
         if not context.run_id:
             raise ValueError("远程调用需要 Agent 的运行 ID")
         timeout = 120 if tool == "mac_speak" else 30
+        if tool in MAIXCAM_TOOLS:
+            if not any(
+                b.device_id == device_id and b.device_type == "maixcam" for b in self.bindings()
+            ):
+                raise ValueError("目标设备不是 MaixCAM")
+            timeout = 90
         if tool in CODING_AGENT_NAMES:
             timeout = CODING_TASK_TIMEOUT_SECONDS
         call = self.queue.create(

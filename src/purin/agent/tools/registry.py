@@ -47,7 +47,7 @@ class _SharedTools:
 
     def scoped(
         self, conversation: str | None, reply_device_id: Callable[[], str | None],
-        *, include_device_messaging: bool,
+        *, background: bool,
     ) -> tuple[Tool[Any], ...]:
         tools: list[Tool[Any]] = []
         calls = None
@@ -56,10 +56,14 @@ class _SharedTools:
             if self.devices is not None:
                 tools.extend(create_user_device_tools(
                     self.store, conversation, self.devices, self.workspace, reply_device_id,
-                    include_messaging=include_device_messaging,
+                    include_messaging=not background,
                 ))
+                # Keep on-demand camera and microphone access out of background agents.
+                bindings = self.devices.current
                 calls = DeviceConnectorCalls(
-                    self.store, conversation, self.devices.current,
+                    self.store, conversation,
+                    (lambda: tuple(b for b in bindings() if b.device_type != "maixcam"))
+                    if background else bindings,
                     self.devices.capabilities, reply_device_id,
                 )
         elif self.devices is not None:
@@ -104,7 +108,7 @@ def create_conversation_tools(
     )
     return (
         *shared.account(holidays),
-        *shared.scoped(conversation_id, reply_device_id, include_device_messaging=True),
+        *shared.scoped(conversation_id, reply_device_id, background=False),
         *web_tools,
         *conversation_reply_tools(), *memory_tools, *background_tools,
     )
@@ -135,7 +139,7 @@ def create_background_tools(
 
     @cache
     def tools_for(target: str | None) -> dict[str, Tool[Any]]:
-        scoped_tools = shared.scoped(target, lambda: None, include_device_messaging=False)
+        scoped_tools = shared.scoped(target, lambda: None, background=True)
         return {tool.name: tool for tool in scoped_tools}
 
     scoped = tools_for(conversations[0] if conversations else None)

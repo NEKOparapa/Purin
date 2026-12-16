@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from purin.events.core.activity import (
     AUDIO_RECORDING_STATE_KEY,
+    CAMERA_SPAN_STATE_KEY,
     MOBILE_USAGE_STATE_KEY,
     ActivityItem,
 )
@@ -11,6 +12,7 @@ from purin.events.core.desktop import WINDOW_SPAN_STATE_KEY
 from purin.events.core.perception_rules import filter_perception
 
 URGENT_AUDIO_POINTS = 100
+AMBIENT_AUDIO_POINTS = 25
 DEEP_ACTIVITY_POINTS = 5
 ROUTINE_ACTIVITY_POINTS = 2
 ROUTINE_BATCH_CAP = 25
@@ -26,12 +28,18 @@ class SalienceDecision:
     wait_seconds: float = 0.0
 
 
+def _audio_points(item: ActivityItem) -> tuple[int, bool]:
+    if isinstance(item.content, dict) and item.content.get("capture_mode") == "ambient":
+        return AMBIENT_AUDIO_POINTS, False
+    return URGENT_AUDIO_POINTS, True
+
+
 def score_activity_item(item: ActivityItem) -> tuple[int, bool]:
     """对单条已投影感知活动做纯确定性计分，返回 (分数, 是否高优直达)。"""
     if item.event_type == AUDIO_RECORDING_STATE_KEY:
         transcript = item.content.get("transcript") if isinstance(item.content, dict) else None
         if isinstance(transcript, str) and transcript.strip():
-            return URGENT_AUDIO_POINTS, True
+            return _audio_points(item)
         return 0, False
 
     retained = filter_perception(item)
@@ -46,7 +54,7 @@ def score_activity_item(item: ActivityItem) -> tuple[int, bool]:
         if state_key == AUDIO_RECORDING_STATE_KEY:
             transcript = retained.content.get("transcript")
             if isinstance(transcript, str) and transcript.strip():
-                return URGENT_AUDIO_POINTS, True
+                return _audio_points(retained)
             return 0, False
         if state_key == WINDOW_SPAN_STATE_KEY and isinstance(value, dict):
             duration = value.get("duration_seconds")
@@ -58,7 +66,7 @@ def score_activity_item(item: ActivityItem) -> tuple[int, bool]:
             ):
                 return DEEP_ACTIVITY_POINTS, False
             return ROUTINE_ACTIVITY_POINTS, False
-        if state_key == MOBILE_USAGE_STATE_KEY and isinstance(value, dict):
+        if state_key in (MOBILE_USAGE_STATE_KEY, CAMERA_SPAN_STATE_KEY) and isinstance(value, dict):
             seconds = value.get("seconds", value.get("duration_seconds"))
             if (
                 isinstance(seconds, int | float)

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from purin.events.core.activity import (
     AUDIO_RECORDING_STATE_KEY,
+    CAMERA_SPAN_STATE_KEY,
     MOBILE_USAGE_STATE_KEY,
     audio_recording_activity,
     perception_activity,
@@ -24,6 +25,7 @@ from purin.events.core.mobile_usage_rules import mobile_usage_filter_reason
 from purin.events.core.perception_rules import (
     SHORT_DWELL_SECONDS,
     filter_window,
+    is_ambient_audio_noise,
     is_purin_activity,
 )
 from purin.events.core.types import (
@@ -489,7 +491,8 @@ class SQLiteStore:
                 )
             if (
                 not short_visit
-                and state_key in ("desktop.window_span", MOBILE_USAGE_STATE_KEY)
+                and state_key
+                in ("desktop.window_span", MOBILE_USAGE_STATE_KEY, CAMERA_SPAN_STATE_KEY)
                 and (record.correlation_id or "").startswith("desktop-window:")
                 and record.payload.get("image_recognition") in ("pending", "awaiting_model")
                 and isinstance(frames, list)
@@ -548,14 +551,21 @@ class SQLiteStore:
                 return False
             event = self.get_event(event_id)
             cleaned = transcript.strip()
+            ambient_noise = (
+                bool(cleaned)
+                and event.payload.get("capture_mode") == "ambient"
+                and is_ambient_audio_noise(cleaned)
+            )
             event.payload["transcript"] = cleaned
-            event.payload["audio_transcription"] = "ready"
-            filter_reason = None if cleaned else "audio_empty"
+            event.payload["audio_transcription"] = "filtered" if ambient_noise else "ready"
+            filter_reason = (
+                "audio_ambient_noise" if ambient_noise else None if cleaned else "audio_empty"
+            )
             self._connection.execute(
                 "UPDATE perception_events SET data=?,filter_reason=? WHERE event_id=?",
                 (event.model_dump_json(), filter_reason, event_id),
             )
-            if not cleaned:
+            if not cleaned or ambient_noise:
                 return False
             return self.timeline._project_activity(
                 audio_recording_activity(event, cleaned, known_at=self._now()),

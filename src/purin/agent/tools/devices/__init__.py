@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from purin.agent import Tool
 from purin.agent.tools.devices.messaging import device_messaging_tool
 from purin.agent.tools.devices.statuses import device_statuses_tool
-from purin.events.integrations.devices import bound_device_names
+from purin.events.integrations.devices import notification_devices
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -45,7 +45,7 @@ def create_user_device_tools(
         return (statuses,)
 
     def notification_targets() -> frozenset[str]:
-        return frozenset(bound_device_names(devices.current(), user, conversation))
+        return notification_devices(devices.current(), user, conversation)
 
     return (
         statuses,

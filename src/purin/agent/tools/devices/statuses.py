@@ -7,7 +7,11 @@ from pydantic import BaseModel, ConfigDict
 
 from purin.agent import Tool, ToolContext, ToolResult
 from purin.config.models import HTTPDeviceBinding
-from purin.events.integrations.devices import DeviceCapabilities, bound_device_names
+from purin.events.integrations.devices import (
+    DeviceCapabilities,
+    bound_device_names,
+    notification_devices,
+)
 from purin.events.storage.sqlite import SQLiteStore
 
 
@@ -26,7 +30,7 @@ def device_statuses_tool(
         current = bindings()
         names = bound_device_names(current, user)
         targets = (
-            bound_device_names(current, user, conversation) if conversation is not None else {}
+            notification_devices(current, user, conversation) if conversation is not None else ()
         )
         observed = store.devices.profiles(user)
         devices = []
@@ -41,6 +45,7 @@ def device_statuses_tool(
                     "name": (profile.name if profile else None) or default_name,
                     "platform": profile.platform if profile else None,
                     "status": capabilities.presence(device_id)[0],
+                    **({"sensing": state} if (state := capabilities.sensing(device_id)) else {}),
                     "can_notify": can_notify,
                 }
             )

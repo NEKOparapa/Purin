@@ -189,6 +189,7 @@ class RemoteCallStore:
         conversation_id: str,
         device_id: str,
         tools: Sequence[str],
+        active_ms: int | None = None,
     ) -> RemoteClaim | None:
         if not tools:
             return None
@@ -199,9 +200,13 @@ class RemoteCallStore:
             slots = ",".join("?" for _ in tools)
             row = self._db.execute(
                 "SELECT * FROM remote_tool_calls WHERE user_id=? AND conversation_id=? "
-                f"AND device_id=? AND status='queued' AND deadline>? AND tool IN ({slots}) "
+                "AND device_id=? AND status='queued' AND deadline>? "
+                f"AND (? IS NULL OR created_at>=?) AND tool IN ({slots}) "
                 "ORDER BY seq LIMIT 1",
-                (user_id, conversation_id, device_id, now, *tools),
+                (
+                    user_id, conversation_id, device_id, now,
+                    active_ms, now - (active_ms or 0) / 1000, *tools,
+                ),
             ).fetchone()
             if row is None:
                 return None
@@ -223,6 +228,21 @@ class RemoteCallStore:
                 timeout_seconds=row["timeout_seconds"],
                 claim_token=token,
             )
+
+    def running_claim(
+        self, *, user_id: str, conversation_id: str, device_id: str, id: str, claim_token: str
+    ) -> RemoteCall:
+        """Check the lease before processing any one-shot media."""
+        row = self._db.execute(
+            "SELECT * FROM remote_tool_calls WHERE user_id=? AND conversation_id=? "
+            "AND device_id=? AND id=? AND status='running' AND deadline>?",
+            (user_id, conversation_id, device_id, id, self._store.now_utc().timestamp()),
+        ).fetchone()
+        if row is None or not hmac.compare_digest(
+            row["claim_hash"], hashlib.sha256(claim_token.encode()).digest()
+        ):
+            raise LookupError("Unknown or expired device tool claim")
+        return _record(row)
 
     def complete(
         self,

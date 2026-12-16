@@ -8,7 +8,7 @@ from pathlib import Path
 from aiohttp import web
 
 from purin.events.core import AudioSegmentData, EventError, EventRecord
-from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY
+from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY, CAMERA_SPAN_STATE_KEY
 from purin.events.core.attachments import HistoryAttachment
 from purin.events.core.presentation import timestamp_text
 from purin.events.storage.sqlite import SQLiteStore
@@ -53,7 +53,7 @@ class HistoryFiles:
         fingerprint = event.correlation_id or ""
         frames = event.payload.get("frames")
         if (
-            state_key not in ("desktop.window_span", "mobile.app_usage")
+            state_key not in ("desktop.window_span", "mobile.app_usage", CAMERA_SPAN_STATE_KEY)
             or not re.fullmatch(r"desktop-window:[0-9a-f]{64}", fingerprint)
             or not isinstance(frames, list)
         ):

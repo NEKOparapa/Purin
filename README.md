@@ -19,7 +19,8 @@
   <b>🧠 Purin 核心大脑</b> ·
   <a href="https://github.com/NEKOparapa/purin-desktop">💻 Desktop 桌面端</a> ·
   <a href="https://github.com/NEKOparapa/purin-mobile">📱 Mobile 移动端</a> ·
-  <a href="https://github.com/NEKOparapa/purin-esp32">📟 ESP32 墨水屏终端</a>
+  <a href="https://github.com/NEKOparapa/purin-esp32">📟 ESP32 墨水屏终端</a> ·
+  <a href="https://github.com/NEKOparapa/purin-maixcam">📷 MaixCAM 空间感知</a>
 </p>
 
 </div>
@@ -57,7 +58,7 @@
 
 ## 🧩 一脑多端，全场景生态
 
-Purin 由核心引擎与三类原生终端共同组成，你可以从单台设备起步，随时按自己的生活方式扩展：
+Purin 由核心引擎与四类原生终端共同组成，你可以从单台设备起步，随时按自己的生活方式扩展：
 
 | 项目 | 角色定位 | 支持平台 | 获取与入口 |
 | :--- | :--- | :--- | :--- |
@@ -65,6 +66,9 @@ Purin 由核心引擎与三类原生终端共同组成，你可以从单台设�
 | **[Purin Desktop](https://github.com/NEKOparapa/purin-desktop)** | 驻留桌面边缘的小猫伴侣、多模态对话窗与本地 CLI AI 连接器 | Windows · macOS | [仓库主页](https://github.com/NEKOparapa/purin-desktop) · [下载安装包](https://github.com/NEKOparapa/purin-desktop/releases/latest) |
 | **[Purin Mobile](https://github.com/NEKOparapa/purin-mobile)** | 随身对话窗口、iOS / Android 原生系统连接器与移动生活感知 | Android · iOS | [仓库主页](https://github.com/NEKOparapa/purin-mobile) · [下载 APK](https://github.com/NEKOparapa/purin-mobile/releases/latest) |
 | **[Purin ESP32](https://github.com/NEKOparapa/purin-esp32)** | 安静不打扰的墨水屏阅读器、一键长时录音与桌面轻交互硬件终端 | ESP32-S3 · 3.97" E-Ink | [仓库主页](https://github.com/NEKOparapa/purin-esp32) |
+| **[Purin MaixCAM](https://github.com/NEKOparapa/purin-maixcam)** | 空间驻留关键帧、环境语音与按需拍照和收音 | MaixCAM Pro | [部署与权限](https://github.com/NEKOparapa/purin-maixcam#readme) |
+
+MaixCAM 通过管理后台扫码配对。画面描述需要开启 `events.perception.image.enabled` 并配置视觉模型，环境转写需要开启 `events.perception.audio.enabled` 并配置 ASR。主 Agent 的主动拍照和收音权限在设备端分别由 `allow_snapshot`、`allow_listen` 控制，默认关闭。收音默认 5 秒，最长 10 秒。
 
 ---
 
@@ -76,6 +80,7 @@ flowchart LR
         D1["💻 Purin Desktop<br/>桌面小猫 · 本地 AI 连接器"]
         D2["📱 Purin Mobile<br/>随身聊天 · 原生系统桥接"]
         D3["📟 Purin ESP32<br/>墨水屏阅读 · 长时录音"]
+        D4["📷 Purin MaixCAM<br/>空间感知 · 按需拍照和收音"]
     end
 
     subgraph Layers["四层事件入口"]

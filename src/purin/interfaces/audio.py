@@ -301,6 +301,7 @@ class AudioUploads:
                     source_id="recording:" + recording,
                 ).observe_audio(
                     audio,
+                    ambient=binding.device_type == "maixcam",
                     producer_event_id=f"audio:{recording}:{sequence}",
                     occurred_at=occurred_at,
                     source_seq=sequence,

@@ -419,7 +419,7 @@ class ConversationBindingSettings(_Settings):
         return value
 
 
-type HTTPDeviceType = Literal["desktop", "mobile", "esp32"]
+type HTTPDeviceType = Literal["desktop", "mobile", "esp32", "maixcam"]
 
 DEVICE_PLATFORM_TYPES: dict[str, HTTPDeviceType] = {
     "windows": "desktop",
@@ -427,6 +427,7 @@ DEVICE_PLATFORM_TYPES: dict[str, HTTPDeviceType] = {
     "android": "mobile",
     "ios": "mobile",
     "esp32": "esp32",
+    "maixcam": "maixcam",
 }
 
 

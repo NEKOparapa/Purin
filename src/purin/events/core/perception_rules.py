@@ -1,5 +1,6 @@
 """Filter short desktop visits and titles, keeping each surviving observation in order."""
 
+import re
 from datetime import datetime, tzinfo
 from typing import Literal, TypedDict
 
@@ -16,6 +17,37 @@ from purin.events.core.desktop_input import InputAction, filter_input
 from purin.events.core.types import EventRecord
 
 SHORT_DWELL_SECONDS = 8
+
+_MUSIC_NOTE_STRIP_RE = re.compile(r"[\s♪♫♬♩♭♮♯.,!?;:，。！？；：、~～…\-—()（）\[\]【】]+")
+_BRACKET_SOUND_RE = re.compile(
+    r"^(?:[\[(（【]\s*(?:音乐|纯音乐|伴奏|歌声|掌声|笑声|静音|噪音|环境音|music|singing|applause|silence|bgm)\s*[\])）】\s]*)+$",
+    re.IGNORECASE,
+)
+_ASR_HALLUCINATION_RE = re.compile(
+    r"^(?:"
+    r"纯音乐[，,\s]*请欣赏"
+    r"|字幕(?:由|制作|提供).*?(?:社区|提供)?"
+    r"|请不吝点赞[\s,，、]*订阅[\s,，、]*转发.*"
+    r"|(?:感谢|谢谢)(?:大家)?(?:的)?(?:观看|收看|收听)"
+    r"|thank\s+you\s+for\s+watching"
+    r"|subtitles?\s+by\s+.*"
+    r"|(?:作词|作曲|编曲|演唱|混音|制作人)\s*[:：].*"
+    r")[.。!！~～\s]*$",
+    re.IGNORECASE,
+)
+
+
+def is_ambient_audio_noise(transcript: str) -> bool:
+    """Reject empty music markers and common ASR subtitle/credit hallucinations on VAD streams."""
+    cleaned = transcript.strip()
+    if not cleaned:
+        return True
+    if not _MUSIC_NOTE_STRIP_RE.sub("", cleaned):
+        return True
+    if _BRACKET_SOUND_RE.fullmatch(cleaned):
+        return True
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    return bool(lines) and all(_ASR_HALLUCINATION_RE.fullmatch(line) is not None for line in lines)
 
 
 def is_purin_activity(state_key: object, value: object) -> bool:

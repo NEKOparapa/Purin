@@ -322,6 +322,7 @@ class AdminPanel:
                     "name": (profile.name if profile else None) or binding.display_name,
                     "platform": profile.platform if profile else None,
                     "age": age,
+                    "sensing": interface.device_capabilities.sensing(binding.device_id),
                 }
             )
         return self._render(

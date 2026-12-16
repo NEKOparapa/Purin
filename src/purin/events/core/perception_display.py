@@ -7,6 +7,7 @@ from datetime import datetime, tzinfo
 from pydantic import JsonValue
 
 from purin.events.core.activity import (
+    CAMERA_SPAN_STATE_KEY,
     MOBILE_USAGE_STATE_KEY,
     ActivityItem,
     timeline_line,
@@ -55,6 +56,7 @@ _PLATFORMS = {
     "ios": "手机",
     "mobile": "手机",
     "esp32": "ESP32",
+    "maixcam": "MaixCAM",
 }
 _APPS = {
     "chrome": "Chrome",
@@ -249,10 +251,35 @@ def _display_visit(
         f"device:{item.device_id}",
     ):
         return entry
-    app, seconds = visit.get("foreground_app"), visit.get("duration_seconds")
-    if not isinstance(app, str) or not app.strip() or not isinstance(seconds, int | float):
+    state_key = content.get("state_key")
+    seconds = visit.get("duration_seconds")
+    if not isinstance(seconds, int | float) or isinstance(seconds, bool) or seconds < 0:
         return entry
-    if isinstance(seconds, bool) or seconds < 0:
+    if state_key == CAMERA_SPAN_STATE_KEY:
+        if timeline_line(filtered, zone=zone) != projection:
+            return entry
+        duration = int(seconds)
+        raw_scene = visit.get("scene")
+        scene = (
+            " ".join(raw_scene.split())
+            if isinstance(raw_scene, str) and raw_scene.strip()
+            else "房间"
+        )
+        parts = [f"空间驻留 · {scene} {duration_text(duration)}"]
+        motion = visit.get("motion_events")
+        if type(motion) is int and motion > 0:
+            parts.append(f"动作变化 {motion} 次")
+        ambient = visit.get("ambient_audio")
+        if ambient == "music":
+            parts.append("环境音为外放音乐/媒体")
+        elif ambient == "speech":
+            parts.append("环境音为有人声")
+        _, visuals = window_span_details(visit, start, end, zone)
+        if visuals:
+            parts.append(visuals)
+        return replace(entry, body="，".join(parts), duration_seconds=duration)
+    app = visit.get("foreground_app")
+    if not isinstance(app, str) or not app.strip():
         return entry
     # Older persisted projections can use different rules. If reconstruction does
     # not match, the old text is authoritative, including any suppressed inputs.
@@ -261,7 +288,7 @@ def _display_visit(
     duration = int(seconds)
     body, group, plain = _compact_visit(
         visit,
-        content.get("state_key"),
+        state_key,
         " ".join(app.split()),
         duration,
         start,
@@ -287,7 +314,11 @@ def display_activity(
         # Captions can be filtered after the visual activity is created. Read its
         # persisted projection and only remove a positively identified footer.
         lines = body.splitlines()
-        if len(lines) >= 3 and lines[0].startswith("应用「") and lines[1].startswith("画面记录："):
+        if (
+            len(lines) >= 3
+            and lines[0].startswith(("应用「", "场景「"))
+            and lines[1].startswith("画面记录：")
+        ):
             platform, _, tail = lines[-1].partition(" ")
             original = item.content if isinstance(item.content, str) else ""
             if platform.casefold() in _PLATFORMS and tail and original.endswith("\n" + lines[-1]):
@@ -305,7 +336,7 @@ def display_activity(
         name,
         body,
     )
-    if key in (WINDOW_SPAN_STATE_KEY, MOBILE_USAGE_STATE_KEY):
+    if key in (WINDOW_SPAN_STATE_KEY, MOBILE_USAGE_STATE_KEY, CAMERA_SPAN_STATE_KEY):
         entry = _display_visit(item, value, entry, projection, zone, threshold, deduct_short)
     if notes and entry.body:
         entry = replace(

@@ -184,7 +184,13 @@ class SupportStore:
         value = item.content.get("value")
         if (
             key
-            not in ("reader.progress", "mobile.location", "mobile.app_usage", "desktop.window_span")
+            not in (
+                "reader.progress",
+                "mobile.location",
+                "mobile.app_usage",
+                "desktop.window_span",
+                "camera.presence_span",
+            )
             or not isinstance(key, str)
             or key not in self.catalog
             or not isinstance(value, dict)

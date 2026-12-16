@@ -132,6 +132,7 @@ export interface PerceptionStages {
     | 'location_unresolved'
     | 'short_dwell'
     | 'audio_empty'
+    | 'audio_ambient_noise'
     | null
   decisions: (
     | { kind: 'application' | 'title'; label: string; seconds: number; kept: boolean }
