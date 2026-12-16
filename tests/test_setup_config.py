@@ -17,6 +17,25 @@ def test_example_matches_new_instance_defaults() -> None:
     assert ConfigManager(example).load() == initial_config(public_url="https://localhost")
 
 
+def test_support_defaults_and_memory_dependency() -> None:
+    assert AppConfig().events.support_agent.enabled
+    assert not AppConfig().events.support_active
+    memory = {"user_dirs": {"local": "vault"}}
+    for config in (
+        initial_config(),
+        AppConfig.model_validate({"events": {"memory": memory}}),
+        ConfigManager(Path(__file__).parents[1] / "config/settings.example.json").load(),
+    ):
+        assert config.events.support_active
+        support = config.events.support_agent
+        assert support.mode == "proactive"
+        assert not (support.allow_perception or support.allow_location or support.allow_web)
+    disabled = {"memory": memory, "support_agent": {"enabled": False}}
+    assert not AppConfig.model_validate({"events": disabled}).events.support_active
+    no_memory = {"memory": {**memory, "enabled": False}}
+    assert not AppConfig.model_validate({"events": no_memory}).events.support_active
+
+
 def test_initial_config_is_explicit_and_round_trips(tmp_path: Path) -> None:
     assert AppConfig().setup is None
     manager = ConfigManager(tmp_path / "config" / "settings.json")

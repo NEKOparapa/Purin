@@ -29,7 +29,7 @@
   overflow: visible;
   pointer-events: none;
   fill: none;
-  stroke: #718aab;
+  stroke: #8eadd6;
   stroke-width: 1.4;
 }
 .agent-wire path { vector-effect: non-scaling-stroke; }
@@ -105,14 +105,18 @@
   gap: 0.46rem;
   min-height: 7.4rem;
   text-align: center;
-  background: #23395a;
+  background: #1a4756;
+  border-color: #4aaca2;
+}
+.agent-node-runtime[aria-pressed="true"] {
+  background: #20535f; border-color: #7bdecd;
 }
 .agent-node-runtime .agent-node-icon {
   width: 2.2rem;
   height: 2.2rem;
-  border: 1px solid #839cce;
+  border: 1px solid #5daca9;
   border-radius: 0.62rem;
-  background: #395382;
+  background: #215c64;
   color: #e9f2ff;
 }
 .agent-node-runtime .agent-node-icon svg { width: 1.4rem; height: 1.4rem; }
@@ -133,6 +137,7 @@
   background: #a4b4ca;
   vertical-align: 0.07em;
 }
+.agent-node[data-active] { border-color: #81edcf; box-shadow: 0 0 0 3px #81edcf22; }
 .agent-node[data-active] .agent-node-icon { color: #a9f6e3; }
 .agent-node-runtime[data-active] .agent-node-summary::before {
   background: #8de4c8;

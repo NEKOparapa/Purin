@@ -1,6 +1,6 @@
 export type HistoryView =
   | 'conversation' | 'notification' | 'perception' | 'chat'
-  | 'perceptionagent' | 'memoryagent'
+  | 'perceptionagent' | 'memoryagent' | 'supportagent'
 
 export type RecordType = 'sms' | 'call_log' | 'contacts' | 'notion' | 'recording_list' | 'document'
 export interface ImportedRecord {

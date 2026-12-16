@@ -83,6 +83,7 @@ class RunControl:
     # After an interruption or a failed legacy run, an earlier inbox batch can enter
     # the summary if necessary. The latest batch and durable read cursor are preserved.
     compactable_inbox_boundary: Callable[[], int] | None = None
+    allow_tool: Callable[[str], bool] | None = None
 
 
 class AgentRunner:
@@ -114,6 +115,7 @@ class AgentRunner:
         for name, value in (("tool_timeout", tool_timeout), ("model_timeout", model_timeout)):
             if value is not None and (not math.isfinite(value) or value <= 0):
                 raise ValueError(f"{name} must be finite and positive")
+        self._allow_tool: Callable[[str], bool] | None = None
         self._tools = {tool.name: tool for tool in tools}
         if len(self._tools) != len(tools):
             raise ValueError("Tool names must be unique")
@@ -371,6 +373,7 @@ class AgentRunner:
         self._error = None
         self._turn = 0
         try:
+            self._allow_tool = control.allow_tool if control else None
             self._run_id = control.run_id if control is not None else run_id
             self._run_system_suffix = system_prompt_suffix
             self._trim_system_prompt_suffix = trim_system_prompt_suffix
@@ -387,6 +390,7 @@ class AgentRunner:
             self._references = ()
             self._tail_references = ()
             self._run_start = None
+            self._allow_tool = None
             self._run_system_prompt = self._system_prompt
             self._run_system_suffix = ""
             self._trim_system_prompt_suffix = False
@@ -580,7 +584,11 @@ class AgentRunner:
         return AgentContext(
             self._run_system_prompt,
             messages,
-            tuple(tool.definition for tool in self._tools.values()),
+            tuple(
+                tool.definition
+                for tool in self._tools.values()
+                if self._allow_tool is None or self._allow_tool(tool.name)
+            ),
             self._references,
             reply_task,
             self._tail_references,
@@ -889,6 +897,8 @@ class AgentRunner:
         await self._check_cancelled()
         if self._validate_run is not None:
             self._validate_run()
+        if self._allow_tool is not None and not self._allow_tool(call.name):
+            return ToolResult("此通知没有授予该工具的使用权限", True)
         tool = self._tools.get(call.name)
         if tool is None:
             return ToolResult(f"Unknown tool: {call.name}", True)

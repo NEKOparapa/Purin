@@ -31,6 +31,7 @@ _MAX = 2**63 - 1
 _AGENT_VIEWS = {
     "perceptionagent": ("perception", "感知 Agent"),
     "memoryagent": ("memory", "记忆 Agent"),
+    "supportagent": ("support", "支援 Agent"),
 }
 _VIEWS = {
     *_AGENT_VIEWS,

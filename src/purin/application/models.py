@@ -101,6 +101,7 @@ class ModelSet:
     api_keys: APIKeyRegistry | None = None
     memory_model: Model | None = None
     perception_model: Model | None = None
+    support_model: Model | None = None
 
 
 @asynccontextmanager
@@ -138,6 +139,12 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
         perception = config.events.perception_agent
         if memory.enabled and memory.user_dirs and perception.enabled:
             perception_model = await model_for(perception.model, "perception")
+        support = config.events.support_agent
+        support_model = (
+            await model_for(support.model, "support")
+            if config.events.support_active and support.mode != "observe"
+            else None
+        )
         yield ModelSet(
             main=main,
             subagents=subagents,
@@ -145,4 +152,5 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
             api_keys=keys,
             memory_model=memory_model,
             perception_model=perception_model,
+            support_model=support_model,
         )

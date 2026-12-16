@@ -116,6 +116,8 @@ class AgentRun:
             # Keep the activity block separate from the daily note, blackboard and tool receipts.
             data["perception_batch_text"] = perception_batch_text
         for call in data.get("tool_calls", ()):
+            if call["name"] == "support_prepare" and "content" in call["arguments"]:
+                call["arguments"]["content"] = "[附件正文保存在支援材料中]"
             if call["name"] == "ConnectorCredentialSave" and "values" in call["arguments"]:
                 call["arguments"]["values"] = "[敏感信息已隐藏]"
         payload = encode_json(redact_audit_value(data))
@@ -219,9 +221,11 @@ class AgentRunStore:
     def track(
         self,
         user: str,
-        agent: Literal["perception", "memory"],
+        agent: Literal["perception", "memory", "support"],
         channel: str,
-        *, batch_key: str | None = None, owner_id: str | None = None,
+        *,
+        batch_key: str | None = None,
+        owner_id: str | None = None,
         commit_progress: Callable[[], None] | None = None,
         start_progress: Callable[[], None] | None = None,
         on_created: Callable[[int], None] | None = None,

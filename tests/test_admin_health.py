@@ -130,10 +130,14 @@ def test_health_observes_supervisor_and_account_backoff(tmp_path: Path) -> None:
                 await asyncio.wait_for(failed.wait(), timeout=2)
                 snapshot = scheduler.health()
                 assert snapshot["status"] == "degraded"
-                assert snapshot["workers"] == {"memory": "retrying", "perception": "retrying"}
+                assert snapshot["workers"] == {
+                    "memory": "retrying", "perception": "retrying", "support": "running"
+                }
                 assert "private" not in str(snapshot)
         assert not memory.retrying
-        assert scheduler.health()["workers"] == {"memory": "stopped", "perception": "stopped"}
+        assert scheduler.health()["workers"] == {
+            "memory": "stopped", "perception": "stopped", "support": "stopped"
+        }
 
     with SQLiteStore(records_storage_path=tmp_path / "records") as store:
         asyncio.run(run(store))

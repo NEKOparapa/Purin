@@ -26,6 +26,7 @@ const controls: Record<
   chat: agentControls,
   perceptionagent: agentControls,
   memoryagent: agentControls,
+  supportagent: agentControls,
   conversation: { placeholder: '搜索消息或设备' },
   notification: { placeholder: '搜索通知内容或来源' },
   perception: {

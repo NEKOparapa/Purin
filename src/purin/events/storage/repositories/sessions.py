@@ -351,6 +351,8 @@ class SessionStore:
                 (job.conversation_id, job_id),
             )
             if not already_applied and not defer_input:
+                if self._store.support.users and job.layer == "notification":
+                    self._store.support.handoffs.admit(job_id, job_id)
                 initial = self.input_message(self._store.get_event(row["event_id"]))
                 self._store._connection.execute(
                     "UPDATE dispatch_jobs SET input_run_id=job_id,input_index=0,messages=? "
@@ -453,6 +455,15 @@ class SessionStore:
             prefix = list(messages)
             inputs: list[SessionInput] = []
             for _, job_id, item in sorted(selected, key=lambda item: item[0]):
+                if item.event.type == "support.handoff" and not self._store.support.handoffs.admit(
+                    job_id, run_id
+                ):
+                    if job_id == run_id:
+                        raise EventError("Expired support handoff")
+                    self._store._connection.execute(
+                        "UPDATE dispatch_jobs SET status='expired' WHERE job_id=?", (job_id,)
+                    )
+                    continue
                 same_target = item.shares_target(target)
                 self._store._connection.execute(
                     "UPDATE dispatch_jobs SET input_run_id=?,input_index=?,run_id=?,status=?,"
@@ -586,7 +597,7 @@ class SessionStore:
             for result in results:
                 self._settle_tool(run_id, result)
             self._close_tool_batch(run_id)
-            self._complete_run(run_id)
+            self._complete_run(run_id,silent=True)
 
     def _close_tool_batch(self, run_id: str) -> bool:
         batch = self._store._connection.execute(
@@ -636,7 +647,8 @@ class SessionStore:
         self._complete_run(job.job_id)
         self._append_output(job, reply_device_id, response, is_final=True)
 
-    def _complete_run(self, run_id: str) -> None:
+    def _complete_run(self, run_id: str, *, silent:bool=False) -> None:
+        self._store.support.completed(run_id,silent=silent)
         self._store._connection.execute(
             "UPDATE dispatch_jobs SET status='completed',error=NULL WHERE run_id=?",
             (run_id,),
@@ -657,6 +669,8 @@ class SessionStore:
             layer=job.layer,
             text=response,
         )
+        if response and not self._store.support.handoffs.output(job.job_id, output.output_id):
+            return
         self._store._connection.execute(
             "INSERT INTO outputs(output_id,event_id,job_id,user_id,conversation_id,device_id,"
             "layer,text,is_final) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -740,6 +754,7 @@ class SessionStore:
             self._write_prefix(
                 run_id, (*prefix, self.input_message(self._store.get_event(row["event_id"])))
             )
+        self._store.support.completed(run_id, failed=True)
         if not interrupted and error.startswith("ContextLimitError:"):
             job = self.get_job(run_id)
             read = self.load_model_read_count(job.conversation_id, job.user_id)

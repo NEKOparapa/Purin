@@ -56,6 +56,7 @@ from purin.events.storage.repositories.outputs import OutputStore
 from purin.events.storage.repositories.perception_agent import PerceptionAgentStore
 from purin.events.storage.repositories.schedules import ScheduleStore
 from purin.events.storage.repositories.sessions import SessionStore
+from purin.events.storage.repositories.support import SupportStore
 from purin.events.storage.repositories.timeline import TimelineStore
 from purin.events.storage.schema import SchemaManager
 
@@ -102,6 +103,7 @@ class SQLiteStore:
             self.holiday_years = HolidayYearStore(self._connection)
             self.desktop = DesktopStore(self)
             self.devices = DeviceStore(self)
+            self.support = SupportStore(self)
             self.timeline = TimelineStore(self)
             self.perception_agent = PerceptionAgentStore(self)
             self.sessions = SessionStore(self)
@@ -276,6 +278,10 @@ class SQLiteStore:
             if event.layer != "conversation":
                 raise EventError("Chat images require a user message")
             event.payload["image_hashes"] = [sha256(image).hexdigest() for image in images]
+        if event.type == "support.handoff" or event.device_id.startswith(
+            ("purin:internal:support:", "purin:internal:schedule:")
+        ):
+            raise EventError("Reserved internal event")
         self._check_event_size(event)
         with self._transaction():
             receipt = self._append_event(event)
@@ -419,6 +425,22 @@ class SQLiteStore:
                         job_id,
                         record.device_id,
                     ),
+                )
+            if (
+                record.type == "schedule.due"
+                and record.layer == "notification"
+                and record.device_id.startswith("purin:internal:schedule:")
+                and record.correlation_id
+                and initial_status == "queued"
+            ):
+                self.support.signal(
+                    record.user_id,
+                    record.conversation_id,
+                    "schedule.due",
+                    "event:" + record.event_id,
+                    record.occurred_at.timestamp(),
+                    {"schedule_id": record.correlation_id},
+                    expires_at_ts,
                 )
         elif record.layer == "perception":
             state_key, value = record.payload.get("state_key"), record.payload.get("value")

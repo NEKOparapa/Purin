@@ -59,6 +59,9 @@ class SessionRun:
             model_read_count=self._read_count,
             record_model_read=self._record_model_read,
             compactable_inbox_boundary=self._compactable_inbox_boundary,
+            allow_tool=partial(store.support.handoffs.allow_tool, run_id)
+            if store.support.users
+            else None,
         )
 
     def _model_boundary(self, stored_boundary: int) -> int:

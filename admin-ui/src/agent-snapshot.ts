@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-export type AgentKind = 'main' | 'memory' | 'perception' | 'subagent'
+export type AgentKind = 'main' | 'memory' | 'support' | 'perception' | 'subagent'
 export type Phase = 'idle' | 'running' | 'model' | 'tool'
 
 export interface AgentEvent {

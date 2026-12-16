@@ -95,8 +95,10 @@ def _save_keys(config: AppConfig, base_dir: Path, key: SecretStr) -> None:
         values["slot:memory"] = key.get_secret_value()
     if config.events.perception_agent.enabled:
         values["slot:perception"] = key.get_secret_value()
+    if config.events.support_active and config.events.support_agent.mode != "observe":
+        values["slot:support"] = key.get_secret_value()
     APIKeyRegistry(config, base_dir=base_dir).update_many(
-        values, clear={"slot:memory", "slot:perception"} - values.keys()
+        values, clear={"slot:memory", "slot:perception", "slot:support"} - values.keys()
     )
 
 
@@ -192,6 +194,9 @@ class SetupService:
         memory: bool,
         perception: bool,
         share_key: bool,
+        support: bool | None = None,
+        proactive: bool | None = None,
+        support_perception: bool = False,
     ) -> None:
         async with self._lock:
             self._check_pending()
@@ -207,10 +212,21 @@ class SetupService:
             for value in (nickname, character, timezone):
                 if "\x00" in value or contains_secret(value) or (len(key) >= 8 and key in value):
                     raise SetupError("请移除偏好中的敏感信息或无效字符。", clear_inputs=True)
+            defaults = self.config.events.support_agent
+            if support is None:
+                support = memory and defaults.enabled
+            if proactive is None:
+                proactive = support and defaults.mode == "proactive"
+            if (
+                (support and not memory)
+                or (proactive and not support)
+                or (support_perception and not (perception and support))
+            ):
+                raise SetupError("请先开启长期记忆和支援，使用感知信息还需开启日常感知。")
             if perception and not memory:
                 raise SetupError("启用自动感知需要同时启用长期记忆。")
             if memory and not share_key:
-                raise SetupError("开启长期记忆或感知需要授权共用主模型密钥。")
+                raise SetupError("开启后台任务需要授权共用主模型密钥。")
             if len(nickname) > 64 or not nickname.isprintable() or len(character) > 2000:
                 raise SetupError("称呼最多 64 个单行字符，角色与性格最多 2000 个字符。")
             if len(timezone) > 255 or not timezone.isprintable():
@@ -222,6 +238,12 @@ class SetupService:
             events["perception"]["timezone"] = timezone.strip()
             events["memory"].update(enabled=memory, model=None)
             events["perception_agent"].update(enabled=perception, model=None)
+            events["support_agent"].update(
+                enabled=support,
+                model=None,
+                mode="proactive" if proactive else "prepare_only",
+                allow_perception=support_perception,
+            )
             if not memory:
                 # 关闭记忆后不会组装档案，将当前偏好放在主 Agent 提示中。
                 if nickname:

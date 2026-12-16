@@ -71,6 +71,8 @@ def test_setup_pages_require_login_verified_model_and_explicit_preferences(
             assert ("<!doctype" in html) is not skip
             doc = BeautifulSoup(html, "html.parser")
             assert doc.select_one("option[selected]")["value"] == "Asia/Tokyo"
+            defaults = {"share_key", "memory", "support", "proactive"}
+            assert {el["name"] for el in doc.select("input[type=checkbox][checked]")} == defaults
             ticket = doc.select_one("input[name=ticket]")["value"]
             refreshed = await (await client.get("/admin/setup", headers=headers)).text()
             assert ticket in refreshed and "demo" in refreshed and secret not in refreshed
@@ -104,7 +106,7 @@ def test_setup_pages_require_login_verified_model_and_explicit_preferences(
                 result = await submit(
                     "finish", ticket=ticket, nickname="小雨", character="好" * 2000,
                     timezone="Asia/Shanghai", memory="1", perception="1", share_key="1",
-                    skip="1" if skip else "0",
+                    support="1", proactive="1", skip="1" if skip else "0",
                 )
                 assert result.status == (200 if skip else 303)
                 assert result.headers["HX-Redirect" if skip else "Location"] == (
@@ -115,6 +117,8 @@ def test_setup_pages_require_login_verified_model_and_explicit_preferences(
                 final, _, nickname, character = commit.await_args.args
                 assert final.events.memory.enabled is not skip
                 assert final.events.perception_agent.enabled is not skip
+                assert final.events.support_active is not skip
+                assert not final.events.support_agent.allow_perception
                 zone = "Asia/Tokyo" if skip else "Asia/Shanghai"
                 assert final.events.perception.timezone == zone
                 assert nickname == ("" if skip else "小雨")

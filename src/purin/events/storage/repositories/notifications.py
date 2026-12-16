@@ -87,6 +87,7 @@ class NotificationStore:
         read: bool = False,
     ) -> notifications.NotificationItem:
         with self._store._transaction():
+            self._store.support.handoffs.delivery(notification_id, "read" if read else "received")
             return notifications.acknowledge(
                 self._store._connection,
                 (device_id, user_id, conversation_id),

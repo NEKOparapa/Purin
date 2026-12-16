@@ -78,7 +78,7 @@ function stageTimeline(prior: PageState, updated: HistoryPage): PageState {
 }
 
 export function useHistoryPages(view: HistoryView) {
-  const agentHistory = view === 'perceptionagent' || view === 'memoryagent'
+  const agentHistory = view === 'perceptionagent' || view === 'memoryagent' || view === 'supportagent'
   const deferred =
     agentHistory || view === 'chat' || view === 'conversation' || view === 'notification'
   const [page, setPage] = useState<PageState>({ ...emptyPage, loading: true })

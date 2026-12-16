@@ -1,0 +1,219 @@
+import {
+  ArrowRight, Bell, BookOpen, BrainCircuit, CalendarClock, ClipboardList, Files, FolderOpen,
+  GitBranch, Inbox, Layers3, ListFilter, ListTodo, MessagesSquare, Radio, Send, Settings2,
+  Smartphone, UserRound, Wrench,
+} from 'lucide-react'
+import { AgentFlow, FlowLink, type FlowLayout } from './agent-flow'
+import type { GraphNode } from './agent-graph'
+import type { Agent } from './agent-snapshot'
+
+interface Props {
+  agent: Agent
+  agents: Agent[]
+  stale: boolean
+  canHandoff: boolean
+  onInspect: (node: GraphNode) => void
+  onAgent: (id: string) => void
+  onStructure: () => void
+}
+
+const labels = {
+  prompt: '查看提示词', tools: '查看工具', runtime: '查看近期活动', model: '查看模型', blackboard: '预览共享黑板',
+}
+
+function roleLayout({ agent, agents, canHandoff, onInspect, onAgent }: Props): FlowLayout {
+  function inspect(node: GraphNode) {
+    return <button type="button" onClick={() => onInspect(node)}>
+      {labels[node]}<ArrowRight size={14} aria-hidden />
+    </button>
+  }
+  function visit(id: string) {
+    const peer = agents.find(a => a.id === id)
+    return peer && <button type="button" onClick={() => onAgent(id)}>
+      查看{peer.name}<ArrowRight size={14} aria-hidden />
+    </button>
+  }
+  const perception = agents.find(a => a.kind === 'perception')?.enabled
+  const memory = agents.find(a => a.kind === 'memory')?.enabled
+  const events = <FlowLink href="/admin/events">查看事件记录</FlowLink>
+  const vault = <FlowLink href="/admin/memory">查看记忆文件</FlowLink>
+  const activity = inspect('runtime')
+
+  if (agent.kind === 'main') {
+    const hasVault = agent.blackboard?.enabled
+    const blackboard = hasVault && perception
+    const subagents = agents.filter(a => a.kind === 'subagent')
+    return {
+      steps: [
+        {
+          id: 'inbox', title: '会话入口', label: '交流层 · 通知层', icon: Inbox,
+          detail: '用户消息、到期日程和子任务结果按所属会话进入调度队列。' +
+            (canHandoff ? '支援材料也经通知层交给主 Agent，由它决定是否跟进。' : ''), action: events,
+        },
+        {
+          id: 'context', title: '组装上下文', icon: Layers3,
+          label: blackboard ? '历史 · 记忆 · 黑板' : hasVault ? '历史与长期记忆' : '历史与当前输入',
+          detail: '恢复当前会话的历史与待处理输入。' +
+            (hasVault ? '按预算加载角色、用户画像和笔记索引。' : '当前预览没有可用的记忆目录。') +
+            (blackboard ? '共享黑板作为临时背景附在末尾。' : ''), action: inspect('prompt'),
+        },
+        {
+          id: 'main', title: agent.name, label: '理解与决策', icon: MessagesSquare,
+          detail: '结合上下文和工具结果决定如何回应。可以直接回复、委派任务，或对暂时无需处理的通知保持静默。',
+          action: activity,
+        },
+        {
+          id: 'delivery', title: '回复投递', label: '消息与附件', icon: Send,
+          detail: '回复按会话的目标投递。需要向指定设备发送消息或文件时，主 Agent 可以调用设备工具。', action: inspect('tools'),
+        },
+        {
+          id: 'device', title: '用户设备', label: '接收回复', icon: Smartphone,
+          detail: '设备根据绑定关系和支持的能力接收消息。用户的追问和更正从交流层回到会话。',
+          action: <FlowLink href="/admin/devices">查看设备绑定</FlowLink>,
+        },
+      ],
+      branch: [
+        {
+          id: 'delegate', title: '后台委派', label: '分配独立任务', icon: GitBranch,
+          detail: '主 Agent 用 subagent_control 提交任务与所需背景，取得任务编号后可继续处理会话。', action: inspect('tools'),
+        },
+        {
+          id: 'workers', title: '子 Agent', icon: ListTodo,
+          label: subagents.length > 1 ? '动态与预设角色' : '按需创建角色',
+          detail: '各子任务使用独立上下文，结束后通过通知层把结果交回原会话。可以从 Agent 列表切换到具体角色。',
+          action: visit('subagent:dynamic'),
+        },
+      ],
+    }
+  }
+  if (agent.kind === 'perception') {
+    return {
+      steps: [
+        {
+          id: 'devices', title: '多端活动', label: '已授权的观察', icon: Smartphone,
+          detail: '感知层按账号接收设备上报的活动，例如应用切换、阅读进度和已开启的媒体识别结果。', action: events,
+        },
+        {
+          id: 'bucket', title: '唤醒判断', label: '积分 · 防抖 · 冷却', icon: ListFilter,
+          detail: '新活动累积积分。调度器结合紧急标记、等待时间和上次运行时间判断何时唤醒，再按批次取出待处理活动。', action: activity,
+        },
+        {
+          id: 'perception', title: agent.name, label: '归纳当前活动', icon: Radio,
+          detail: '每次从新会话开始，结合前一次的共享黑板、今日活动记录和本批观察，分别更新即时背景和每日纪要。', action: inspect('prompt'),
+        },
+        {
+          id: 'board', title: '共享黑板', label: '当前处境与进展', icon: ClipboardList,
+          detail: 'blackboard/shared.md 保留近期任务、进展和未收尾的线索。新进展会替换已经过时的过程。', action: vault,
+        },
+        {
+          id: 'main', title: '主 Agent', label: '读取即时背景', icon: MessagesSquare,
+          detail: '感知 Agent 已启用且账号有记忆目录时，主会话将最新黑板作为临时背景使用，不把整份黑板写入聊天历史。', action: visit('main'),
+        },
+      ],
+      branch: [
+        {
+          id: 'daily', title: '每日活动记录', label: '合并或追加纪要', icon: CalendarClock,
+          detail: 'note/daily/ 按本地日期保存活动概览和分时段纪要。连续主题可以合并，活动主线改变时另起一条。', action: vault,
+        },
+        {
+          id: 'memory', title: '记忆 Agent', label: memory ? '定时复盘' : '未启用', icon: BookOpen, inactive: !memory,
+          detail: '记忆 Agent 按计划复盘日记，将稳定规律和项目变化提炼到长期记忆。', action: visit('memory'),
+        },
+      ],
+    }
+  }
+  if (agent.kind === 'memory') {
+    return {
+      steps: [
+        {
+          id: 'sources', title: '资料来源', label: '会话 · 导入记录', icon: Files,
+          detail: '读取当前账号新增的会话内容和记录层导入的资料。保留资料发生时间，区分历史补充和当前事实。', action: events,
+        },
+        {
+          id: 'batch', title: '分批调度', label: '按进度增量读取', icon: ListFilter,
+          detail: '有待处理的导入资料时优先分批整理。计划到期后继续处理尚未整理的会话，再做定时维护。', action: activity,
+        },
+        {
+          id: 'memory', title: agent.name, label: '核对来源与时间', icon: BookOpen,
+          detail: '先查阅已有记忆，再结合资料的时间与来源，提炼稳定偏好和项目进展。重复内容可以合并，过期笔记可以归档。', action: inspect('prompt'),
+        },
+        {
+          id: 'vault', title: '长期记忆', label: '用户画像 · 笔记', icon: FolderOpen,
+          detail: '稳定偏好写入 about-user/，人物、项目和历史细节保存在 note/。文件更新时，程序同步维护笔记索引。', action: vault,
+        },
+        {
+          id: 'main', title: '主 Agent', label: '按预算加载', icon: MessagesSquare,
+          detail: '主会话按可用预算加载角色、画像和笔记索引。需要具体资料时可以继续查阅原文。', action: visit('main'),
+        },
+      ],
+      peers: [
+        {
+          id: 'review', title: '定时复盘', icon: CalendarClock, direction: 'in',
+          detail: '定时维护会检查已有日记、过期主题和重复笔记。' +
+            (perception ? '感知 Agent 整理的每日活动记录可作为复盘依据。' : '当前感知 Agent 未启用。'),
+          action: visit('perception'),
+        },
+        {
+          id: 'lookup', title: '记忆工具', icon: Wrench, direction: 'both',
+          detail: '主 Agent 可以按需查找和读取记忆文件，并在权限允许时修改记忆。', action: visit('main'),
+        },
+      ],
+      loops: [{
+        id: 'read', path: 'notes', title: '查阅已有笔记',
+        detail: '整理前先检索相关主题，再决定补充已有条目还是新建笔记，避免旧资料覆盖更新的事实。', action: inspect('tools'),
+      }],
+    }
+  }
+  const dynamic = agent.id === 'subagent:dynamic'
+  return {
+    steps: [
+      {
+        id: 'main', title: '主 Agent', label: '拆分任务', icon: MessagesSquare,
+        detail: '主 Agent 提供具体任务和必要背景，按需指定角色。子任务不会自动获得主会话的聊天记录。', action: visit('main'),
+      },
+      {
+        id: 'queue', title: '任务队列', label: '并发调度 · 可取消', icon: ListTodo,
+        detail: '后台管理器为每个任务分配编号，按并发限制启动。主 Agent 可以查询进度，或取消排队中和运行中的任务。', action: activity,
+      },
+      {
+        id: 'worker', title: agent.name, label: '独立上下文', icon: GitBranch,
+        detail: dynamic ? '主 Agent 为任务临时指定角色和指令。每个子任务独立执行，使用主模型和动态角色可用的工具。'
+          : '按预设角色的提示词、模型和工具配置独立执行。主 Agent 可以在委派时补充本次任务的要求。', action: inspect('tools'),
+      },
+      {
+        id: 'notification', title: '通知层', label: '结果与执行状态', icon: Bell,
+        detail: '任务结束后，后台管理器将结果或错误作为通知交回原会话。通知已发布仅表示入口收到了结果。', action: events,
+      },
+      {
+        id: 'session', title: '原会话', label: '主 Agent 汇总', icon: MessagesSquare,
+        detail: '主 Agent 根据任务结果和会话中的最新要求，决定继续处理、补充调查还是回复用户。', action: visit('main'),
+      },
+    ],
+    peers: [
+      {
+        id: 'role', title: dynamic ? '动态指令' : '预设指令', icon: dynamic ? BrainCircuit : Settings2, direction: 'in',
+        detail: dynamic ? '基础提示词与委派时指定的角色名、补充指令组合成任务提示词。'
+          : '角色名称匹配预设配置时，使用该角色的基础提示词，再追加本次委派的补充指令。', action: inspect('prompt'),
+      },
+      {
+        id: 'user', title: '用户', icon: UserRound, direction: 'both',
+        detail: '用户在主会话提出要求并接收最终答复。子任务结果先回到主会话。', action: visit('main'),
+      },
+    ],
+    loops: [{
+      id: 'task', path: 'queue', title: '返回任务编号',
+      detail: '提交后立即返回 task_id。主 Agent 可用 subagent_status 查询该任务的状态、输出和错误。', action: visit('main'),
+    }],
+  }
+}
+
+export function RoleFlow(props: Props) {
+  const { agent, stale } = props
+  return <AgentFlow name={agent.name} layout={roleLayout(props)} inactive={!agent.enabled}
+    active={!stale && agent.enabled && agent.runtime.active_count > 0}
+    badge={!agent.enabled ? <span className="sf-mode sf-disabled">未启用 · 流程预览</span>
+      : agent.kind === 'subagent' && <span className="sf-mode">
+        {agent.id === 'subagent:dynamic' ? '动态角色' : '预设角色'}
+      </span>}
+    link={<button type="button" onClick={props.onStructure}>查看运行结构<ArrowRight size={14} aria-hidden /></button>} />
+}

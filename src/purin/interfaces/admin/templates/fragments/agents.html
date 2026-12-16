@@ -1,4 +1,5 @@
-<div id="agent-browser">
+<div id="agent-browser"{% if support_config %} data-mode="{{ support_config.mode }}"
+     data-perception="{{ support_config.allow_perception|lower }}" data-location="{{ support_config.allow_location|lower }}"{% endif %}>
   <p class="card muted" role="status">正在读取 Agent 架构…</p>
 </div>
 <noscript>请启用 JavaScript 以查看架构和运行状态。</noscript>

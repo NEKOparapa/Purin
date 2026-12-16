@@ -67,6 +67,10 @@ class OutputRouter:
                 handler = self._handlers.get(output.device_id or "")
                 if handler is None:
                     continue
+                if self.store.support.users and not self.store.support.handoffs.deliverable(
+                    output.output_id
+                ):
+                    continue
                 try:
                     async with asyncio.timeout(self.delivery_timeout):
                         result = handler(deepcopy(output))

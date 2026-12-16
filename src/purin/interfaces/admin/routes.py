@@ -14,7 +14,9 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 
 from purin.config.api_keys import APIKeyUsage
 from purin.config.models import HTTPAdminSettings
+from purin.events.core.support import Rule
 from purin.events.integrations.devices import DEVICE_FRESH_SECONDS
+from purin.events.storage.repositories.support import instant
 from purin.interfaces.admin import memory_reader, record_data
 from purin.interfaces.admin.auth import LOGIN, AdminAuth, form_value, redirect
 from purin.interfaces.http_routes.common import HTTP_INTERFACE, HTTPError
@@ -28,17 +30,24 @@ _SETTINGS = "/admin/settings"
 _AGENT_RUNS = "/admin/agent-runs"
 _EVENTS = "/admin/events"
 _RECORD_PAGES = {
-    _AGENT_RUNS: ("Agent运行", {
-        "chat": "主 Agent",
-        "perceptionagent": "感知 Agent",
-        "memoryagent": "记忆 Agent",
-    }),
-    _EVENTS: ("事件记录", {
-        "conversation": "交流层",
-        "notification": "通知层",
-        "perception": "感知层",
-        "record": "记录层",
-    }),
+    _AGENT_RUNS: (
+        "Agent运行",
+        {
+            "chat": "主 Agent",
+            "perceptionagent": "感知 Agent",
+            "memoryagent": "记忆 Agent",
+            "supportagent": "支援 Agent",
+        },
+    ),
+    _EVENTS: (
+        "事件记录",
+        {
+            "conversation": "交流层",
+            "notification": "通知层",
+            "perception": "感知层",
+            "record": "记录层",
+        },
+    ),
 }
 _MEMORY_AREAS = {
     "agent-character": "角色",
@@ -46,6 +55,7 @@ _MEMORY_AREAS = {
     "blackboard": "共享黑板",
     "note": "笔记",
     "log": "日志",
+    "support": "支援",
 }
 
 
@@ -102,6 +112,8 @@ class AdminPanel:
         router.add_get(_KEYS, self.keys)
         router.add_post(_KEYS, self.keys)
         router.add_get(_MEMORY, self.memory)
+        router.add_get("/admin/support", self.support)
+        router.add_post("/admin/support", self.support)
         router.add_get(_SETTINGS, self.settings)
         router.add_post(_SETTINGS, self.settings)
         router.add_get(_RECORDS, self.records)
@@ -134,6 +146,9 @@ class AdminPanel:
         headers: dict[str, str] = {}
         if page != "login":
             context["csrf"] = self.auth.session(request).csrf
+            context["has_support"] = HTTP_INTERFACE in request.app and bool(
+                request.app[HTTP_INTERFACE].gateway.store.support.users
+            )
             headers["Vary"] = "HX-Request"
             template = (
                 f"fragments/{fragment or page}.html"
@@ -164,7 +179,10 @@ class AdminPanel:
         return web.json_response(snapshot, status=status)
 
     async def agents(self, request: web.Request) -> web.Response:
-        return self._render(request, "agents")
+        support = request.app[HTTP_INTERFACE].gateway.store.support
+        return self._render(
+            request, "agents", support_config=support.cfg if support.users else None
+        )
 
     async def agent_data(self, request: web.Request) -> web.Response:
         architecture = request.app[HTTP_INTERFACE].agent_architecture
@@ -198,7 +216,7 @@ class AdminPanel:
         view = request.query.get("view", "conversation" if request.path == _EVENTS else "chat")
         path = next((p for p, (_, views) in _RECORD_PAGES.items() if view in views), None)
         allowed = {"conversation", "view"}
-        if view in {"perceptionagent", "memoryagent"}:
+        if view in {"perceptionagent", "memoryagent", "supportagent"}:
             allowed.add("run_id")
         if path is None or request.path not in (_RECORDS, path) or any(
             key not in allowed or len(request.query.getall(key)) != 1
@@ -216,6 +234,8 @@ class AdminPanel:
         if request.path == _RECORDS:
             return redirect(request, str(request.rel_url.with_path(path).with_query(request.query)))
         title, views = _RECORD_PAGES[path]
+        if not request.app[HTTP_INTERFACE].gateway.store.support.users and view != "supportagent":
+            views = {k: v for k, v in views.items() if k != "supportagent"}
         return self._render(
             request,
             "records",
@@ -417,6 +437,8 @@ class AdminPanel:
         error = ""
         document: memory_reader.MemoryDocument | None = None
         areas: dict[str, list[dict[str, object]]] = {area: [] for area in _MEMORY_AREAS}
+        if interface.memory_user_id not in interface.gateway.store.support.users:
+            del areas["support"]
         try:
             files = await asyncio.to_thread(vault.list_files, max_depth=5)
         except (OSError, ValueError):
@@ -456,6 +478,153 @@ class AdminPanel:
             file_info=document["file_info"] if document else [],
             frontmatter=document["frontmatter"] if document else None,
             error=error,
+        )
+
+    async def support(self, request: web.Request) -> web.Response:
+        interface = request.app[HTTP_INTERFACE]
+        r = interface.gateway.store.support
+        users = sorted(r.users)
+        if not users:
+            return self._render(request, "support", data=None)
+        user = request.query.get("user", users[0])
+        if user not in r.users:
+            raise HTTPError(404, "unknown_support_account")
+        notice = ""
+        error = ""
+        if request.method == "POST":
+            form = await request.post()
+            op = form_value(form, "op")
+            key = form_value(form, "key")
+            try:
+                with r.store._transaction():
+                    if op in {"pause", "resume"}:
+                        if op == "pause":
+                            r.cancel(user)
+                        else:
+                            r.reset_timers(user)
+                        r.db.execute(
+                            "UPDATE support_state SET paused=?,coverage=?,"
+                            "last_review=0,policy_epoch=policy_epoch+1 WHERE user_id=?",
+                            (int(op == "pause"), r.now(), user),
+                        )
+                    elif op in {"close", "pause_focus", "resume_focus"}:
+                        r.change_focus(
+                            user,
+                            key,
+                            {"close": "closed", "pause_focus": "paused", "resume_focus": "active"}[
+                                op
+                            ],
+                            "user",
+                        )
+                    elif op in {"pause_rule", "retire", "preview", "restore"}:
+                        row = r.fetch(
+                            "SELECT r.*,f.room FROM support_rules r "
+                            "JOIN support_focus f ON r.focus_id=f.id "
+                            "WHERE r.id=? AND r.user_id=?",
+                            key,
+                            user,
+                        )
+                        version = int(form_value(form, "version"))
+                        if version != row["revision"]:
+                            raise ValueError("版本已改变，请刷新页面。")
+                        if op in {"pause_rule", "retire"}:
+                            r.rules.control(
+                                user,
+                                row["room"],
+                                key,
+                                version,
+                                "paused" if op == "pause_rule" else "retired",
+                                "user",
+                                "用户调整规则",
+                            )
+                        else:
+                            revision = int(form_value(form, "revision"))
+                            raw = r.fetch(
+                                "SELECT spec FROM support_rule_versions "
+                                "WHERE user_id=? AND rule_id=? AND revision=?",
+                                user,
+                                key,
+                                revision,
+                            )
+                            spec = Rule.model_validate_json(raw["spec"])
+                            report = r.rules.preview(user, row["room"], spec, key, version, "user")
+                            if op == "restore":
+                                r.rules.publish(
+                                    user,
+                                    row["room"],
+                                    spec,
+                                    key,
+                                    version,
+                                    "user",
+                                    f"恢复第 {revision} 版",
+                                    [],
+                                    report,
+                                )
+                            else:
+                                notice = (
+                                    f"规则第 {revision} 版 · 近七天试跑 {report['replay']}"
+                                    f" · 下一时刻 {report['next_slots']}"
+                                )
+                    elif op == "forget_preference":
+                        preference = r.fetch(
+                            "SELECT room,target FROM support_preferences "
+                            "WHERE user_id=? AND rowid=?",
+                            user,
+                            int(key),
+                        )
+                        r.db.execute(
+                            "DELETE FROM support_preferences WHERE user_id=? AND rowid=?",
+                            (user, int(key)),
+                        )
+                        r.db.execute(
+                            "UPDATE support_state SET policy_epoch=policy_epoch+1 WHERE user_id=?",
+                            (user,),
+                        )
+                        r.action(
+                            user,
+                            preference["room"],
+                            "",
+                            "",
+                            "user",
+                            "解除限制 · " + preference["target"],
+                        )
+                    elif op == "retry_publication":
+                        r.db.execute(
+                            "UPDATE support_publications SET error=NULL WHERE user_id=? AND path=?",
+                            (user, key),
+                        )
+                    else:
+                        raise ValueError("不支持此操作")
+                if not notice:
+                    interface.gateway.wakeup("notification", user)
+                    return redirect(request, str(request.rel_url))
+            except (ValueError, LookupError, sqlite3.IntegrityError, OverflowError) as exc:
+                error = f"无法执行操作。请核对权限、规则版本和失效时间。{str(exc)[:150]}"
+        data = r.inspect(user)
+
+        def local(ts: float | None) -> str:
+            return instant(ts).astimezone(r.zone).strftime("%m-%d %H:%M") if ts else "—"
+
+        return self._render(
+            request,
+            "support",
+            data=data,
+            notice=notice,
+            error=error,
+            users=users,
+            user=user,
+            local=local,
+            runs=r.count(user, "runs"),
+            requests=r.count(user,"requests"),
+            tokens=r.count(user,"input_tokens"),
+            wakes=r.count(user,"main_wakes"),
+            contacts=r.count(user, "contacts"),
+            limits=r.cfg,
+            publications=r.rows(
+                "SELECT path,error FROM support_publications WHERE user_id=? AND error IS NOT NULL",
+                user,
+            ),
+            status=400 if error else 200,
         )
 
     async def settings(self, request: web.Request) -> web.Response:

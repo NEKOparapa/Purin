@@ -22,7 +22,8 @@ class OutputStore:
     def get_output(self, output_id: str, *, user_id: str | None = None) -> OutputRecord:
         self._store._ensure_open()
         row = self._store._connection.execute(
-            f"SELECT {_OUTPUT_FIELDS} FROM outputs WHERE output_id=?", (output_id,)
+            f"SELECT {_OUTPUT_FIELDS} FROM outputs WHERE output_id=? AND status!='cancelled'",
+            (output_id,)
         ).fetchone()
         if row is None:
             raise EventError(f"Unknown output: {output_id}")
@@ -44,7 +45,7 @@ class OutputStore:
         self._store._ensure_open()
         if user_id is not None:
             self._store._check_scope(conversation_id, user_id)
-        where: list[str] = []
+        where: list[str] = ["status!='cancelled'"]
         params: list[Any] = []
         for column, value in (
             ("user_id", user_id),
@@ -63,7 +64,11 @@ class OutputStore:
             f"SELECT {_OUTPUT_FIELDS} FROM outputs WHERE {clause} ORDER BY seq LIMIT ?",
             (*params, self._store._limit(limit)),
         ).fetchall()
-        return tuple(OutputRecord(**dict(row)) for row in rows)
+        return tuple(
+            OutputRecord(**dict(row)) for row in rows
+            if row["status"] != "pending" or not self._store.support.users
+            or self._store.support.handoffs.deliverable(row["output_id"])
+        )
 
     def pending_outputs(
         self, user_id: str | None = None, *, device_id: str | None = None
@@ -75,6 +80,8 @@ class OutputStore:
     def mark_output_delivered(self, output_id: str) -> None:
         with self._store._transaction():
             self.get_output(output_id)
+            if self._store.support.users:
+                self._store.support.handoffs.delivery(output_id, "delivered")
             self._store._connection.execute(
                 "UPDATE outputs SET status='delivered',error=NULL WHERE output_id=?", (output_id,)
             )
@@ -82,6 +89,7 @@ class OutputStore:
     def mark_output_failed(self, output_id: str, error: str) -> None:
         with self._store._transaction():
             self.get_output(output_id)
+            self._store.support.handoffs.delivery(output_id,"delivery_failed")
             self._store._connection.execute(
                 "UPDATE outputs SET error=? WHERE output_id=? AND status='pending'",
                 (error, output_id),

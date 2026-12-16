@@ -12,6 +12,7 @@ from purin.events.ingress import EventGateway
 from purin.events.runtime import OutputRouter, RunnerFactory, RunScheduler
 from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.perception_worker import PerceptionWorker
+from purin.events.runtime.support_worker import SupportWorker
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
 
@@ -38,6 +39,7 @@ def create_scheduler(
     main_model: Model | None = None,
     memory_model: Model | None = None,
     perception_model: Model | None = None,
+    support_model: Model | None = None,
     base_dir: str | Path = ".",
 ) -> RunScheduler:
     """将存储之外的事件运行参数集中应用到调度、资料组装和输出组件。"""
@@ -91,9 +93,23 @@ def create_scheduler(
                 perception_cfg,
                 timezone=timezone,
             )
+    support = settings.support_agent
+    gateway.store.support.configure(support, set(vaults))
+    support_worker = None
+    if settings.support_active:
+        if (
+            support.mode != "observe"
+            and support_model is None
+            and (support.model or main_model is None)
+        ):
+            raise ConfigError("Support agent needs a configured model")
+        support_worker = SupportWorker(
+            gateway.store, vaults, support_model or main_model, gateway.wakeup
+        )
     return RunScheduler(
         gateway,
         runner_factory,
+        support_worker=support_worker,
         memory_vaults=vaults,
         memory_worker=memory_worker,
         perception_worker=perception_worker,

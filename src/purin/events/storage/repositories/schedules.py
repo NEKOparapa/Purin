@@ -104,6 +104,7 @@ class ScheduleStore:
         fingerprint: str,
         tool_run_id: str | None = None,
         tool_call_id: str | None = None,
+        support_ids: tuple[str, ...] = (),
     ) -> scheduled_notifications.NotificationReceipt:
         with self._store._transaction():
             self._store.agent_runs.tool_origin(user_id, tool_run_id)
@@ -124,6 +125,9 @@ class ScheduleStore:
                 action="notify_device",
             )
             self._insert(entry, user_id, conversation_id)
+            self._store.support.handoffs.scheduled(
+                user_id, conversation_id, tool_run_id, entry.id, support_ids
+            )
             receipt = scheduled_notifications.save(
                 self._store._connection,
                 entry,
@@ -202,6 +206,8 @@ class ScheduleStore:
     def delete_schedule(self, *, user_id: str, conversation_id: str, id: str) -> ScheduleEntry:
         with self._store._transaction():
             entry = self.get_schedule(user_id=user_id, conversation_id=conversation_id, id=id)
+            if entry.status == "scheduled":
+                self._store.support.handoffs.delivery(id, "cancelled")
             self._store._connection.execute("DELETE FROM schedules WHERE id=?", (id,))
             return entry
 
@@ -298,15 +304,32 @@ class ScheduleStore:
                 user_id, conversation_id = fields.pop("user_id"), fields.pop("conversation_id")
                 entry = ScheduleEntry.model_validate(fields)
                 if entry.action == "notify_device":
+                    relay = self._store.support.handoffs
+                    linked = relay.linked(entry.id)
+                    proactive = bool(linked) and bool(self._store._connection.execute(
+                        "SELECT 1 FROM support_deliveries WHERE resource=? AND kind='schedule'",
+                        (entry.id,),
+                    ).fetchone())
+                    allowed = all(
+                        relay.contact_allowed(h) if proactive else relay.valid(h) for h in linked
+                    )
                     event, run_id, call_id = scheduled_notifications.dispatch(
                         self._store._connection,
                         entry,
                         user_id,
                         conversation_id,
                         instant,
-                        notification_targets,
+                        notification_targets if allowed else lambda _u, _c: (),
                     )
-                    self._store.agent_runs.deliver_tool_receipt(user_id, run_id, call_id, event)
+                    if linked:
+                        if event.payload.get("sent"):
+                            if proactive:
+                                relay.contact(linked[0])
+                            for h in linked:
+                                relay.link(h, str(event.payload["notification_id"]), "notification")
+                        relay.delivery(entry.id, "inbox" if event.payload.get("sent") else "failed")
+                    else:
+                        self._store.agent_runs.deliver_tool_receipt(user_id, run_id, call_id, event)
                 else:
                     self._store._append_event(due_notification(entry, user_id, conversation_id))
                 self._store._connection.execute(

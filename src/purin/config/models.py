@@ -319,7 +319,40 @@ class PerceptionAgentSettings(_Settings):
     model: ModelSettings | None = None
 
 
+class SupportHours(_Settings):
+    start: str = Field(default="22:30", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(default="08:00", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+class SupportAgentSettings(_Settings):
+    enabled: bool = True
+    model: ModelSettings | None = None
+    mode: Literal["observe", "prepare_only", "proactive"] = "proactive"
+    poll_interval: PositiveNumber = 15
+    max_turns: PositiveInt = 8
+    model_timeout: PositiveNumber = 60
+    max_rules: PositiveInt = 20
+    max_rules_per_focus: PositiveInt = 3
+    max_runs_per_day: PositiveInt = 12
+    max_model_requests_per_day: PositiveInt = 96
+    max_input_tokens_per_day: PositiveInt | None = None
+    max_main_wakes_per_day: NonnegativeInt = 6
+    handoff_wake_policies: list[Literal["when_idle", "piggyback"]] = Field(
+        default=["when_idle", "piggyback"], min_length=1
+    )
+    max_contacts_per_day: NonnegativeInt = 2
+    min_contact_interval_s: NonnegativeInt = 10800
+    quiet_hours: SupportHours = Field(default_factory=SupportHours)
+    allow_perception: bool = False
+    allow_location: bool = False
+    allow_web: bool = False
+    merge_seconds: NonnegativeNumber = 30
+    dialogue_delay: NonnegativeNumber = 90
+    max_concurrency: PositiveInt = 2
+
+
 class EventSettings(_Settings):
+    support_agent: SupportAgentSettings = Field(default_factory=SupportAgentSettings)
     database_path: Nonblank = "../data/events.sqlite3"
     memory: MemorySettings = Field(default_factory=MemorySettings)
     perception_agent: PerceptionAgentSettings = Field(default_factory=PerceptionAgentSettings)
@@ -331,8 +364,15 @@ class EventSettings(_Settings):
     delivery_timeout: PositiveNumber = 30
     perception: PerceptionSettings = Field(default_factory=PerceptionSettings)
 
+    @property
+    def support_active(self) -> bool:
+        """Like perception, support needs a configured account to run."""
+        return self.support_agent.enabled and self.memory.enabled and bool(self.memory.user_dirs)
+
     @model_validator(mode="after")
     def validate_lease(self) -> Self:
+        if self.support_agent.allow_location and not self.support_agent.allow_perception:
+            raise ValueError("支援位置变化需要先授权感知")
         if self.poll_interval >= self.lease_seconds / 3:
             raise ValueError("poll_interval must be less than one third of lease_seconds")
         return self

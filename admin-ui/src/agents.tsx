@@ -1,10 +1,12 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity, BookOpen, Boxes, ChevronRight, ClipboardList,
-  Cpu, FileText, GitBranch, Layers3, Radio, RefreshCw, Wrench,
+  Cpu, FileText, GitBranch, HandHeart, Layers3, Radio, RefreshCw, Wrench,
 } from 'lucide-react'
 import { AgentGraph, type GraphNode } from './agent-graph'
+import { RoleFlow } from './role-flow'
+import { SupportFlow } from './support-flow'
 import {
   useInspection,
   useAgentSnapshot,
@@ -15,7 +17,7 @@ import {
   type RequestSummary,
 } from './agent-snapshot'
 
-const roleIcons = { main: Layers3, perception: Radio, memory: BookOpen, subagent: GitBranch }
+const roleIcons = { main: Layers3, perception: Radio, memory: BookOpen, support: HandHeart, subagent: GitBranch }
 const phases = { idle: '空闲', running: '运行中', model: '请求模型', tool: '执行工具' }
 const nodeLabels = { prompt: '系统提示词', blackboard: '共享黑板', model: '模型配置', tools: '工具清单' }
 const nodeIcons = { prompt: FileText, blackboard: ClipboardList, model: Cpu, tools: Wrench }
@@ -377,21 +379,23 @@ function PromptSections({
   </div>
 }
 
-function BlackboardPanel({ blackboard }: { blackboard: AgentBlackboard | null }) {
+function BlackboardPanel({ blackboard, injected }: { blackboard: AgentBlackboard | null; injected: boolean }) {
   if (!blackboard || !blackboard.enabled) {
     return <p className="muted">当前未启用记忆目录，主 Agent 未挂载共享黑板。</p>
   }
   return <div className="agent-tool-section">
     <dl className="agent-fields">
       <div><dt>黑板路径</dt><dd><code>{blackboard.path}</code></dd></div>
-      <div><dt>注入方式</dt><dd>尾部瞬态背景（<code>tail_references</code>），每次请求动态读取最新内容，不固化进会话历史</dd></div>
+      <div><dt>注入方式</dt><dd>{injected
+        ? <>尾部瞬态背景（<code>tail_references</code>），不固化进会话历史</>
+        : '感知 Agent 未启用，当前内容仅供预览。'}</dd></div>
       <div><dt>最后更新</dt><dd>{blackboard.updated_at
         ? new Date(blackboard.updated_at).toLocaleString('zh-CN') : '暂无记录'}</dd></div>
     </dl>
     <div className="agent-field-label">当前共享黑板预览（独立于历史请求）</div>
     {blackboard.rendered
       ? <pre className="agent-prompt" aria-label="共享黑板全文">{blackboard.rendered}</pre>
-      : <p className="muted">当前共享黑板为空，待感知 Agent 写入后将自动在主会话尾部注入。</p>}
+      : <p className="muted">当前共享黑板为空。</p>}
   </div>
 }
 
@@ -449,7 +453,8 @@ function InputInspector({ agent, selected, conversations, defaultConversation, r
   </div>
 }
 
-function Inspector({ agent, selected, fullPreview = false }: {
+function Inspector({ agent, selected, fullPreview = false, blackboardActive = false }: {
+  blackboardActive?: boolean
   agent: Agent
   selected: Exclude<GraphNode, 'runtime'>
   fullPreview?: boolean
@@ -534,7 +539,7 @@ function Inspector({ agent, selected, fullPreview = false }: {
           onToggle={id => toggleSet(setOpenPrompts, id)}
         />
       )}
-      {selected === 'blackboard' && <BlackboardPanel blackboard={agent.blackboard} />}
+      {selected === 'blackboard' && <BlackboardPanel blackboard={agent.blackboard} injected={blackboardActive} />}
       {selected === 'tools' && (
         <ToolList
           agent={agent}
@@ -588,10 +593,48 @@ function RecentActivity({ agent }: { agent: Agent }) {
   </section>
 }
 
-function AgentBrowser() {
+const mainRelations = {
+  memory: '长期记忆', perception: '共享黑板', subagent: '任务委派', support: '支援通知',
+}
+const otherRelations = {
+  memory: '记忆使用方', perception: '黑板使用方', subagent: '任务来源', support: '交接对象',
+}
+
+function Relations({ agent, agents, onVisit }: {
+  agent: Agent
+  agents: Agent[]
+  onVisit: (id: string) => void
+}) {
+  const peers = agents.filter(peer => peer.enabled &&
+    (agent.kind === 'main' ? peer.kind !== 'main' : peer.kind === 'main'))
+  if (!peers.length) return null
+  return <div className="agent-relations" role="group" aria-label="协作关系">
+    {peers.map(peer => {
+      const Icon = roleIcons[peer.kind]
+      const label = agent.kind === 'main'
+        ? peer.kind !== 'main' && mainRelations[peer.kind]
+        : otherRelations[agent.kind]
+      return <button type="button" key={peer.id} onClick={() => onVisit(peer.id)}>
+        <Icon size={15} aria-hidden /><span>{label}</span><b>{peer.name}</b><ChevronRight size={14} aria-hidden />
+      </button>
+    })}
+  </div>
+}
+
+function agentFromHash() {
+  try {
+    return decodeURIComponent(window.location.hash.slice(1))
+  } catch {
+    return ''
+  }
+}
+
+function AgentBrowser({ config }: { config: DOMStringMap }) {
   const { snapshot, error, refresh } = useAgentSnapshot()
-  const [selectedId, setSelectedId] = useState('')
+  const [selectedId, setSelectedId] = useState(agentFromHash)
   const [selectedNode, setSelectedNode] = useState<GraphNode>('runtime')
+  const workbench = useRef<HTMLDivElement>(null)
+  const flowPanel = useRef<HTMLDivElement>(null)
   const detail = useRef<HTMLDivElement>(null)
   const agent = snapshot?.agents.find(item => item.id === selectedId) ?? snapshot?.agents[0]
   const prompt = agent?.assembled_prompt ?? agent?.system_prompt ?? ''
@@ -601,38 +644,51 @@ function AgentBrowser() {
     const chars = Array.from(prompt).length.toLocaleString('zh-CN') + ' 字符'
     return sectionCount > 1 ? `${sectionCount} 部分 · ${chars}` : chars
   }, [prompt, sectionCount])
+  const blackboardActive = Boolean(snapshot?.agents.some(a => a.kind === 'perception' && a.enabled))
   const blackboardSummary = useMemo(() => {
     if (agent?.kind !== 'main') return undefined
     if (!agent.blackboard?.enabled) return '未启用'
+    if (!blackboardActive) return '未注入 · 仅预览'
     return agent.blackboard.chars > 0
       ? agent.blackboard.chars.toLocaleString('zh-CN') + ' 字符'
       : '暂无内容'
-  }, [agent])
+  }, [agent, blackboardActive])
   const activeNode: GraphNode = selectedNode === 'blackboard' && agent?.kind !== 'main'
     ? 'runtime' : selectedNode
   const stale = Boolean(error)
-  const related = snapshot?.agents.filter(item =>
-    (agent?.kind === 'main' && item.kind === 'subagent') ||
-    (agent?.kind === 'subagent' && item.kind === 'main'),
-  )
-  const perceptionPeer = agent?.kind === 'main'
-    ? snapshot?.agents.find(item => item.kind === 'perception' && item.enabled)
-    : agent?.kind === 'perception'
-      ? snapshot?.agents.find(item => item.kind === 'main')
-      : undefined
+  useEffect(() => {
+    function handleHash() {
+      setSelectedId(agentFromHash())
+      setSelectedNode('runtime')
+    }
+    window.addEventListener('hashchange', handleHash)
+    return () => window.removeEventListener('hashchange', handleHash)
+  }, [])
 
   function selectAgent(id: string) {
     if (id === agent?.id) return
+    window.history.replaceState(null, '', '#' + encodeURIComponent(id))
     setSelectedId(id)
     setSelectedNode('runtime')
   }
 
-  function inspect(node: GraphNode) {
+  function reveal(panel: HTMLElement | null, focus = true) {
+    if (!panel) return
+    if (focus) panel.focus({ preventScroll: true })
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    panel.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' })
+  }
+
+  function visitAgent(id: string) {
+    selectAgent(id)
+    reveal(flowPanel.current)
+  }
+
+  function inspect(node: GraphNode, jump = false) {
     setSelectedNode(node)
     const panel = detail.current
-    if (panel && panel.getBoundingClientRect().top > window.innerHeight - 100) {
-      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      panel.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' })
+    if (jump || (panel && panel.getBoundingClientRect().top > window.innerHeight - 100)) {
+      reveal(panel, jump)
     }
   }
 
@@ -662,50 +718,45 @@ function AgentBrowser() {
           </button>
         })}
       </div>
-      <div className="agent-workbench">
+      <div className="agent-flow-panel" ref={flowPanel} tabIndex={-1}>
+        {agent.kind === 'support'
+          ? <SupportFlow config={config} active={!stale && agent.runtime.active_count > 0} />
+          : <RoleFlow key={agent.id} agent={agent} agents={snapshot.agents} stale={stale}
+              canHandoff={config.mode === 'proactive'}
+              onInspect={node => inspect(node, true)} onStructure={() => reveal(workbench.current)}
+              onAgent={visitAgent} />}
+      </div>
+      <div className="agent-workbench" ref={workbench} tabIndex={-1}>
         <section className="card agent-map" aria-labelledby="agent-map-title">
           <div className="agent-map-heading">
-            <h2 id="agent-map-title">{agent.name}</h2>
+            <h2 id="agent-map-title">{agent.name} · 运行结构</h2>
           </div>
           {agent.description && <p className="agent-description">{agent.description}</p>}
-          <AgentGraph name={agent.name} model={agent.model}
+          <AgentGraph icon={roleIcons[agent.kind]} name={agent.name} model={agent.model}
             promptSummary={promptSummary}
             blackboardSummary={blackboardSummary}
             toolCount={agent.tools.length} statusLabel={statusText(agent, stale)}
             activity={stale || !agent.enabled ? 'unknown' : agent.runtime.phase}
             modelActive={!stale && agent.enabled && agent.runtime.model_count > 0}
             selected={activeNode} onSelect={inspect} />
-          {((related && related.length > 0) || perceptionPeer) && <div className="agent-relations">
-            {perceptionPeer && <>
-              <ClipboardList size={14} aria-hidden="true" />
-              <span>{agent.kind === 'main' ? '共享黑板来自' : '写入共享黑板供'}</span>
-              <button type="button" onClick={() => selectAgent(perceptionPeer.id)}>
-                {perceptionPeer.name}
-              </button>
-            </>}
-            {related && related.length > 0 && <>
-              <GitBranch size={14} aria-hidden="true" />
-              <span>{agent.kind === 'main' ? '可委派给' : '接受委派自'}</span>
-              {related.map(item => <button type="button" key={item.id} onClick={() => selectAgent(item.id)}>
-                {item.name}
-              </button>)}
-            </>}
-          </div>}
+          <Relations agent={agent} agents={snapshot.agents} onVisit={visitAgent} />
         </section>
         <RuntimeStatus agent={agent} stale={stale} />
       </div>
-      <div ref={detail} id="agent-node-detail" className="agent-node-detail" key={agent.id}>
+      <div ref={detail} tabIndex={-1} id="agent-node-detail" className="agent-node-detail" key={agent.id}>
         {activeNode === 'runtime'
           ? <RecentActivity agent={agent} />
           : activeNode === 'prompt' || activeNode === 'tools'
           ? <InputInspector key={agent.id + activeNode} agent={agent} selected={activeNode}
               conversations={snapshot.conversations} defaultConversation={snapshot.default_conversation}
               revision={snapshot.revision} />
-          : <Inspector key={agent.id} agent={agent} selected={activeNode} />}
+          : <Inspector key={agent.id} agent={agent} selected={activeNode} blackboardActive={blackboardActive} />}
       </div>
     </>}
   </div>
 }
 
 const root = document.getElementById('agent-browser')
-if (root) createRoot(root).render(<AgentBrowser />)
+if (root) createRoot(root).render(<AgentBrowser config={root.dataset} />)
+const flow = document.getElementById('support-flow')
+if (flow) createRoot(flow).render(<SupportFlow config={flow.dataset} overview />)

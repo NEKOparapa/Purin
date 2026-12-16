@@ -28,6 +28,12 @@ function prepareSetup() {
       if (fields.memory.disabled) fields.memory.checked = false;
       fields.perception.disabled = !fields.memory.checked;
       if (fields.perception.disabled) fields.perception.checked = false;
+      fields.support.disabled = !fields.memory.checked;
+      if (fields.support.disabled) fields.support.checked = false;
+      fields.support_perception.disabled = !fields.support.checked || !fields.perception.checked;
+      if (fields.support_perception.disabled) fields.support_perception.checked = false;
+      fields.proactive.disabled = !fields.support.checked;
+      if (fields.proactive.disabled) fields.proactive.checked = false;
     };
     updateOptions();
     form.addEventListener("change", updateOptions);

@@ -25,6 +25,7 @@ from purin.config.models import (
     PerceptionSettings,
     SetupSettings,
     SubagentSettings,
+    SupportAgentSettings,
     ToolsSettings,
     WebSettings,
 )
@@ -54,6 +55,7 @@ __all__ = [
     "PerceptionSettings",
     "SetupSettings",
     "SubagentSettings",
+    "SupportAgentSettings",
     "ToolsSettings",
     "WebSettings",
     "load_config",

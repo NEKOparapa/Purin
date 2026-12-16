@@ -102,6 +102,9 @@ class APIKeyRegistry:
             if config.events.perception_agent.enabled:
                 model_usage("perception", config.events.perception_agent.model, "感知 Agent")
             model_usage("memory", memory.model, "记忆 Agent")
+            support = config.events.support_agent
+            if support.enabled and support.mode != "observe":
+                model_usage("support", support.model, "支援 Agent")
         for subagent in config.subagents:
             model_usage(subagent_slot(subagent.name), subagent.model, "子 Agent · " + subagent.name)
 
@@ -212,10 +215,11 @@ class APIKeyRegistry:
         changes = dict(values)
         removed = set(clear)
         # 重试时取消勾选的后台角色可能已停用，仍需清理前次写入的独立密钥。
-        if (
-            not changes.keys() <= self._settings.keys()
-            or removed - self._settings.keys() - {"slot:perception", "slot:memory"}
-        ):
+        if not changes.keys() <= self._settings.keys() or removed - self._settings.keys() - {
+            "slot:perception",
+            "slot:memory",
+            "slot:support",
+        }:
             raise KeyError("Unknown API key setting")
         if changes.keys() & removed:
             raise ValueError("Cannot set and clear the same API key")

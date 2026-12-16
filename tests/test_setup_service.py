@@ -91,7 +91,10 @@ def test_model_probe_uses_actual_stream_then_saves_separate_slots(
         assert config.events.perception.timezone == "Asia/Tokyo"
         assert _KEY not in config.model_dump_json()
         keys = APIKeyRegistry(config, base_dir=tmp_path / "config")
-        assert all(keys.provider(slot)() == _KEY for slot in ("main", "perception", "memory"))
+        assert config.events.support_active
+        assert config.events.support_agent.mode == "proactive"
+        slots = ("main", "perception", "memory", "support")
+        assert all(keys.provider(slot)() == _KEY for slot in slots)
         root = tmp_path / "data/memory/local"
         assert "小苏" in (root / "about-user/profile.md").read_text("utf-8")
         assert "轻松自然" in (root / "agent-character/character.md").read_text("utf-8")

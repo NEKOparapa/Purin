@@ -14,10 +14,12 @@ from purin.agent.core.activity import RequestInput
 from purin.agent.tools import DEFAULT_DYNAMIC_SUBAGENT_PROMPT
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import create_perception_read_tool
+from purin.agent.tools.support import SupportSession
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
+from purin.events.runtime.support_worker import SUPPORT_SYSTEM_PROMPT
 from purin.memory.frontmatter import daily_reference
 from purin.memory.prompt import build_memory_prompt, memory_sections
 from purin.memory.security import SHARED_BLACKBOARD_PATH, MemoryActor, redact
@@ -78,6 +80,21 @@ class AgentArchitecture:
                 scheduler.memory_worker is not None,
                 cfg.events.memory.model,
                 MEMORY_SYSTEM_PROMPT,
+            ),
+            *(
+                (
+                    _Role(
+                        "support",
+                        "支援 Agent",
+                        "support",
+                        "维护关注事项与触发规则，准备材料并交由主会话决定。",
+                        True,
+                        cfg.events.support_agent.model,
+                        SUPPORT_SYSTEM_PROMPT,
+                    ),
+                )
+                if scheduler.support_worker
+                else ()
             ),
             _Role(
                 "subagent:dynamic",
@@ -231,6 +248,8 @@ class AgentArchitecture:
             }]
         if role.kind == "main":
             base = role.system_prompt
+            worker = self.service.scheduler.support_worker
+            guidance = worker.main_guidance(vault_user) if worker else ""
             sections: list[dict[str, Any]] = [{
                 "id": "base", "title": "基础系统指令", "source": "agent.system_prompt",
                 "budget": None, "content": base,
@@ -249,10 +268,18 @@ class AgentArchitecture:
                     suffix = build_memory_prompt(
                         vault, self.service.scheduler.memory_prompt_budgets, today=today
                     ).text
+                suffix += guidance
                 assembled = "\n\n".join(filter(None, (base, suffix)))
-            if suffix:
+            has_guidance = bool(guidance and suffix.endswith(guidance))
+            memory = suffix.removesuffix(guidance) if has_guidance else suffix
+            if memory:
                 budgets = self.service.scheduler.memory_prompt_budgets
-                sections.extend(memory_sections(suffix, budgets))
+                sections.extend(memory_sections(memory, budgets))
+            if has_guidance:
+                sections.append({
+                    "id": "support-guidance", "title": "支援交接与反馈",
+                    "source": "支援 Agent 运行模式", "budget": None, "content": guidance,
+                })
             return assembled, sections
 
         if role.kind == "memory":
@@ -293,6 +320,16 @@ class AgentArchitecture:
                 }
             )
             return f"{MEMORY_SYSTEM_PROMPT}\n{preview_tail}", sections
+
+        if role.kind == "support":
+            prompt = actual_prompt or role.system_prompt
+            return prompt, [{
+                "id":"support",
+                "title":"支援 Agent 系统提示词",
+                "source":"内置 SUPPORT_SYSTEM_PROMPT",
+                "budget":None,
+                "content":prompt,
+            }]
 
         if role.kind == "perception":
             max_chars = cfg.events.perception_agent.max_blackboard_chars
@@ -460,6 +497,14 @@ class AgentArchitecture:
                 "委派角色的独立提示词与注册工具。"
             )
         scheduler = service.scheduler
+        if role.kind == "support":
+            support = scheduler.support_worker
+            if not scope or not support or scope[0] not in support.vaults:
+                return (), "尚无可用的支援会话。"
+            stage = SupportSession(
+                support.r, scope[0], scope[1], "preview", support.r.state(scope[0])["policy_epoch"]
+            )
+            return support.tools(stage), "支援工具只提交材料与规则，面向用户的操作由主会话决定。"
         worker = scheduler.memory_worker if role.kind == "memory" else scheduler.perception_worker
         if worker is None or vault_user is None:
             return (), "当前服务未启动此角色，显示内置基础提示词。"

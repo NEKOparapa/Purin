@@ -54,7 +54,9 @@
 .agent-status-unknown { color: #8c591d; }
 .agent-status-unknown i { background: #ad731f; }
 .agent-workbench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 30%); gap: 1rem; }
-.agent-node-detail { min-width: 0; scroll-margin-top: 1rem; }
+.agent-flow-panel, .agent-workbench, .agent-node-detail {
+  min-width: 0; scroll-margin-top: 1rem; border-radius: var(--radius);
+}
 .agent-input { display: grid; gap: 0.65rem; grid-template-columns: minmax(0, 1fr); }
 .agent-input-controls {
   display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 0.6rem;
@@ -81,14 +83,18 @@
 .agent-map-heading h2 { font-size: 1.27rem; overflow-wrap: anywhere; }
 .agent-description { margin-top: -0.5rem; overflow-wrap: anywhere; }
 .agent-relations {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem;
-  border-top: 1px solid var(--line); padding-top: 0.6rem; color: var(--muted); font-size: 0.8rem;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  gap: .45rem; font-size: .82rem;
 }
 .agent-relations button {
-  max-width: 100%; overflow-wrap: anywhere; border: 0; border-radius: 0.3rem;
-  background: #edf2fa; color: #324f7a; padding: 0.2rem 0.5rem; font: inherit; cursor: pointer;
+  display: flex; align-items: center; gap: .5rem; text-align: left; cursor: pointer;
+  border: 1px solid #e0e8f4; border-radius: .45rem; font: inherit;
+  background: #f4f7fc; color: #324f7a; padding: .4rem .6rem;
 }
-.agent-relations button:hover { background: #dce6fa; }
+.agent-relations span { flex: none; color: var(--muted); }
+.agent-relations svg { flex: none; }
+.agent-relations b { overflow-wrap: anywhere; font-weight: 600; margin-left: auto; }
+.agent-relations button:hover { background: #e8f0ff; color: var(--accent); }
 .agent-source { overflow-wrap: anywhere; }
 .agent-tool-browser { min-width: 0; }
 .agent-prompt, .agent-tool-list pre {
@@ -204,5 +210,10 @@
 @media (max-width: 40rem) {
   .agent-roster { grid-template-columns: repeat(auto-fit, minmax(min(9.1rem, 100%), 1fr)); }
   .agent-choice { gap: 0.5rem; padding: 0.65rem; }
+  .agent-tool-header { flex-wrap: wrap; padding: .65rem; }
+  .agent-tool-title { max-width: 100%; flex-wrap: wrap; gap: .35rem; }
+  .agent-tool-title code, .agent-section-title { flex-shrink: 1; overflow-wrap: anywhere; }
+  .agent-tool-preview { display: none; }
+  .agent-tool-badges { max-width: 100%; }
   .agent-choice-icon { width: 2rem; height: 2rem; }
 }

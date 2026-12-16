@@ -75,6 +75,9 @@ def test_admin_agent_snapshot(
                     cookie = response.cookies["__Host-purin-admin"].value
                 headers = {**trusted, "Cookie": f"__Host-purin-admin={cookie}"}
 
+                async with client.get(f"{base}/agents", headers=headers) as response:
+                    assert response.status == 200
+                    assert 'href="/admin/static/agent-flow.css"' in await response.text()
                 async with client.get(f"{base}/agents/snapshot", headers=headers) as response:
                     assert response.status == 200
                     assert response.headers["Cache-Control"] == "private, no-store"
@@ -86,6 +89,7 @@ def test_admin_agent_snapshot(
                     "subagent:reader",
                     "memory",
                     "perception",
+                    *(["support"] if with_vault else []),
                 }
                 assert rows["perception"]["enabled"] is with_vault
                 assert rows["memory"]["enabled"] is with_vault
@@ -130,9 +134,14 @@ def test_admin_agent_snapshot(
                         "about-user",
                         "note-index",
                         "memory-guidelines",
+                        "support-guidance",
                     ]
                     suffix = build_memory_prompt(service.scheduler.memory_vaults["local"]).text
-                    assert rows["main"]["assembled_prompt"] == "main base\n\n" + suffix
+                    support = service.scheduler.support_worker
+                    assert support is not None and rows["support"]["enabled"]
+                    assert rows["main"]["assembled_prompt"] == (
+                        "main base\n\n" + suffix + support.main_guidance("local")
+                    )
                     assert len(rows["memory"]["prompt_sections"]) == 2
                     assert [s["id"] for s in rows["perception"]["prompt_sections"]] == [
                         "base",

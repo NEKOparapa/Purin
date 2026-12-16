@@ -12,6 +12,7 @@ from purin.agent.tools.calendar.time_query import time_tool
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import create_perception_read_tool
 from purin.agent.tools.registry import create_background_tools, create_conversation_tools
+from purin.agent.tools.support import main_support_tools
 from purin.agent.tools.web import create_web_tools
 from purin.application.devices import DeviceService
 from purin.application.paths import _path
@@ -35,7 +36,7 @@ class ToolFactory:
         background: BackgroundSubagentManager,
     ) -> tuple[Tool[Any], ...]:
         scheduler = self._scheduler
-        return create_conversation_tools(
+        tools = create_conversation_tools(
             scheduler.store,
             conversation,
             unbound_user=user,
@@ -49,6 +50,20 @@ class ToolFactory:
             web_tools=self._web_tools,
             holidays=self._holidays,
             background_tools=background.tools,
+        )
+
+        if conversation and user in scheduler.store.support.users:
+            return (*tools, *main_support_tools(scheduler.store.support, user, conversation))
+        return tools
+
+    def support(self, user: str, conversation: str) -> tuple[Tool[Any], ...]:
+        store = self._scheduler.store
+        if user not in store.support.users or store.get_conversation_user(conversation) != user:
+            raise ValueError("Invalid support scope")
+        return (
+            time_tool(store.now_utc, ZoneInfo(self._timezone)),
+            calendar_tool(store.now_utc, self._holidays),
+            *(self._web_tools if store.support.cfg.allow_web else ()),
         )
 
     def background(

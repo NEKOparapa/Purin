@@ -209,6 +209,8 @@ class TextMemorySearcher:
                 if item["is_dir"]:
                     continue
                 path = str(item["path"])
+                if scope == "all" and path.split("/")[0].casefold() == "support":
+                    continue
                 try:
                     text = vault.read_text(path)
                 except (OSError, ValueError, UnicodeError):
@@ -727,8 +729,10 @@ class MemoryVault:
                     and len(after.encode("utf-8")) > MAX_BLACKBOARD_BYTES
                 ):
                     raise MemoryContentError("Shared blackboard exceeds the 8 KiB limit")
-            if actor == "perception_agent" or path.startswith("log/") or (
-                new_path is not None and new_path.startswith("log/")
+            if (
+                actor in ("perception_agent", "support_agent")
+                or path.startswith("log/")
+                or (new_path is not None and new_path.startswith("log/"))
             ):
                 if destination is not None:
                     destination.parent.mkdir(parents=True, exist_ok=True)

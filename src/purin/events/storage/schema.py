@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 57
+SCHEMA_VERSION = 58
 
 
 def _upgrade_to_56(db: sqlite3.Connection) -> None:
@@ -29,8 +29,55 @@ def _upgrade_to_57(db: sqlite3.Connection) -> None:
     )
 
 
+def _upgrade_to_58(db: sqlite3.Connection) -> None:
+    # Rebuild the CHECK-constrained parent together with all referencing tables.
+    # Foreign keys stay enabled. Temporary copies have no cascading constraints.
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='support_state'").fetchone():
+        return
+    tables = (
+        "agent_runs",
+        "agent_run_messages",
+        "agent_tool_receipts",
+        "background_action_calls",
+        "perception_daily_publications",
+        "perception_run_reads",
+        "perception_run_triggers",
+    )
+    definitions = []
+    indexes: list[str] = []
+    for table in tables:
+        sql = db.execute(
+            "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)
+        ).fetchone()[0]
+        if table == "agent_runs":
+            sql = sql.replace("'perception','memory'", "'perception','memory','support'")
+            if "'support'" not in sql:
+                raise EventError("Unexpected agent_runs definition")
+        definitions.append(sql)
+        indexes.extend(
+            row[0]
+            for row in db.execute(
+                "SELECT sql FROM sqlite_schema WHERE "
+                "type='index' AND tbl_name=? AND sql IS NOT NULL",
+                (table,),
+            )
+        )
+        db.execute(f"CREATE TEMP TABLE old_{table} AS SELECT * FROM {table}")
+    for table in reversed(tables):
+        db.execute(f"DROP TABLE {table}")
+    for table, sql in zip(tables, definitions, strict=True):
+        db.execute(sql)
+        db.execute(f"INSERT INTO {table} SELECT * FROM temp.old_{table}")
+        db.execute(f"DROP TABLE temp.old_{table}")
+    for sql in indexes:
+        db.execute(sql)
+    SchemaManager._apply_schema(db, "support.sql")
+    if db.execute("PRAGMA foreign_key_check").fetchone():
+        raise EventError("Foreign key violation during support migration")
+
+
 # Each step upgrades its source version by one, all under the same transaction.
-_UPGRADES = {55: _upgrade_to_56, 56: _upgrade_to_57}
+_UPGRADES = {55: _upgrade_to_56, 56: _upgrade_to_57, 57: _upgrade_to_58}
 
 
 class SchemaManager:
@@ -54,6 +101,7 @@ class SchemaManager:
                 )
             else:
                 self._apply_schema(db, "schema.sql")
+                self._apply_schema(db, "support.sql")
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod

@@ -72,6 +72,7 @@ def test_each_setting_has_independent_api_key_slot(
         "主 Agent",
         "感知 Agent",
         "记忆 Agent",
+        "支援 Agent",
         "子 Agent · researcher",
         "截图识别",
         "语音转录",
@@ -87,6 +88,7 @@ def test_each_setting_has_independent_api_key_slot(
     assert registry.provider("main")() == "sk-env-ark-0000"
     assert registry.provider("perception")() == "sk-perception-only-1111"
     assert registry.provider("memory")() == "sk-env-ark-0000"
+    assert registry.provider("support")() == "sk-env-ark-0000"
     assert registry.provider(subagent_slot("researcher"))() == "sk-env-ark-0000"
     assert registry.provider("asr")() == "sk-asr-only-3333"
     with pytest.raises(ConfigError):
@@ -189,12 +191,13 @@ def test_admin_keys_page_separates_settings_and_updates_independently(
                 soup = BeautifulSoup(await resp.text(), "html.parser")
 
             items = soup.select(".credential-item")
-            assert len(items) == 6
+            assert len(items) == 7
             titles = [item.select_one("h3").get_text(strip=True) for item in items]
             assert titles == [
                 "主 Agent",
                 "感知 Agent",
                 "记忆 Agent",
+                "支援 Agent",
                 "子 Agent · researcher",
                 "截图识别",
                 "语音转录",

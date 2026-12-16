@@ -1,0 +1,10 @@
+{% extends "layout.html" %}
+{% block title %}生活支援{% endblock %}
+{% block assets %}
+<link rel="stylesheet" href="/admin/static/support.css">
+{% if data %}
+<link rel="stylesheet" href="/admin/static/agent-flow.css">
+<script src="/admin/static/agents.js" defer></script>
+{% endif %}
+{% endblock %}
+{% block content %}{% include "fragments/support.html" %}{% endblock %}

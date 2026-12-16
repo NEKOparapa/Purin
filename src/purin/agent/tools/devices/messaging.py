@@ -12,7 +12,11 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from purin.agent import Tool, ToolContext, ToolResult
-from purin.agent.tools.devices.parameters import NOTIFY_FIELDS, DeviceMessagingRequest
+from purin.agent.tools.devices.parameters import (
+    NOTIFY_FIELDS,
+    DeviceMessagingRequest,
+    SupportAttachment,
+)
 from purin.events.storage import notifications
 from purin.events.storage.sqlite import SQLiteStore
 
@@ -107,7 +111,11 @@ def device_messaging_tool(
         try:
             if not context.run_id:
                 raise ValueError("发送设备消息需要已登记的 Agent 运行")
+            relay = store.support.handoffs
+            pure = bool(store.support.users) and relay.pure(context.run_id)
             if args.action == "ask":
+                if pure:
+                    raise ValueError("请通过主会话回复提问")
                 item = store.questions.create(
                     user_id=user,
                     conversation_id=conversation_id,
@@ -135,6 +143,13 @@ def device_messaging_tool(
                     )
                 )
 
+            if pure:
+                selected = {h["id"] for h in relay.selected(context.run_id)}
+                if any(
+                    not isinstance(ref, SupportAttachment) or ref.support_id not in selected
+                    for ref in args.attachments
+                ):
+                    raise ValueError("仅能发送本轮选用的支援附件")
             assert args.notify_at is not None
             key = json.dumps([context.run_id, context.call_id], separators=(",", ":"))
             fields = args.model_dump(mode="json", include={"title", *NOTIFY_FIELDS})
@@ -145,8 +160,19 @@ def device_messaging_tool(
                 if not notification_targets().issuperset(args.targets):
                     raise ValueError("请从 device_statuses 中选择 can_notify 为 true 的设备 ID")
                 sources = []
+                extra_files = []
+                support_ids = []
                 for ref in args.attachments:
-                    if isinstance(ref, str):
+                    if isinstance(ref, SupportAttachment):
+                        if context.run_id.startswith("background:"):
+                            raise ValueError("支援材料仅供主会话使用")
+                        extra_files.append(
+                            store.support.handoffs.artifact(
+                                user, conversation_id, ref.support_id, ref.artifact_id
+                            )
+                        )
+                        support_ids.append(ref.support_id)
+                    elif isinstance(ref, str):
                         relative = _relative(ref)
                         mime = (
                             _STANDARD_MIME.guess_type(relative.name)[0]
@@ -165,7 +191,9 @@ def device_messaging_tool(
                             )
                         )
                 files = await asyncio.to_thread(_snapshots, sources) if sources else []
+                files.extend(extra_files)
                 receipt = store.schedules.schedule_notification(
+                    support_ids=tuple(support_ids),
                     user_id=user,
                     conversation_id=conversation_id,
                     targets=tuple(args.targets),
@@ -196,6 +224,7 @@ def device_messaging_tool(
         "device_messaging",
         "notify 必须提供含时区的 notify_at，将通知加入时间表，到点自动投递设备收件箱。"
         "目标 ID 从 device_statuses 获取。返回 schedule_id 可用 schedule_edit 改期或取消，"
+        "支援附件仅可使用已接纳的 support_id 和 artifact_id。"
         "投递结果会返回给你。"
         "ask 向本会话各设备发送异步提问，提供标题和 question，可附选项或允许自定义回答。"
         "提问立即返回，任一设备回答或忽略后会自动通知你。",

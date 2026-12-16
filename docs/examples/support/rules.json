@@ -1,0 +1,55 @@
+{
+  "book_end": {
+    "schema_version": 1,
+    "focus_id": "f_sqlite",
+    "question": "这本书已上报末页。能否用用户项目里的事务恢复问题准备一道练习？",
+    "on": {
+      "kind": "event",
+      "signal": "reader.progress",
+      "where": {"book_id": "db-01", "format": "agent", "at_end": true}
+    },
+    "guards": [],
+    "cooldown_s": 86400,
+    "grace_s": 1800,
+    "expires_at": "2027-01-10T00:00:00+08:00"
+  },
+  "reading_gap": {
+    "schema_version": 1,
+    "focus_id": "f_sqlite",
+    "question": "这两天没有收到这本书的新进度。先核对设备和用户计划，再决定是否准备一段短练习。",
+    "on": {"kind": "daily", "local_time": "19:30", "weekdays": [1, 2, 3, 4, 5]},
+    "guards": [
+      {
+        "kind": "count",
+        "signal": "reader.progress",
+        "where": {"book_id": "db-01", "format": "agent"},
+        "window_s": 172800,
+        "op": "eq",
+        "n": 0
+      }
+    ],
+    "cooldown_s": 172800,
+    "grace_s": 1800,
+    "expires_at": "2027-01-10T00:00:00+08:00"
+  },
+  "prepare_meeting": {
+    "schema_version": 1,
+    "focus_id": "f_meeting",
+    "question": "明天下午有项目汇报。先核实是否改期，再根据已授权的项目笔记准备三条可能的提问。",
+    "on": {"kind": "at", "at": "2026-12-17T18:00:00+08:00"},
+    "guards": [],
+    "cooldown_s": 3600,
+    "grace_s": 7200,
+    "expires_at": "2026-12-17T20:00:00+08:00"
+  },
+  "after_schedule": {
+    "schema_version": 1,
+    "focus_id": "f_meeting",
+    "question": "这次日程已经到点。是否需要在稍后整理复盘提纲？原提醒由日程系统负责。",
+    "on": {"kind": "event", "signal": "schedule.due", "where": {"schedule_id": "sch_demo"}},
+    "guards": [{"kind": "local_window", "start": "09:00", "end": "18:00"}],
+    "cooldown_s": 86400,
+    "grace_s": 600,
+    "expires_at": "2026-12-19T00:00:00+08:00"
+  }
+}

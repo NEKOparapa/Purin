@@ -70,6 +70,7 @@ class ConversationService:
             main_model=models.main,
             memory_model=models.memory_model,
             perception_model=models.perception_model,
+            support_model=models.support_model,
             base_dir=self.base_dir,
         )
         self.http: HTTPInterface | None = None
@@ -199,6 +200,9 @@ class ConversationService:
                 )
                 self._devices = self.http.device_service
                 self.scheduler.notification_targets = self._devices.notification_targets
+                if support := self.scheduler.support_worker:
+                    support.activity = self.agent_activity.observe("support")
+                    support.tool_factory = self._tools.support
                 for role_id, worker in (
                     ("perception", self.scheduler.perception_worker),
                     ("memory", self.scheduler.memory_worker),

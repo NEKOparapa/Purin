@@ -1,10 +1,11 @@
-import { Bot, ClipboardList, Cpu, FileText, Wrench } from 'lucide-react'
+import { ClipboardList, Cpu, FileText, Wrench } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 export type GraphNode = 'runtime' | 'prompt' | 'blackboard' | 'model' | 'tools'
 export type GraphActivity = 'idle' | 'running' | 'model' | 'tool' | 'unknown'
 
 interface GraphProps {
+  icon: LucideIcon
   name: string
   model: string
   promptSummary: string
@@ -17,13 +18,13 @@ interface GraphProps {
   onSelect: (node: GraphNode) => void
 }
 
-const baseNodes: { id: GraphNode; title: string; icon: LucideIcon }[] = [
+const baseNodes = [
   { id: 'prompt', title: '系统提示词', icon: FileText },
   { id: 'blackboard', title: '共享黑板', icon: ClipboardList },
-  { id: 'runtime', title: 'Agent', icon: Bot },
+  { id: 'runtime', title: 'Agent', icon: null },
   { id: 'model', title: '模型', icon: Cpu },
   { id: 'tools', title: '工具', icon: Wrench },
-]
+] as const
 
 // Each connector occupies the grid gap between the buttons. Portrait paths use
 // the same node anchors after the two output nodes move underneath the runner.
@@ -66,6 +67,7 @@ function Connections({ portrait, hasBlackboard, modelActive, toolActive }: {
 }
 
 export function AgentGraph({
+  icon: RoleIcon,
   name,
   model,
   promptSummary,
@@ -97,7 +99,8 @@ export function AgentGraph({
           modelActive={modelActive} toolActive={activity === 'tool'} />
         <Connections portrait hasBlackboard={hasBlackboard}
           modelActive={modelActive} toolActive={activity === 'tool'} />
-        {nodes.map(({ id, title, icon: Icon }) => {
+        {nodes.map(({ id, title, icon }) => {
+          const Icon = icon ?? RoleIcon
           const active = (id === 'runtime' && running) || (id === 'model' && modelActive)
             || (id === 'tools' && activity === 'tool')
           return (

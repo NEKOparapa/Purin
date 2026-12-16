@@ -23,6 +23,7 @@ from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.output import OutputRouter
 from purin.events.runtime.perception_worker import PerceptionWorker
 from purin.events.runtime.session import SessionRun
+from purin.events.runtime.support_worker import SupportWorker
 from purin.logging import log_context
 from purin.memory import MemoryVault, build_memory_prompt
 
@@ -82,6 +83,7 @@ class RunScheduler:
         memory_vaults: Mapping[str, MemoryVault] | None = None,
         memory_worker: MemoryWorker | None = None,
         perception_worker: PerceptionWorker | None = None,
+        support_worker: SupportWorker | None = None,
         memory_prompt_budgets: "MemoryPromptBudgetSettings | None" = None,
         output_router: OutputRouter | None = None,
         max_concurrency: int = 4,
@@ -108,6 +110,7 @@ class RunScheduler:
         self.memory_vaults = MappingProxyType(dict(memory_vaults or {}))
         self.memory_worker = memory_worker
         self.perception_worker = perception_worker
+        self.support_worker = support_worker
         self.memory_prompt_budgets = memory_prompt_budgets
         self.runner_factory = runner_factory
         self.assembler = assembler if assembler is not None else ContextAssembler(self.store)
@@ -173,6 +176,8 @@ class RunScheduler:
         self._changed.set()
 
     def _wake_consumer(self, source: WakeSource, user_id: str | None) -> None:
+        if self.support_worker and source in ("conversation", "notification", "perception"):
+            self.support_worker.wakeup(user_id)
         if source == "perception":
             if self.perception_worker is not None and user_id is not None:
                 self.perception_worker.wakeup(user_id)
@@ -213,8 +218,8 @@ class RunScheduler:
     async def __aexit__(self, *args: object) -> None:
         await self.aclose()
 
-    def _enabled_workers(self) -> dict[str, MemoryWorker | PerceptionWorker]:
-        workers: dict[str, MemoryWorker | PerceptionWorker] = {}
+    def _enabled_workers(self) -> dict[str, MemoryWorker | PerceptionWorker | SupportWorker]:
+        workers: dict[str, MemoryWorker | PerceptionWorker | SupportWorker] = {}
         if self.memory_worker is not None and self.memory_worker.vaults:
             workers["memory"] = self.memory_worker
         if (
@@ -223,6 +228,8 @@ class RunScheduler:
             and self.perception_worker.settings.enabled
         ):
             workers["perception"] = self.perception_worker
+        if self.support_worker is not None:
+            workers["support"] = self.support_worker
         return workers
 
     def health(self) -> dict[str, object]:
@@ -253,6 +260,7 @@ class RunScheduler:
             "queued_jobs": queued,
             "pending_outputs": pending,
             "pending_failure_writes": len(self._pending_failures),
+            **({"support":self.support_worker.health()} if self.support_worker else {}),
         }
 
     async def _dispatch(self) -> None:
@@ -532,6 +540,8 @@ class RunScheduler:
                     build_memory_prompt, vault, self.memory_prompt_budgets, today=today
                 )
                 suffix = memory_prompt.text
+            if self.support_worker:
+                suffix += self.support_worker.main_guidance(event.user_id)
             await runner.run_controlled(
                 None,
                 references=bundle.references,

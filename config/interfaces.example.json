@@ -68,6 +68,13 @@
         }
       }
     },
+    "support_agent": {
+      "enabled": true,
+      "mode": "proactive",
+      "allow_perception": false,
+      "allow_location": false,
+      "allow_web": false
+    },
     "memory": {
       "enabled": true,
       "user_dirs": {

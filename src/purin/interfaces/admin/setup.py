@@ -44,14 +44,21 @@ class _SetupPanel(AdminPanel):
             ),
         )
 
+    async def _preferences(self, request: web.Request, ticket: str, model: str) -> web.Response:
+        events = self.service.config.events
+        return self._render(
+            request, "setup", ticket=ticket, verified_model=model,
+            zones=await asyncio.to_thread(_timezones), timezone=self.timezone,
+            share_key=events.support_active, memory=events.support_active,
+            support=events.support_active,
+            proactive=events.support_active and events.support_agent.mode == "proactive",
+        )
+
     async def setup(self, request: web.Request) -> web.Response:
         if request.query.get("step") != "model" and self._owner is self.auth.session(request):
             model = self.service.verified_model(self._ticket)
             if model:
-                return self._render(
-                    request, "setup", ticket=self._ticket, verified_model=model,
-                    zones=await asyncio.to_thread(_timezones), timezone=self.timezone,
-                )
+                return await self._preferences(request, self._ticket, model)
         return self._model_form(request)
 
     async def test_model(self, request: web.Request) -> web.Response:
@@ -66,10 +73,7 @@ class _SetupPanel(AdminPanel):
         # One active proof per instance. A new login must run its own test.
         self._owner = self.auth.session(request)
         self._ticket = ticket
-        response = self._render(
-            request, "setup", ticket=ticket, verified_model=values["model"],
-            zones=await asyncio.to_thread(_timezones), timezone=self.timezone,
-        )
+        response = await self._preferences(request, ticket, values["model"])
         response.headers["HX-Replace-Url"] = _SETUP
         return response
 
@@ -85,10 +89,21 @@ class _SetupPanel(AdminPanel):
         share_key = not skip and form_value(form, "share_key") == "1"
         memory = not skip and form_value(form, "memory") == "1"
         perception = not skip and form_value(form, "perception") == "1"
+        support = not skip and form_value(form, "support") == "1"
+        proactive = not skip and form_value(form, "proactive") == "1"
+        support_perception = not skip and form_value(form, "support_perception") == "1"
         try:
             await self.service.finish(
-                ticket=ticket, nickname=nickname, character=character, timezone=timezone,
-                share_key=share_key, memory=memory, perception=perception,
+                ticket=ticket,
+                nickname=nickname,
+                character=character,
+                timezone=timezone,
+                share_key=share_key,
+                memory=memory,
+                perception=perception,
+                support=support,
+                proactive=proactive,
+                support_perception=support_perception,
             )
         except SetupError as exc:
             model = self.service.verified_model(ticket)
@@ -98,9 +113,22 @@ class _SetupPanel(AdminPanel):
                 nickname = character = ""
                 timezone = self.timezone
             return self._render(
-                request, "setup", status=400, error=str(exc), ticket=ticket, verified_model=model,
-                nickname=nickname, character=character, zones=await asyncio.to_thread(_timezones),
-                timezone=timezone, share_key=share_key, memory=memory, perception=perception,
+                request,
+                "setup",
+                status=400,
+                error=str(exc),
+                ticket=ticket,
+                verified_model=model,
+                nickname=nickname,
+                character=character,
+                zones=await asyncio.to_thread(_timezones),
+                timezone=timezone,
+                share_key=share_key,
+                memory=memory,
+                perception=perception,
+                support=support,
+                proactive=proactive,
+                support_perception=support_perception,
             )
         self._owner = None
         self._ticket = ""

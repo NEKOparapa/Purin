@@ -56,7 +56,7 @@ CREATE TABLE activity_projections (
 CREATE TABLE agent_runs (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL,
-    agent TEXT NOT NULL CHECK(agent IN ('perception','memory')),
+    agent TEXT NOT NULL CHECK(agent IN ('perception','memory','support')),
     channel TEXT NOT NULL,
     started_at TEXT NOT NULL,
     finished_at TEXT,

@@ -24,6 +24,7 @@
       <a href="/admin/agents"{% if page == 'agents' %} aria-current="page"{% endif %}>Agent 架构</a>
       {{ record_link('/admin/agent-runs') }}
       <a href="/admin/memory"{% if page == 'memory' %} aria-current="page"{% endif %}>Agent记忆</a>
+      {% if has_support %}<a href="/admin/support"{% if page == 'support' %} aria-current="page"{% endif %}>生活支援</a>{% endif %}
       <a href="/admin/settings"{% if page == 'settings' %} aria-current="page"{% endif %}>其他设置</a>
     </nav>
     <form class="signout" method="post" action="/admin/logout">
