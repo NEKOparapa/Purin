@@ -13,15 +13,8 @@ if TYPE_CHECKING:
 
 
 def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput) -> object:
-    if arg.path.split("/")[0].casefold() == "support":
+    if arg.path.strip("/").split("/")[0].casefold() == "support":
         raise PermissionError("Private support memory")
-    if arg.action == "list" or arg.path in ("", ".", "/"):
-        path = "" if arg.path in ("", ".", "/") else arg.path
-        return [
-            row
-            for row in vault.list_files(path, recursive=arg.recursive, max_depth=arg.max_depth)
-            if str(row["path"]).split("/")[0].casefold() != "support"
-        ]
     if arg.action == "search":
         assert arg.query is not None
         return vault.search(
@@ -32,6 +25,13 @@ def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput) -> object:
             max_results=arg.max_results,
             context_lines=arg.context_lines,
         )
+    if arg.action == "list" or arg.path in ("", ".", "/"):
+        path = "" if arg.path in ("", ".", "/") else arg.path
+        return [
+            row
+            for row in vault.list_files(path, recursive=arg.recursive, max_depth=arg.max_depth)
+            if str(row["path"]).split("/")[0].casefold() != "support"
+        ]
     try:
         directory = vault.resolve(arg.path, directory=True)
     except ValueError:

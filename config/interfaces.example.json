@@ -73,7 +73,7 @@
       "mode": "proactive",
       "allow_perception": false,
       "allow_location": false,
-      "allow_web": false
+      "allow_web": true
     },
     "memory": {
       "enabled": true,

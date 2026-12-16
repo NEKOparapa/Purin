@@ -50,7 +50,7 @@ class Script:
         self.rid = ""
 
     async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
-        assert not {"device_messaging", "quick_reply", "schedule_write", "exec", "memory_write"} & {
+        assert not {"quick_reply", "schedule_write", "exec"} & {
             t.name for t in context.tools
         }
         self.step += 1
@@ -157,16 +157,19 @@ def configure(store: SQLiteStore, **kw: Any) -> EventGateway:
 
 def test_scripted_support_and_main(tmp_path: Path) -> None:
     async def scenario() -> None:
+        now = NOW
         vault = MemoryVault(tmp_path / "memory", timezone="Asia/Shanghai")
         vault.initialize()
-        with SQLiteStore(tmp_path / "db", clock=lambda: NOW) as store:
+        with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
             gateway = configure(store)
             store.sessions.acquire_scheduler("a")
             reply = await gateway.conversation.connect("reader", "chat").send(
-                "Help me learn", occurred_at=NOW
+                "Help me learn", occurred_at=now
             )
             job = store.sessions.claim_next()
             assert job
+            tools = main_support_tools(store.support, "u", "chat")
+            capture = next(t for t in tools if t.name == "support_capture")
             assert store.sessions.finish_reply_attempt(
                 job.job_id,
                 messages=(*store.sessions.get_run_messages(job.job_id), AssistantMessage("OK")),
@@ -175,13 +178,21 @@ def test_scripted_support_and_main(tmp_path: Path) -> None:
             script = Script("event:" + reply.event.event_id)
             worker = SupportWorker(store, {"u": vault}, script, gateway.wakeup)
             await worker.scan("u")
+            assert not store.support.rows("SELECT * FROM support_candidates")
+            cap = await capture.execute(
+                capture.parameters.model_validate({"summary": "Help me learn"}),
+                ToolContext("cap", 1, job.job_id),
+            )
+            assert not cap.is_error
+            now += timedelta(seconds=5)
+            await worker.scan("u")
             await worker.work("u")
             assert script.rid
             reader = gateway.perception.connect("reader", conversation_id="chat")
             await reader.observe(
                 "reader.progress",
                 {"book_id": "db-01", "at_end": True, "format": "agent"},
-                occurred_at=NOW,
+                occurred_at=now,
             )
             await worker.scan("u")
             await worker.work("u")
@@ -199,7 +210,6 @@ def test_scripted_support_and_main(tmp_path: Path) -> None:
             relay = store.support.handoffs
             with pytest.raises(LookupError):
                 relay.artifact("u", "chat", script.sid, script.art)
-            tools = main_support_tools(store.support, "u", "chat")
             runner = AgentRunner(Main(script.sid), tools=tools)
             async with RunScheduler(gateway, lambda _: runner, poll_interval=0.01):
                 for _ in range(100):
@@ -213,7 +223,7 @@ def test_scripted_support_and_main(tmp_path: Path) -> None:
             with pytest.raises(LookupError):
                 relay.artifact("other", "chat", script.sid, script.art)
             store.sessions.acquire_scheduler("b")
-            await gateway.conversation.connect("reader", "chat").send("Stop", occurred_at=NOW)
+            await gateway.conversation.connect("reader", "chat").send("Stop", occurred_at=now)
             job = store.sessions.claim_next()
             assert job
             feedback = next(t for t in tools if t.name == "support_feedback")
@@ -251,7 +261,7 @@ def test_v57_upgrade_preserves_owner_and_children(tmp_path: Path) -> None:
     before.close()
     with SQLiteStore(path) as store:
         r = store.support
-        assert r.fetch("PRAGMA user_version")[0] == 58
+        assert r.fetch("PRAGMA user_version")[0] == 59
         assert not r.rows("PRAGMA foreign_key_check")
         assert r.fetch("SELECT message FROM agent_run_messages WHERE run_id=8")[0] == "test"
         assert r.fetch("SELECT first_reader FROM agent_tool_receipts")[0] == 8
@@ -650,7 +660,8 @@ def test_worker_failed_decision_is_atomic(tmp_path: Path) -> None:
                 evidence_refs=["activity:1"],
             )
 
-    with SQLiteStore(tmp_path / "db", clock=lambda: NOW) as store:
+    now = datetime(2026, 12, 16, 21, 59, 55, tzinfo=UTC)
+    with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
         gateway = configure(store, max_runs_per_day=1)
         store.sessions.acquire_scheduler("a")
         r = store.support
@@ -658,6 +669,7 @@ def test_worker_failed_decision_is_atomic(tmp_path: Path) -> None:
         vault.initialize()
         worker = SupportWorker(store, {"u": vault}, Broken(), gateway.wakeup)
         r.signal("u", "chat", "reader.progress", "activity:1", r.now())
+        now += timedelta(seconds=10)
         asyncio.run(worker.scan("u"))
         with pytest.raises(RuntimeError, match="model failed"):
             asyncio.run(worker.work("u"))
@@ -680,7 +692,7 @@ def test_live_service_discovers_without_chat(
     cfg = AppConfig.model_validate(
         {
             "interfaces": {"http": {"enabled": True, "port": 0, "admin": {"enabled": True}}},
-            "tools": {"cwd": ".", "web": {"enabled": False}},
+            "tools": {"cwd": "."},
             "events": {
                 "memory": {"user_dirs": {"u": "memory"}},
                 "support_agent": {"enabled": True, "mode": "prepare_only", "poll_interval": 0.05},
@@ -702,22 +714,29 @@ def test_live_service_discovers_without_chat(
             yield AssistantMessage("No action needed")
 
     async def run() -> None:
+        now = datetime(2026, 12, 16, 21, 59, 55, tzinfo=UTC)
         main, support = Offline(), Offline()
         with SQLiteStore(
-            tmp_path / "db", clock=lambda: NOW, records_storage_path=tmp_path / "records"
+            tmp_path / "db", clock=lambda: now, records_storage_path=tmp_path / "records"
         ) as store:
             store.register_conversation("chat", "u")
             store.schedules.create_schedule(
                 user_id="u",
                 conversation_id="chat",
                 title="Tomorrow",
-                trigger_at=NOW + timedelta(hours=20),
+                trigger_at=now + timedelta(hours=20),
             )
             service = ConversationService(
                 cfg, ModelSet(main, {}, support_model=support), store, base_dir=tmp_path
             )
             await service.start(listen=False)
             try:
+                await asyncio.sleep(0.12)
+                assert not support.calls
+                assert not store.support.rows("SELECT * FROM support_candidates")
+                now += timedelta(seconds=10)
+                assert service.scheduler.support_worker is not None
+                service.scheduler.support_worker.wakeup("u")
                 for _ in range(300):
                     if store.support.one("SELECT 1 FROM support_actions WHERE kind='decision'"):
                         break
@@ -728,10 +747,25 @@ def test_live_service_discovers_without_chat(
                 assert len(support.calls) == 1
                 assert "Tomorrow" in support.calls[0].messages[0].text
                 tools = {t.name for t in support.calls[0].tools}
-                assert {"support_focus", "trigger_apply", "schedule_read", "time_query"} <= tools
+                assert {
+                    "support_focus",
+                    "support_patrol",
+                    "trigger_apply",
+                    "schedule_read",
+                    "time_query",
+                    "calendar_query",
+                    "memory_read",
+                    "memory_write",
+                    "memory_edit",
+                    "device_statuses",
+                    "device_messaging",
+                    "ConnectorList",
+                    "Mcp",
+                    "web_search",
+                    "web_fetch",
+                } <= tools
                 assert (
                     not {
-                        "device_messaging",
                         "support_handoff",
                         "schedule_write",
                         "quick_reply",
@@ -966,3 +1000,234 @@ def test_preview_expires_and_rejects_foreign_evidence(tmp_path: Path) -> None:
                 evidence_refs=["activity:1"],
             )
         assert not store.support.rows("SELECT 1 FROM support_rules")
+
+
+def test_support_full_memory_tools_and_question_receipts(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        now = datetime(2026, 12, 16, 21, 59, 55, tzinfo=UTC)
+        vault = MemoryVault(tmp_path / "memory", timezone="Asia/Shanghai")
+        vault.initialize()
+        for rel, body in (
+            ("note/projects/moonhart.md", "# Moonhart\nGodot demo"),
+            ("blackboard/shared.md", "# Board\nSummary"),
+        ):
+            target = vault.resolve(rel)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(body, encoding="utf-8")
+
+        with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+            gateway = configure(store)
+            worker = SupportWorker(store, {"u": vault}, None, gateway.wakeup)
+            stage = SupportSession(
+                store.support, "u", "chat", "test", store.support.state("u")["policy_epoch"]
+            )
+            by_name = {t.name: t for t in worker.tools(stage)}
+            assert {"memory_read", "memory_write", "memory_edit"} <= by_name.keys()
+            ctx = ToolContext("call", 1, "run")
+
+            read_tool = by_name["memory_read"]
+            write_tool = by_name["memory_write"]
+            edit_tool = by_name["memory_edit"]
+
+            # Full memory_read supports root list, directory trailing '/', search, and blackboard
+            root_res = await read_tool.execute(read_tool.parameters.model_validate({}), ctx)
+            note_res = await read_tool.execute(
+                read_tool.parameters.model_validate({"action": "list", "path": "note/"}), ctx
+            )
+            board_res = await read_tool.execute(
+                read_tool.parameters.model_validate({"path": "blackboard/shared.md"}), ctx
+            )
+            search_res = await read_tool.execute(
+                read_tool.parameters.model_validate({"action": "search", "query": "Godot"}), ctx
+            )
+            assert not root_res.is_error and not note_res.is_error
+            assert not board_res.is_error and "Summary" in json.loads(board_res.content)["content"]
+            assert not search_res.is_error and len(json.loads(search_res.content)) == 1
+
+            # memory_write and memory_edit work on notes while keeping support/ private
+            w_res = await write_tool.execute(
+                write_tool.parameters.model_validate(
+                    {"path": "note/todo.md", "content": "# 待办\n- 第一项"}
+                ),
+                ctx,
+            )
+            e_res = await edit_tool.execute(
+                edit_tool.parameters.model_validate(
+                    {
+                        "path": "note/todo.md",
+                        "edits": [{"old_text": "第一项", "new_text": "第一项（已完成）"}],
+                    }
+                ),
+                ctx,
+            )
+            assert not w_res.is_error and not e_res.is_error
+            assert "第一项（已完成）" in vault.read_text("note/todo.md")
+
+            priv = await write_tool.execute(
+                write_tool.parameters.model_validate(
+                    {"path": "support/focus.md", "content": "overwrite"}
+                ),
+                ctx,
+            )
+            assert priv.is_error and "Private support memory" in priv.content
+
+            # Async device question asked by Support Agent wakes Support Agent when answered
+            class Asker:
+                def __init__(self) -> None:
+                    self.calls = 0
+                    self.seen_receipts = ""
+
+                async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
+                    self.calls += 1
+                    if self.calls == 1:
+                        latest = store.support.fetch("SELECT max(id) FROM agent_runs")[0]
+                        store.questions.create(
+                            user_id="u",
+                            conversation_id="chat",
+                            run_id=f"background:{latest}",
+                            call_id="ask_1",
+                            title="确认方向",
+                            question="需要先准备材料吗？",
+                            options=["需要", "暂不"],
+                        )
+                        yield AssistantMessage("已向设备发起提问，等待回答。")
+                    else:
+                        self.seen_receipts = context.messages[0].text
+                        yield AssistantMessage("已收到提问回执。")
+
+            asker = Asker()
+            live_worker = SupportWorker(store, {"u": vault}, asker, gateway.wakeup)
+            store.support.signal("u", "chat", "reader.progress", "activity:1", store.support.now())
+            now += timedelta(seconds=10)
+            store.sessions.acquire_scheduler("a")
+            await live_worker.scan("u")
+            await live_worker.work("u")
+            assert asker.calls == 1
+
+            questions, _ = store.questions.list(user_id="u", conversation_id="chat")
+            assert len(questions) == 1
+            store.questions.answer(
+                user_id="u",
+                conversation_id="chat",
+                id=questions[0].id,
+                device_id="reader",
+                selected_options=["需要"],
+                answer_text="",
+            )
+            await live_worker.scan("u")
+            await live_worker.work("u")
+            assert asker.calls == 2
+            assert "question.answered" in asker.seen_receipts
+
+    asyncio.run(scenario())
+
+
+def test_no_auto_wake_on_startup_dialogue_or_board(tmp_path: Path) -> None:
+    now = NOW
+    with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+        configure(store)
+        r = store.support
+        store.sessions.acquire_scheduler("a")
+        store.schedules.create_schedule(
+            user_id="u",
+            conversation_id="chat",
+            title="Check",
+            trigger_at=now + timedelta(days=1),
+        )
+        r.signal("u", "chat", "conversation.settled", "event:e1", r.now())
+        with store._transaction():
+            store._connection.execute(
+                "INSERT INTO agent_runs(id,user_id,agent,channel,started_at) "
+                "VALUES(1,'u','perception','activity','2026-12-16T10:00:00Z')"
+            )
+            store._connection.execute(
+                "INSERT INTO perception_daily_publications VALUES('u',1,'{}')"
+            )
+        store.perception_agent.finish_publication("u", 1, "a")
+        with store._transaction():
+            r.rules.scan("u")
+        assert not r.rows("SELECT * FROM support_signals WHERE signal='board.published'")
+        assert not r.rows("SELECT * FROM support_candidates")
+
+        # Old 20:30 slot no longer fires; default global patrol triggers at 06:00 local time
+        now += timedelta(hours=3)
+        with store._transaction():
+            r.rules.scan("u")
+        assert not r.rows("SELECT * FROM support_candidates")
+
+        now += timedelta(hours=9, minutes=5)
+        with store._transaction():
+            r.rules.scan("u")
+        candidates = r.rows("SELECT kind FROM support_candidates")
+        assert [row["kind"] for row in candidates] == ["discovery"]
+
+
+def test_support_agent_can_customize_patrol_schedule(tmp_path: Path) -> None:
+    class Rescheduler:
+        def __init__(self) -> None:
+            self.step = 0
+
+        async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
+            self.step += 1
+            if self.step == 1:
+                assert '"times": [\n   "06:00"\n  ]' in context.messages[0].text
+                yield call(
+                    "support_patrol",
+                    times=["09:30"],
+                    weekdays=[1, 2, 3, 4, 5],
+                    reason="贴合工作日作息",
+                    evidence_refs=["activity:1"],
+                )
+            else:
+                last = context.messages[-1]
+                assert isinstance(last, ToolResultMessage) and not last.is_error
+                yield AssistantMessage("已将全局定时巡检调整为工作日 09:30。")
+
+    async def scenario() -> None:
+        # 2026-12-18 is Friday in Asia/Shanghai (2026-12-17T21:59:55Z == 2026-12-18T05:59:55+08:00)
+        now = datetime(2026, 12, 17, 21, 59, 55, tzinfo=UTC)
+        vault = MemoryVault(tmp_path / "memory", timezone="Asia/Shanghai")
+        vault.initialize()
+        with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+            gateway = configure(store)
+            r = store.support
+            assert r.format_patrol("u") == "每天 06:00"
+            r.signal("u", "chat", "reader.progress", "activity:1", r.now())
+
+            # Default 06:00 triggers Friday morning; Support Agent updates patrol to 09:30 M-F
+            now += timedelta(seconds=10)
+            store.sessions.acquire_scheduler("a")
+            worker = SupportWorker(store, {"u": vault}, Rescheduler(), gateway.wakeup)
+            await worker.scan("u")
+            await worker.work("u")
+            assert r.patrol("u").times == ["09:30"]
+            assert r.patrol("u").weekdays == [1, 2, 3, 4, 5]
+            assert r.format_patrol("u") == "周一至周五 09:30"
+
+            # Friday 09:30 triggers the newly configured patrol
+            now += timedelta(seconds=1)
+            r.signal("u", "chat", "reader.progress", "activity:2", r.now())
+            now = datetime(2026, 12, 18, 1, 30, 5, tzinfo=UTC)
+            store.sessions.acquire_scheduler("a")
+            await worker.scan("u")
+            assert len(r.rows("SELECT * FROM support_candidates WHERE state='pending'")) == 1
+            r.db.execute("DELETE FROM support_candidates")
+
+            # Saturday 06:00 and Saturday 09:30 do NOT trigger (weekdays=[1..5])
+            now += timedelta(seconds=1)
+            r.signal("u", "chat", "reader.progress", "activity:3", r.now())
+            now = datetime(2026, 12, 18, 22, 0, 5, tzinfo=UTC)
+            with store._transaction():
+                r.rules.scan("u")
+            now = datetime(2026, 12, 19, 1, 30, 5, tzinfo=UTC)
+            with store._transaction():
+                r.rules.scan("u")
+            assert not r.rows("SELECT * FROM support_candidates WHERE state='pending'")
+
+            # Monday 09:30 triggers again
+            now = datetime(2026, 12, 21, 1, 30, 5, tzinfo=UTC)
+            with store._transaction():
+                r.rules.scan("u")
+            assert len(r.rows("SELECT * FROM support_candidates WHERE state='pending'")) == 1
+
+    asyncio.run(scenario())

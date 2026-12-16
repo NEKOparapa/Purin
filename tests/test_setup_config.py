@@ -29,7 +29,7 @@ def test_support_defaults_and_memory_dependency() -> None:
         assert config.events.support_active
         support = config.events.support_agent
         assert support.mode == "proactive"
-        assert not (support.allow_perception or support.allow_location or support.allow_web)
+        assert support.allow_web and not (support.allow_perception or support.allow_location)
     disabled = {"memory": memory, "support_agent": {"enabled": False}}
     assert not AppConfig.model_validate({"events": disabled}).events.support_active
     no_memory = {"memory": {**memory, "enabled": False}}

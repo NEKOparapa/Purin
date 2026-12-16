@@ -210,6 +210,34 @@ def test_sandbox_allows_all_files_inside_vault_and_blocks_outside(tmp_path: Path
         assert not del_log.is_error
         assert not vault.resolve("log/2026-12-10.md").exists()
 
+        # Directory trailing '/' works for listing; file trailing '/' and '//' give clear errors
+        assert [row["path"] for row in vault.list_files("note/")] == [
+            row["path"] for row in vault.list_files("note")
+        ]
+        list_res = await read.execute(
+            read.parameters.model_validate({"action": "list", "path": "note/"}),
+            ctx,
+        )
+        read_dir_res = await read.execute(
+            read.parameters.model_validate({"path": "note/"}),
+            ctx,
+        )
+        assert not list_res.is_error and not read_dir_res.is_error
+        assert json.loads(list_res.content) == json.loads(read_dir_res.content)
+
+        support_slash = await read.execute(
+            read.parameters.model_validate({"action": "list", "path": "support/"}),
+            ctx,
+        )
+        assert support_slash.is_error and "Private support memory" in support_slash.content
+
+        with pytest.raises(ValueError, match="must not end with '/'"):
+            vault.read("note/daily/2026-12-08.md/")
+        with pytest.raises(ValueError, match="empty segments"):
+            vault.list_files("note//")
+        with pytest.raises(ValueError, match="empty segments"):
+            vault.read("note//2026-12-08.md")
+
         # Secret/password guard remains enforced
         secret_res = await write.execute(
             write.parameters.model_validate(

@@ -62,6 +62,10 @@ class Event(Selector):
     kind: Literal["event"]
 
 
+DEFAULT_PATROL_TIMES: tuple[str, ...] = ("06:00",)
+DEFAULT_PATROL_WEEKDAYS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7)
+
+
 class Daily(Strict):
     kind: Literal["daily"]
     local_time: LocalTime
@@ -73,6 +77,29 @@ class Daily(Strict):
         if len(set(value)) != len(value):
             raise ValueError("duplicate_weekday")
         return value
+
+
+class PatrolSchedule(Strict):
+    times: list[LocalTime] = Field(
+        default_factory=lambda: list(DEFAULT_PATROL_TIMES), min_length=1, max_length=3
+    )
+    weekdays: list[Annotated[int, Field(ge=1, le=7)]] = Field(
+        default_factory=lambda: list(DEFAULT_PATROL_WEEKDAYS), min_length=1, max_length=7
+    )
+
+    @field_validator("times")
+    @classmethod
+    def unique_times(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("duplicate_time")
+        return sorted(value)
+
+    @field_validator("weekdays")
+    @classmethod
+    def unique_weekdays(cls, value: list[int]) -> list[int]:
+        if len(set(value)) != len(value):
+            raise ValueError("duplicate_weekday")
+        return sorted(value)
 
 
 class Once(Strict):

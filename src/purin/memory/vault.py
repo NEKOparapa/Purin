@@ -325,9 +325,15 @@ class MemoryVault:
             or any(ord(c) < 32 or ord(c) == 127 for c in path)
         ):
             raise ValueError("Expected a safe relative POSIX memory path")
+        if directory:
+            path = path.removesuffix("/")
+        elif path.endswith("/"):
+            raise ValueError("Memory file path must not end with '/'")
         parts = path.split("/")
+        if any(not part for part in parts):
+            raise ValueError("Memory path must not contain empty segments")
         if any(
-            not part or part.startswith(".") or ":" in part or part.endswith((" ", "."))
+            part.startswith(".") or ":" in part or part.endswith((" ", "."))
             for part in parts
         ):
             raise ValueError("Hidden files and path traversal are forbidden")
@@ -399,6 +405,7 @@ class MemoryVault:
     ) -> Iterator[tuple[str, os.stat_result]]:
         """Stat only. Validate each directory before descent and resolve again on content reads."""
         parent = self.resolve(path, directory=True)
+        path = path.removesuffix("/")
         if not parent.exists():
             return
         if not parent.is_dir():
@@ -719,8 +726,8 @@ class MemoryVault:
                 after = content
             if action not in {"delete", "rename"}:
                 if (
-                    actor in {"memory_agent", "main_agent", "perception_agent"}
-                    and channel != "daily_behavior"
+                    actor in {"memory_agent", "main_agent", "perception_agent", "support_agent"}
+                    and channel not in {"daily_behavior", "support"}
                 ):
                     after = _refresh_updated_at(after, now.date())
                 validate_content(after)
@@ -730,7 +737,8 @@ class MemoryVault:
                 ):
                     raise MemoryContentError("Shared blackboard exceeds the 8 KiB limit")
             if (
-                actor in ("perception_agent", "support_agent")
+                actor == "perception_agent"
+                or (actor == "support_agent" and channel == "support")
                 or path.startswith("log/")
                 or (new_path is not None and new_path.startswith("log/"))
             ):

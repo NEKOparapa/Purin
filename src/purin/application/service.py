@@ -202,7 +202,7 @@ class ConversationService:
                 self.scheduler.notification_targets = self._devices.notification_targets
                 if support := self.scheduler.support_worker:
                     support.activity = self.agent_activity.observe("support")
-                    support.tool_factory = self._tools.support
+                    support.tool_factory = partial(self._tools.support, self._devices)
                 for role_id, worker in (
                     ("perception", self.scheduler.perception_worker),
                     ("memory", self.scheduler.memory_worker),

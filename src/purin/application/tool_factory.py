@@ -9,6 +9,12 @@ from purin.agent.tools import BackgroundSubagentManager
 from purin.agent.tools.calendar.calendar_query import calendar_tool
 from purin.agent.tools.calendar.holidays import HolidayCalendar
 from purin.agent.tools.calendar.time_query import time_tool
+from purin.agent.tools.connectors import (
+    ConnectorScope,
+    DeviceConnectorCalls,
+    connector_access_tools,
+)
+from purin.agent.tools.devices import create_user_device_tools
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import create_perception_read_tool
 from purin.agent.tools.registry import create_background_tools, create_conversation_tools
@@ -56,13 +62,37 @@ class ToolFactory:
             return (*tools, *main_support_tools(scheduler.store.support, user, conversation))
         return tools
 
-    def support(self, user: str, conversation: str) -> tuple[Tool[Any], ...]:
+    def support(
+        self, devices: DeviceService, user: str, conversation: str
+    ) -> tuple[Tool[Any], ...]:
         store = self._scheduler.store
         if user not in store.support.users or store.get_conversation_user(conversation) != user:
             raise ValueError("Invalid support scope")
+        bindings = devices.bindings.current
+        calls = DeviceConnectorCalls(
+            store,
+            conversation,
+            (lambda: tuple(b for b in bindings() if b.device_type != "maixcam")),
+            devices.bindings.capabilities,
+            lambda: None,
+        )
         return (
             time_tool(store.now_utc, ZoneInfo(self._timezone)),
             calendar_tool(store.now_utc, self._holidays),
+            *create_user_device_tools(
+                store,
+                conversation,
+                devices.bindings,
+                self._workspace,
+                lambda: None,
+                include_messaging=True,
+            ),
+            *connector_access_tools(
+                store,
+                ConnectorScope(user, conversation),
+                devices.connectors,
+                calls,
+            ),
             *(self._web_tools if store.support.cfg.allow_web else ()),
         )
 

@@ -14,7 +14,7 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 
 from purin.config.api_keys import APIKeyUsage
 from purin.config.models import HTTPAdminSettings
-from purin.events.core.support import Rule
+from purin.events.core.support import PatrolSchedule, Rule
 from purin.events.integrations.devices import DEVICE_FRESH_SECONDS
 from purin.events.storage.repositories.support import instant
 from purin.interfaces.admin import memory_reader, record_data
@@ -593,6 +593,16 @@ class AdminPanel:
                         r.db.execute(
                             "UPDATE support_publications SET error=NULL WHERE user_id=? AND path=?",
                             (user, key),
+                        )
+                    elif op == "reset_patrol":
+                        rooms = r.store.user_conversation_ids(user)
+                        r.set_patrol(
+                            user,
+                            rooms[0] if rooms else "",
+                            "admin",
+                            PatrolSchedule(),
+                            "恢复默认 06:00",
+                            actor="user",
                         )
                     else:
                         raise ValueError("不支持此操作")

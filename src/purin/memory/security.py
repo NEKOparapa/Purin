@@ -45,13 +45,17 @@ def check_write_permission(
     action: str,
     allow_character_write: bool,
 ) -> None:
-    del channel, action, allow_character_write
+    del action, allow_character_write
     if actor == "support_agent":
-        if not (
-            path in ("support/focus.md", "support/strategy.md")
-            or re.fullmatch(r"support/history/\d{4}-\d{2}-\d{2}(?:-\d+)?\.md", path)
-        ):
-            raise PermissionError("Invalid support publication path")
+        if channel == "support":
+            if not (
+                path in ("support/focus.md", "support/strategy.md")
+                or re.fullmatch(r"support/history/\d{4}-\d{2}-\d{2}(?:-\d+)?\.md", path)
+            ):
+                raise PermissionError("Invalid support publication path")
+            return
+        if path.split("/")[0].casefold() == "support":
+            raise PermissionError("Private support memory")
         return
     if path.split("/")[0].casefold() == "support" and actor != "human_api":
         raise PermissionError("Private support memory")

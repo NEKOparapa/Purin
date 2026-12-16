@@ -345,7 +345,7 @@ class SupportAgentSettings(_Settings):
     quiet_hours: SupportHours = Field(default_factory=SupportHours)
     allow_perception: bool = False
     allow_location: bool = False
-    allow_web: bool = False
+    allow_web: bool = True
     merge_seconds: NonnegativeNumber = 30
     dialogue_delay: NonnegativeNumber = 90
     max_concurrency: PositiveInt = 2

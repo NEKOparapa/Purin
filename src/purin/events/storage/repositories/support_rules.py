@@ -450,41 +450,6 @@ class RuleEngine:
             slots[row["id"]] = at
             events.append((at.timestamp(), None, row["id"]))
         for _, ev, rid in sorted(events, key=lambda x: x[0]):
-            if ev:
-                room = ev["room"]
-                if (
-                    ev["signal"] == "conversation.settled"
-                    and ev["known"] > now - 3600
-                    and not r.one(
-                        "SELECT 1 FROM support_candidates WHERE user_id=? AND room=? "
-                        "AND kind='capture' AND state IN ('pending','running')",
-                        u,
-                        room,
-                    )
-                ):
-                    r.enqueue(
-                        u,
-                        room,
-                        "dialogue",
-                        ev["source_ref"],
-                        now + r.cfg.dialogue_delay,
-                        now + 3600,
-                    )
-                if (
-                    ev["signal"] == "board.published"
-                    and len(rooms) == 1
-                    and ev["known"] > now - 4 * 3600
-                    and (ev["known"] - (r.state(u)["last_board"] or 0) >= 14400)
-                ):
-                    r.enqueue(
-                        u,
-                        rooms[0],
-                        "board",
-                        "黑板有新的活动摘要",
-                        now + r.cfg.merge_seconds,
-                        now + 3600,
-                    )
-                    r.db.execute("UPDATE support_state SET last_board=? WHERE user_id=?", (now, u))
             for rule in r.rows(
                 "SELECT r.*,f.room FROM support_rules r JOIN support_focus f ON f.id=r.focus_id "
                 "WHERE r.user_id=? AND r.status IN ('active','observing') AND "
@@ -538,34 +503,41 @@ class RuleEngine:
         )
         if expired.rowcount:
             r.dirty(u, "support/focus.md")
+        for receipt in r.rows(
+            "SELECT DISTINCT coalesce(json_extract(t.content,'$.conversation_id'),'') AS room "
+            "FROM agent_tool_receipts t JOIN agent_runs o ON o.id=t.origin_run_id "
+            "WHERE o.user_id=? AND o.agent='support' AND t.delivered_to IS NULL",
+            u,
+        ):
+            target = receipt["room"] if receipt["room"] in rooms else (rooms[0] if rooms else "")
+            if target:
+                r.enqueue(u, target, "receipt", "工具或设备执行回执已到达", now, now + 86400)
         if rooms:
-            review = Daily(kind="daily", local_time="08:30", weekdays=list(range(1, 8)))
-            due = not state["last_review"] or any(
+            first = not state["last_review"]
+            since = max(state["last_review"] or 0, state["coverage"])
+            patrol = r.patrol(u)
+            due = since < now and any(
                 daily_slots(
-                    review.model_copy(update={"local_time": hour}),
-                    instant(max(now - 86400, state["last_review"])),
+                    Daily(kind="daily", local_time=hour, weekdays=patrol.weekdays),
+                    instant(max(now - 86400, since)),
                     instant(now),
                     r.zone,
                 )
-                for hour in ("08:30", "20:30")
+                for hour in patrol.times
             )
             if due:
+                sql = (
+                    "SELECT 1 FROM support_focus WHERE user_id=? AND room=? "
+                    "AND status='active' UNION ALL SELECT "
+                    "1 FROM support_signals WHERE user_id=? "
+                    "AND room IN ('',?) AND "
+                    + ("known>=?" if first else "known>?")
+                    + " UNION ALL "
+                    "SELECT 1 FROM schedules WHERE user_id=? "
+                    "AND conversation_id=? AND triggered_at IS NULL LIMIT 1"
+                )
                 for room in rooms:
-                    if not state["last_review"] or r.one(
-                        "SELECT 1 FROM support_focus WHERE user_id=? AND room=? "
-                        "AND status='active' UNION ALL SELECT "
-                        "1 FROM support_signals WHERE user_id=? "
-                        "AND room IN ('',?) AND known>? UNION ALL "
-                        "SELECT 1 FROM schedules WHERE user_id=? "
-                        "AND conversation_id=? AND triggered_at IS NULL LIMIT 1",
-                        u,
-                        room,
-                        u,
-                        room,
-                        state["last_review"],
-                        u,
-                        room,
-                    ):
+                    if r.one(sql, u, room, u, room, since, u, room):
                         r.enqueue(
                             u,
                             room,

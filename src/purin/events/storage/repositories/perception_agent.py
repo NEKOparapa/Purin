@@ -260,7 +260,6 @@ class PerceptionAgentStore:
 
     def finish_publication(
         self, user: str, run_id: int, owner_id: str | None, *, error: str | None = None,
-        board_hash: str | None = None,
     ) -> None:
         with self._store._transaction():
             if owner_id is not None:
@@ -269,24 +268,6 @@ class PerceptionAgentStore:
                 "DELETE FROM perception_daily_publications WHERE user_id=? AND run_id=?",
                 (user, run_id),
             ).rowcount
-            if (
-                removed
-                and error is None
-                and board_hash is not None
-                and self._store.support.active(user)
-                and self._store.support.cfg.allow_perception
-                and self._store.support.state(user)["board_hash"] != board_hash
-            ):
-                self._store._connection.execute(
-                    "UPDATE support_state SET board_hash=? WHERE user_id=?", (board_hash,user)
-                )
-                self._store.support.signal(
-                    user,
-                    None,
-                    "board.published",
-                    f"board:{run_id}",
-                    self._store.now_utc().timestamp(),
-                )
             if removed and error is not None:
                 # Keep the transcript and committed activity cursor. Replaying the
                 # batch could repeat tools whose side effects have already landed.

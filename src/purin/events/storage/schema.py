@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 58
+SCHEMA_VERSION = 59
 
 
 def _upgrade_to_56(db: sqlite3.Connection) -> None:
@@ -76,8 +76,14 @@ def _upgrade_to_58(db: sqlite3.Connection) -> None:
         raise EventError("Foreign key violation during support migration")
 
 
+def _upgrade_to_59(db: sqlite3.Connection) -> None:
+    columns = {row[1] for row in db.execute("PRAGMA table_info(support_state)")}
+    if "patrol" not in columns:
+        db.execute("ALTER TABLE support_state ADD COLUMN patrol TEXT NOT NULL DEFAULT ''")
+
+
 # Each step upgrades its source version by one, all under the same transaction.
-_UPGRADES = {55: _upgrade_to_56, 56: _upgrade_to_57, 57: _upgrade_to_58}
+_UPGRADES = {55: _upgrade_to_56, 56: _upgrade_to_57, 57: _upgrade_to_58, 58: _upgrade_to_59}
 
 
 class SchemaManager:

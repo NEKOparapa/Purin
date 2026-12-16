@@ -4,7 +4,6 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Mapping
 from functools import partial
-from hashlib import sha256
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -18,7 +17,6 @@ from purin.events.runtime.agent_history import prepare_background_tools
 from purin.events.runtime.perception_agent import (
     PerceptionAgentRunner,
     PerceptionPublication,
-    parse_blackboard_text,
 )
 from purin.events.storage.repositories.agent_runs import AgentRun
 from purin.events.storage.repositories.perception_agent import IndexedActivity
@@ -106,7 +104,6 @@ class PerceptionWorker:
             return
         run_id, document = pending
         error = None
-        board_hash = None
         try:
             publication = PerceptionPublication.model_validate_json(document)
         except ValidationError:
@@ -119,16 +116,11 @@ class PerceptionWorker:
                     self.vaults[user], today=today,
                     is_current=partial(repository.publication_is_current, user, run_id, owner_id),
                 )
-                if user in self.store.support.users and self.store.support.cfg.allow_perception:
-                    board, _ = await asyncio.to_thread(self.vaults[user].read_blackboard)
-                    body = parse_blackboard_text(board).body.strip()
-                    if body:
-                        board_hash = sha256(body.encode()).hexdigest()
             except MemoryContentError as exc:
                 error = f"感知发布失败，{exc}"
         # Only deterministic document errors are terminal. I/O and lease errors
         # leave the publication pending for retry without rerunning the model.
-        repository.finish_publication(user, run_id, owner_id, error=error,board_hash=board_hash)
+        repository.finish_publication(user, run_id, owner_id, error=error)
         if error is not None:
             logger.warning("%s", error, extra={"user_id": user, "run_id": run_id})
 

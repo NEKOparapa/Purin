@@ -1,7 +1,8 @@
 CREATE TABLE support_state(
  user_id TEXT PRIMARY KEY, cursor_seq INTEGER NOT NULL DEFAULT 0, policy_epoch INTEGER NOT NULL DEFAULT 0,
  config TEXT NOT NULL, coverage REAL NOT NULL, last_review REAL NOT NULL DEFAULT 0,
- last_match REAL, last_run REAL, last_board REAL, board_hash TEXT, last_contact REAL, blocked TEXT, paused INTEGER NOT NULL DEFAULT 0
+ last_match REAL, last_run REAL, last_board REAL, board_hash TEXT, last_contact REAL, blocked TEXT, paused INTEGER NOT NULL DEFAULT 0,
+ patrol TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE support_signals(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, room TEXT NOT NULL, signal TEXT NOT NULL,

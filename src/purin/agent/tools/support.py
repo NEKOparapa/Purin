@@ -9,7 +9,15 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from purin.agent import Tool, ToolContext, ToolResult
-from purin.events.core.support import LocalTime, Rule, ShortText, Strict, Timestamp
+from purin.events.core.support import (
+    DEFAULT_PATROL_WEEKDAYS,
+    LocalTime,
+    PatrolSchedule,
+    Rule,
+    ShortText,
+    Strict,
+    Timestamp,
+)
 from purin.events.storage.codec import encode_json
 from purin.events.storage.repositories.support import SupportStore, instant, uid
 from purin.memory.security import redact, validate_content
@@ -90,6 +98,15 @@ class Handoff(Strict):
 class Strategy(Strict):
     content: Annotated[str, Field(min_length=1, max_length=4000)]
     evidence_refs: list[ShortText] = Field(min_length=1, max_length=8)
+
+
+class Patrol(Strict):
+    times: list[LocalTime] = Field(min_length=1, max_length=3)
+    weekdays: list[Annotated[int, Field(ge=1, le=7)]] = Field(
+        default_factory=lambda: list(DEFAULT_PATROL_WEEKDAYS), min_length=1, max_length=7
+    )
+    reason: Summary
+    evidence_refs: list[ShortText] = Field(default_factory=list, max_length=8)
 
 
 def tool[T: Strict](
@@ -598,6 +615,21 @@ class SupportSession:
 
         return self.view(save, True)
 
+    def patrol(self, a: Patrol, ctx: ToolContext) -> object:
+        schedule = PatrolSchedule(times=a.times, weekdays=a.weekdays)
+
+        def save() -> object:
+            if a.evidence_refs:
+                self.evidence(a.evidence_refs)
+            self.r.set_patrol(self.u, self.room, self.batch, schedule, a.reason)
+            return {
+                "staged": True,
+                "times": schedule.times,
+                "weekdays": schedule.weekdays,
+            }
+
+        return self.view(save, True)
+
     def tools(self) -> tuple[Tool[Any], ...]:
         r = self.r
         result: list[Tool[Any]] = [
@@ -607,6 +639,13 @@ class SupportSession:
                 "和稳定的 target。更新需 expected_version。复查用 review_at。",
                 Focus,
                 self.focus,
+            ),
+            tool(
+                "support_patrol",
+                "修改全局定时巡检触发时间与星期（默认每天 06:00，"
+                "times 填 HH:MM 列表，weekdays 填 1-7）。",
+                Patrol,
+                self.patrol,
             ),
             tool(
                 "trigger_catalog",

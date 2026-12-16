@@ -7,7 +7,14 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from purin.events.core.activity import ActivityItem
-from purin.events.core.support import CATALOG, Rule, enabled_catalog, next_due, sources
+from purin.events.core.support import (
+    CATALOG,
+    PatrolSchedule,
+    Rule,
+    enabled_catalog,
+    next_due,
+    sources,
+)
 from purin.events.storage.codec import encode_json
 from purin.memory.security import contains_secret, redact
 
@@ -117,6 +124,49 @@ class SupportStore:
 
     def active(self, u: str) -> bool:
         return u in self.users and not self.state(u)["paused"]
+
+    def patrol(self, u: str) -> PatrolSchedule:
+        raw = self.state(u)["patrol"]
+        return PatrolSchedule.model_validate_json(raw) if raw else PatrolSchedule()
+
+    def format_patrol(self, u: str) -> str:
+        schedule = self.patrol(u)
+        times = "、".join(schedule.times)
+        if schedule.weekdays == [1, 2, 3, 4, 5, 6, 7]:
+            day_label = "每天"
+        elif schedule.weekdays == [1, 2, 3, 4, 5]:
+            day_label = "周一至周五"
+        elif schedule.weekdays == [6, 7]:
+            day_label = "周六至周日"
+        else:
+            day_label = "周" + "、".join("一二三四五六日"[d - 1] for d in schedule.weekdays)
+        return f"{day_label} {times}"
+
+    def set_patrol(
+        self,
+        u: str,
+        room: str,
+        batch: str,
+        schedule: PatrolSchedule,
+        reason: str,
+        *,
+        actor: str = "agent",
+    ) -> None:
+        raw = "" if schedule == PatrolSchedule() else encode_json(schedule.model_dump())
+        current = self.state(u)
+        last_review = max(current["last_review"] or 0, self.now())
+        self.db.execute(
+            "UPDATE support_state SET patrol=?,last_review=? WHERE user_id=?",
+            (raw, last_review, u),
+        )
+        self.action(
+            u,
+            room,
+            "",
+            batch,
+            "patrol" if actor == "agent" else "user",
+            f"定时巡检改为 {self.format_patrol(u)} · {reason}",
+        )
 
     def day(self, at: float) -> str:
         return instant(at).astimezone(self.zone).date().isoformat()
@@ -264,7 +314,7 @@ class SupportStore:
             self.db.execute(
                 "UPDATE support_candidates SET ready=?,expires=?,reason=? WHERE id=?",
                 (
-                    ready if kind == "dialogue" else min(ready, cached["ready"]),
+                    min(ready, cached["ready"]),
                     min(expires, cached["expires"]),
                     redact(reason)[:1000],
                     cached["id"],
@@ -385,11 +435,15 @@ class SupportStore:
     def inspect(self, u: str) -> dict[str, Any]:
         state = dict(self.state(u))
         state.pop("config")
+        patrol = self.patrol(u)
         result: dict[str, Any] = {
             "state": state,
             "mode": self.cfg.mode,
             "timezone": self.zone.key,
             "signals": self.catalog,
+            "patrol": patrol.model_dump(),
+            "patrol_summary": self.format_patrol(u),
+            "patrol_custom": patrol != PatrolSchedule(),
         }
         for key, sql in {
             "focus": "SELECT * FROM support_focus WHERE user_id=? ORDER BY updated DESC",
