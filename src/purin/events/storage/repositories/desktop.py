@@ -1,5 +1,6 @@
 """桌面帧上传、识别队列和识别结果持久化。"""
 
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from pydantic import JsonValue
@@ -54,12 +55,42 @@ class DesktopStore:
         ).fetchone()
         return (self._store.get_event(row[0]), row[1], row[2]) if row else None
 
+    def next_desktop_frames(
+        self, *, limit: int = 8
+    ) -> tuple[EventRecord, list[int], int] | None:
+        """Fetch all ready frame indices belonging to the next queued visit batch."""
+        now = self._store._now().timestamp()
+        first = self._store._connection.execute(
+            "SELECT event_id FROM desktop_vision_queue WHERE retry_at<=? ORDER BY rowid LIMIT 1",
+            (now,),
+        ).fetchone()
+        if not first:
+            return None
+        event_id = str(first[0])
+        rows = self._store._connection.execute(
+            "SELECT frame_index,attempts FROM desktop_vision_queue "
+            "WHERE event_id=? AND retry_at<=? ORDER BY frame_index LIMIT ?",
+            (event_id, now, max(1, limit)),
+        ).fetchall()
+        if not rows:
+            return None
+        indices = [int(row[0]) for row in rows]
+        attempts = max(int(row[1]) for row in rows)
+        return (self._store.get_event(event_id), indices, attempts)
+
     def retry_desktop_frame(self, event_id: str, index: int, delay: float) -> None:
+        self.retry_desktop_frames(event_id, (index,), delay)
+
+    def retry_desktop_frames(self, event_id: str, indices: Sequence[int], delay: float) -> None:
+        if not indices:
+            return
+        unique = tuple(dict.fromkeys(indices))
+        placeholders = ",".join("?" for _ in unique)
         with self._store._transaction():
             if self._store._connection.execute(
                 "UPDATE desktop_vision_queue SET attempts=attempts+1,retry_at=? "
-                "WHERE event_id=? AND frame_index=?",
-                (self._store._now().timestamp() + delay, event_id, index),
+                f"WHERE event_id=? AND frame_index IN ({placeholders})",
+                (self._store._now().timestamp() + delay, event_id, *unique),
             ).rowcount:
                 self._store._connection.execute(
                     "UPDATE perception_events SET data=json_set(data,'$.payload.image_recognition',"
@@ -69,34 +100,65 @@ class DesktopStore:
 
     def record_desktop_frame(self, event_id: str, index: int, text: str) -> bool:
         """Attach the description to its original visit. Publish visual evidence once per visit."""
+        return self.record_desktop_frames(event_id, (index,), {index: text})
+
+    def record_desktop_frames(
+        self,
+        event_id: str,
+        indices: Sequence[int],
+        descriptions: Mapping[int, str],
+    ) -> bool:
+        """Attach a batch of descriptions to their original visit and project once complete."""
+        if not indices:
+            return False
         with self._store._transaction():
-            if not self._store._connection.execute(
-                "DELETE FROM desktop_vision_queue WHERE event_id=? AND frame_index=?",
-                (event_id, index),
-            ).rowcount:
+            deleted: list[int] = []
+            for index in sorted(set(indices)):
+                if self._store._connection.execute(
+                    "DELETE FROM desktop_vision_queue WHERE event_id=? AND frame_index=?",
+                    (event_id, index),
+                ).rowcount:
+                    deleted.append(index)
+            if not deleted:
                 return False
             event = self._store.get_event(event_id)
             value, frames = event.payload["value"], event.payload["frames"]
             assert isinstance(value, dict) and isinstance(frames, list)
-            frame = frames[index]
-            assert isinstance(frame, dict)
-            note: dict[str, JsonValue] = {
-                "frame_index": index,
-                "occurred_at": frame["occurred_at"],
-                "text": text,
-            }
-            if frame.get("window_title"):
-                note["window_title"] = frame["window_title"]
             notes = value["visual_observations"]
             assert isinstance(notes, list)
-            # Retries may finish out of order. Frame indices follow the validated capture times.
-            for pos, previous in enumerate(notes):
-                assert isinstance(previous, dict) and isinstance(previous["frame_index"], int)
-                if previous["frame_index"] > index:
-                    notes.insert(pos, note)
-                    break
-            else:
-                notes.append(note)
+
+            entries: list[tuple[int, str]] = [
+                (index, text.strip())
+                for index in deleted
+                if isinstance(text := descriptions.get(index), str) and text.strip()
+            ]
+            if not entries:
+                fallback = next(
+                    (text.strip() for text in descriptions.values() if text.strip()),
+                    "",
+                )
+                if fallback:
+                    entries.append((deleted[0], fallback))
+
+            # Retries or multi-chunk batches may finish out of order; keep capture order.
+            for index, cleaned in entries:
+                frame = frames[index]
+                assert isinstance(frame, dict)
+                note: dict[str, JsonValue] = {
+                    "frame_index": index,
+                    "occurred_at": frame["occurred_at"],
+                    "text": cleaned,
+                }
+                if frame.get("window_title"):
+                    note["window_title"] = frame["window_title"]
+                for pos, previous in enumerate(notes):
+                    assert isinstance(previous, dict) and isinstance(previous["frame_index"], int)
+                    if previous["frame_index"] > index:
+                        notes.insert(pos, note)
+                        break
+                else:
+                    notes.append(note)
+
             remaining, failed = self._store._connection.execute(
                 "SELECT COUNT(*),MAX(attempts) FROM desktop_vision_queue WHERE event_id=?",
                 (event_id,),
