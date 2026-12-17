@@ -61,8 +61,8 @@ class ConversationService:
         self.base_dir = Path(base_dir).resolve()
         self.gateway = EventGateway(store)
         image_cfg = self.config.events.perception.image
-        if image_cfg.enabled and (models.image_model is None or image_cfg.model is None):
-            raise ConfigError("Screenshot description requires a separate image_model")
+        if image_cfg.enabled and models.image_model is None:
+            raise ConfigError("Screenshot description requires an image_model")
         self.scheduler = create_scheduler(
             config.events,
             self.gateway,
@@ -187,7 +187,7 @@ class ConversationService:
                     api_keys=self.api_keys,
                     audio_settings=perception.audio,
                     image_settings=perception.image,
-                    image_model=self.models.image_model if perception.image.enabled else None,
+                    image_model=self.models.image_model,
                     retry_delay=perception.retry_delay,
                     bucket_threshold=self.config.events.perception_agent.bucket_threshold,
                     memory_vaults=self.scheduler.memory_vaults,

@@ -105,13 +105,23 @@ class HTTPInterface:
         image_directory = (
             Path(base_dir).resolve() / Path(image.storage_path).expanduser()
         ).resolve()
-        vision_model = image_model if image.enabled else None
-        vision_timeout = image.model.timeout if image.enabled and image.model is not None else 60
+        vision_enabled = (
+            (lambda: True)
+            if image.enabled
+            else (
+                (lambda: api_keys.has_override("vision"))
+                if api_keys is not None and image_model is not None
+                else (lambda: False)
+            )
+        )
+        vision_model = image_model if (image.enabled or api_keys is not None) else None
+        vision_timeout = image.model.timeout if image.model is not None else 60
         self.desktop_windows = DesktopWindowUploads(
             gateway,
             image_directory,
             vision_model,
             timeout=vision_timeout,
+            enabled=vision_enabled,
         )
         audio = audio_settings or AudioPerceptionSettings()
         self.asr_key = api_keys.provider("asr") if api_keys else audio.asr.resolve_api_key

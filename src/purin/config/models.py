@@ -259,12 +259,6 @@ class ImagePerceptionSettings(_Settings):
     storage_path: Nonblank = "../data/screenshots"
     model: ImageModelSettings | None = None
 
-    @model_validator(mode="after")
-    def validate_model(self) -> Self:
-        if self.enabled and self.model is None:
-            raise ValueError("Screenshot processing requires events.perception.image.model")
-        return self
-
 
 class PerceptionSettings(_Settings):
     """设备感知时区、音频转写和窗口/应用截图识别配置。"""

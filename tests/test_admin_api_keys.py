@@ -256,3 +256,31 @@ def test_admin_keys_page_separates_settings_and_updates_independently(
 
     with SQLiteStore(records_storage_path=tmp_path / "records") as store:
         asyncio.run(check(store))
+
+
+def test_vision_slot_is_always_configurable_with_http_and_inherits_main_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from purin.config.bootstrap import initial_config
+
+    monkeypatch.setenv("PURIN_SETTINGS_DIR", str(tmp_path / "settings"))
+    cfg = initial_config()
+    assert not cfg.events.perception.image.enabled
+    assert cfg.events.perception.image.model is None
+
+    registry = APIKeyRegistry(cfg, base_dir=tmp_path)
+    usages, details = registry.admin_overview()
+    vision = next(u for u in usages if u.key_id == "slot:vision")
+    assert vision.name == "截图识别"
+    assert vision.group == "语音与图像"
+    assert vision.inherits_main is True
+    assert vision.model == cfg.model.model
+    assert not details["slot:vision"].configured
+    assert not registry.has_override("vision")
+
+    registry.update("slot:vision", "sk-deepseek-vision-key")
+    assert registry.has_override("vision")
+    assert registry.provider("vision")() == "sk-deepseek-vision-key"
+
+    enabled_inherit = ImagePerceptionSettings(enabled=True, model=None)
+    assert enabled_inherit.enabled and enabled_inherit.model is None

@@ -79,7 +79,11 @@ class APIKeyRegistry:
             return key_id
 
         def model_usage(
-            slot: str, settings: ModelSettings | None, name: str, group: str = "模型调用"
+            slot: str,
+            settings: ModelSettings | None,
+            name: str,
+            group: str = "模型调用",
+            detail: str | None = None,
         ) -> None:
             inherits = settings is None
             resolved = config.model if settings is None else settings
@@ -93,6 +97,7 @@ class APIKeyRegistry:
                     key_id,
                     model=resolved.model,
                     inherits_main=inherits,
+                    detail=detail,
                 )
             )
 
@@ -109,8 +114,19 @@ class APIKeyRegistry:
             model_usage(subagent_slot(subagent.name), subagent.model, "子 Agent · " + subagent.name)
 
         perception = config.events.perception
-        if perception.image.enabled and perception.image.model is not None:
-            model_usage("vision", perception.image.model, "截图识别", "语音与图像")
+        if perception.image.enabled or http.enabled:
+            vision_uses: list[str] = []
+            if http.enabled:
+                vision_uses.extend(("桌面截图", "空间画面"))
+            elif perception.image.enabled:
+                vision_uses.append("截图感知")
+            model_usage(
+                "vision",
+                perception.image.model,
+                "截图识别",
+                "语音与图像",
+                detail="、".join(vision_uses) if vision_uses else None,
+            )
         if perception.audio.enabled or http.enabled:
             key_id = bind("asr", perception.audio.asr)
             audio_uses: list[str] = []
@@ -173,6 +189,10 @@ class APIKeyRegistry:
         """每次发起请求时，从同一注册表获取该项独立的凭据。"""
         return partial(self._resolve, self._slot[slot])
 
+    def has_override(self, slot: str) -> bool:
+        key_id = self._slot.get(slot)
+        return key_id is not None and key_id in self._values
+
     def admin_overview(self) -> tuple[tuple[APIKeyUsage, ...], dict[str, APIKeyDetails]]:
         with self._lock:
             details: dict[str, APIKeyDetails] = {}
@@ -219,6 +239,7 @@ class APIKeyRegistry:
             "slot:perception",
             "slot:memory",
             "slot:support",
+            "slot:vision",
         }:
             raise KeyError("Unknown API key setting")
         if changes.keys() & removed:

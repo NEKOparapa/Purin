@@ -95,10 +95,13 @@ def _save_keys(config: AppConfig, base_dir: Path, key: SecretStr) -> None:
         values["slot:memory"] = key.get_secret_value()
     if config.events.perception_agent.enabled:
         values["slot:perception"] = key.get_secret_value()
+    if config.events.perception.image.enabled:
+        values["slot:vision"] = key.get_secret_value()
     if config.events.support_active and config.events.support_agent.mode != "observe":
         values["slot:support"] = key.get_secret_value()
     APIKeyRegistry(config, base_dir=base_dir).update_many(
-        values, clear={"slot:memory", "slot:perception", "slot:support"} - values.keys()
+        values,
+        clear={"slot:memory", "slot:perception", "slot:support", "slot:vision"} - values.keys(),
     )
 
 
@@ -236,6 +239,7 @@ class SetupService:
             payload["model"] = tested.model.model_dump()
             events = payload["events"]
             events["perception"]["timezone"] = timezone.strip()
+            events["perception"]["image"]["enabled"] = perception
             events["memory"].update(enabled=memory, model=None)
             events["perception_agent"].update(enabled=perception, model=None)
             events["support_agent"].update(

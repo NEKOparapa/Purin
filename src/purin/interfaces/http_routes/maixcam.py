@@ -26,7 +26,7 @@ async def _recognize(request: web.Request, interface: "HTTPInterface", call: Rem
         raise HTTPError(415, "unsupported_encoding")
     if call.tool == "maixcam_snapshot":
         model = interface.desktop_windows.model
-        if model is None:
+        if model is None or not interface.desktop_windows.enabled():
             raise HTTPError(503, "vision_disabled")
         if request.content_type != "image/jpeg":
             raise HTTPError(415, "jpeg_required")

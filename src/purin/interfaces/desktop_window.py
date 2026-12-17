@@ -6,7 +6,7 @@ import hashlib
 import logging
 import re
 import shutil
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -249,11 +249,18 @@ def _manifest(frames: list[dict[str, str]]) -> str:
 
 class DesktopWindowUploads:
     def __init__(
-        self, gateway: EventGateway, directory: Path, model: Model | None, *, timeout: float
+        self,
+        gateway: EventGateway,
+        directory: Path,
+        model: Model | None,
+        *,
+        timeout: float,
+        enabled: Callable[[], bool] = lambda: True,
     ) -> None:
         self.gateway = gateway
         self.model = model
         self.timeout = timeout
+        self.enabled = enabled
         self.directory = directory
         self.slots = asyncio.Semaphore(2)
         self.pending: set[tuple[str, str]] = set()
@@ -371,7 +378,7 @@ class DesktopWindowUploads:
         store = self.gateway.store
         while True:
             self.wake.clear()
-            job = store.desktop.next_desktop_frame()
+            job = store.desktop.next_desktop_frame() if self.enabled() else None
             if job is None:
                 try:
                     async with asyncio.timeout(5):

@@ -93,7 +93,8 @@ def test_model_probe_uses_actual_stream_then_saves_separate_slots(
         keys = APIKeyRegistry(config, base_dir=tmp_path / "config")
         assert config.events.support_active
         assert config.events.support_agent.mode == "proactive"
-        slots = ("main", "perception", "memory", "support")
+        assert config.events.perception.image.enabled
+        slots = ("main", "perception", "memory", "support", "vision")
         assert all(keys.provider(slot)() == _KEY for slot in slots)
         root = tmp_path / "data/memory/local"
         assert "小苏" in (root / "about-user/profile.md").read_text("utf-8")

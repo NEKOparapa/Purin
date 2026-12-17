@@ -129,7 +129,7 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
             )
         image_settings = config.events.perception.image
         image_model = None
-        if image_settings.enabled and image_settings.model is not None:
+        if image_settings.enabled or (keys.can_provision and image_settings.model is None):
             image_model = await model_for(image_settings.model, "vision")
         memory_model = None
         perception_model = None

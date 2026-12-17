@@ -393,6 +393,8 @@ class AdminPanel:
                 except OSError:
                     item_error, status = "密钥保存失败，请检查服务端存储。", 503
                 else:
+                    if key_id == "slot:vision":
+                        request.app[HTTP_INTERFACE].desktop_windows.wake.set()
                     usages, credentials = await asyncio.to_thread(registry.admin_overview)
                     item_notice = "独立密钥已保存，后续请求将使用新值。"
             else:
