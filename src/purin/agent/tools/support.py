@@ -666,7 +666,7 @@ class SupportSession:
             tool("trigger_control", "暂停或淘汰自己的规则。", Control, self.control),
             tool(
                 "support_prepare",
-                "生成私有文本附件，返回仅供交接的 artifact_id。",
+                "保存用户可直接阅读的资料和摘要到「为你」，静默返回可交接的 artifact_id。",
                 Prepare,
                 self.prepare,
             ),

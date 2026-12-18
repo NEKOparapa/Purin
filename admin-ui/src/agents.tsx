@@ -354,7 +354,7 @@ function PromptSections({
       </details>
     })}
 
-    {actual && <details className="agent-tool-card" open={fullOpen}>
+    <details className="agent-tool-card" open={fullOpen}>
       <summary
         className="agent-tool-header"
         onClick={event => {
@@ -365,8 +365,12 @@ function PromptSections({
         <div className="agent-tool-title">
           <ChevronRight className="agent-tool-chevron" size={16} aria-hidden="true" />
           <span className="agent-tool-index">完整拼接</span>
-          <strong className="agent-section-title">该次请求的系统提示词全文</strong>
-          {!fullOpen && <span className="agent-tool-preview">展开核对含协议分隔标签与 JSON 封装的原始全文</span>}
+          <strong className="agent-section-title">
+            {actual ? '该次请求的完整拼接结果' : '完整拼接结果全文预览'}
+          </strong>
+          {!fullOpen && (
+            <span className="agent-tool-preview">展开查看各部分合并后的完整拼接文本</span>
+          )}
         </div>
         <div className="agent-tool-badges">
           <span className="agent-tool-badge">共 {Array.from(assembled).length.toLocaleString('zh-CN')} 字符</span>
@@ -375,7 +379,7 @@ function PromptSections({
       {fullOpen && <div className="agent-tool-body">
         <FullPrompt text={assembled} />
       </div>}
-    </details>}
+    </details>
   </div>
 }
 
@@ -469,9 +473,11 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
     () => new Set(sections.map(s => s.id)),
   )
   const allToolsOpen = agent.tools.length > 0 && agent.tools.every(t => openTools.has(t.name))
-  const allPromptIds = sections.map(s => s.id)
-  if (agent.request) allPromptIds.push(FULL_PROMPT_ID)
+  const allPromptIds = [...sections.map(s => s.id), ...(sections.length > 1 ? [FULL_PROMPT_ID] : [])]
   const anyPromptOpen = allPromptIds.some(id => openPrompts.has(id))
+  const headingLabel = selected === 'prompt' && agent.kind === 'support'
+    ? '提示词与启动拼接'
+    : nodeLabels[selected]
 
   function toggleSet(setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string) {
     setter(prev => {
@@ -485,7 +491,7 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
   return <section id="agent-inspector" className="card agent-inspector" aria-labelledby="inspector-title">
     <div className="agent-inspector-heading">
       <div className="agent-panel-title"><Icon size={19} aria-hidden="true" />
-        <h2 id="inspector-title">{nodeLabels[selected]}</h2>
+        <h2 id="inspector-title">{headingLabel}</h2>
         {showParts && (
           <span className="agent-count">{sections.length} 部分</span>
         )}
@@ -523,6 +529,8 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
         <p>按当前配置预览，实际内容可能受任务和上下文预算影响。{agent.source}</p>
         {agent.kind === 'perception' && selected === 'prompt' &&
           <p>共享黑板与今日活动记录随任务输入提供，系统提示词全文不包含这两项。</p>}
+        {agent.kind === 'support' && selected === 'prompt' &&
+          <p>每次启动由固定系统提示词与简单文本格式的「支援工作资料」（运行环境与唤醒、事项与规则、会话动态与信号、长期记忆与黑板）拼接输入，不使用 JSON 封装。</p>}
       </>}
     </div>}
     {selected === 'blackboard' && <p className="agent-source">
@@ -730,9 +738,20 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
         <section className="card agent-map" aria-labelledby="agent-map-title">
           <div className="agent-map-heading">
             <h2 id="agent-map-title">{agent.name} · 运行结构</h2>
+            {agent.kind === 'support' && (
+              <button
+                type="button"
+                className="button secondary compact"
+                aria-pressed={activeNode === 'prompt'}
+                onClick={() => inspect('prompt', true)}
+              >
+                <FileText size={14} aria-hidden="true" />预览启动拼接
+              </button>
+            )}
           </div>
           {agent.description && <p className="agent-description">{agent.description}</p>}
           <AgentGraph icon={roleIcons[agent.kind]} name={agent.name} model={agent.model}
+            promptTitle={agent.kind === 'support' ? '提示词与启动拼接' : undefined}
             promptSummary={promptSummary}
             blackboardSummary={blackboardSummary}
             toolCount={agent.tools.length} statusLabel={statusText(agent, stale)}

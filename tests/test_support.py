@@ -261,7 +261,7 @@ def test_v57_upgrade_preserves_owner_and_children(tmp_path: Path) -> None:
     before.close()
     with SQLiteStore(path) as store:
         r = store.support
-        assert r.fetch("PRAGMA user_version")[0] == 59
+        assert r.fetch("PRAGMA user_version")[0] == 60
         assert not r.rows("PRAGMA foreign_key_check")
         assert r.fetch("SELECT message FROM agent_run_messages WHERE run_id=8")[0] == "test"
         assert r.fetch("SELECT first_reader FROM agent_tool_receipts")[0] == 8
@@ -1170,7 +1170,16 @@ def test_support_agent_can_customize_patrol_schedule(tmp_path: Path) -> None:
         async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
             self.step += 1
             if self.step == 1:
-                assert '"times": [\n   "06:00"\n  ]' in context.messages[0].text
+                startup_text = context.messages[0].text
+                assert not startup_text.lstrip().startswith("{")
+                assert "## 一、运行环境与本次唤醒" in startup_text
+                assert "## 二、关注事项、规则与支援进展" in startup_text
+                assert "## 三、会话动态与支援信号" in startup_text
+                assert "## 四、长期记忆与共享黑板" in startup_text
+                assert (
+                    "全局定时巡检：每天 06:00（weekdays=1,2,3,4,5,6,7 | times=06:00）"
+                    in startup_text
+                )
                 yield call(
                     "support_patrol",
                     times=["09:30"],

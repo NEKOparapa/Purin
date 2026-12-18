@@ -222,7 +222,8 @@ def device_messaging_tool(
 
     return Tool(
         "device_messaging",
-        "notify 必须提供含时区的 notify_at，将通知加入时间表，到点自动投递设备收件箱。"
+        "用户要提醒时用 notify，提供含时区的 notify_at，到点投递聊天卡片和系统通知。"
+        "通知正文直接面向用户，无需在到期时另发相同的聊天回复。"
         "目标 ID 从 device_statuses 获取。返回 schedule_id 可用 schedule_edit 改期或取消，"
         "支援附件仅可使用已接纳的 support_id 和 artifact_id。"
         "投递结果会返回给你。"

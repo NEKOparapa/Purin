@@ -8,6 +8,7 @@ interface GraphProps {
   icon: LucideIcon
   name: string
   model: string
+  promptTitle?: string
   promptSummary: string
   blackboardSummary?: string
   toolCount: number
@@ -70,6 +71,7 @@ export function AgentGraph({
   icon: RoleIcon,
   name,
   model,
+  promptTitle,
   promptSummary,
   blackboardSummary,
   toolCount,
@@ -101,16 +103,17 @@ export function AgentGraph({
           modelActive={modelActive} toolActive={activity === 'tool'} />
         {nodes.map(({ id, title, icon }) => {
           const Icon = icon ?? RoleIcon
+          const label = id === 'runtime' ? name : (id === 'prompt' && promptTitle ? promptTitle : title)
           const active = (id === 'runtime' && running) || (id === 'model' && modelActive)
             || (id === 'tools' && activity === 'tool')
           return (
             <button key={id} type="button" className={`agent-node agent-node-${id}`}
               aria-pressed={selected === id} aria-controls="agent-node-detail" data-active={active || undefined}
-              aria-label={`${id === 'runtime' ? name : title}，${summary[id]}`}
+              aria-label={`${label}，${summary[id]}`}
               title={summary[id]} onClick={() => onSelect(id)}>
               <span className="agent-node-icon"><Icon size={18} strokeWidth={1.7} aria-hidden /></span>
               <span className="agent-node-copy">
-                <strong>{id === 'runtime' ? name : title}</strong>
+                <strong>{label}</strong>
                 <span className="agent-node-summary">{summary[id]}</span>
               </span>
             </button>

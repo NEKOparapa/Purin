@@ -1,7 +1,8 @@
 """用户通知、投递确认和通知附件。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from purin.events.storage import notifications, schedules
 
@@ -95,6 +96,81 @@ class NotificationStore:
                 schedules.stamp(self._store._now()),
                 read,
             )
+
+    def card_action(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        device_id: str,
+        notification_id: str,
+        action: str,
+    ) -> notifications.NotificationItem:
+        store = self._store
+        db = store._connection
+        scope = device_id, user_id, conversation_id
+        with store._transaction():
+            now = store._now()
+            stamp = schedules.stamp(now)
+            item = notifications.delivery(db, scope, notification_id)
+            if item["expires_at"] and item["expires_at"] <= stamp:
+                raise ValueError("Notification expired")
+            seq = item["seq"]
+            previous = db.execute(
+                "SELECT action,schedule_id FROM notification_actions "
+                "WHERE device_id=? AND notification_seq=?",
+                (device_id, seq),
+            ).fetchone()
+            if action == "undo":
+                if previous and previous["schedule_id"]:
+                    # Only undo a pending reminder created by this device's card.
+                    if not db.execute(
+                        "DELETE FROM schedules WHERE id=? AND user_id=? AND conversation_id=? "
+                        "AND triggered_at IS NULL",
+                        (previous["schedule_id"], user_id, conversation_id),
+                    ).rowcount:
+                        raise ValueError("Already dispatched")
+                db.execute(
+                    "DELETE FROM notification_actions WHERE device_id=? AND notification_seq=?",
+                    (device_id, seq),
+                )
+            elif previous:
+                if previous["action"] != action:
+                    raise ValueError("Notification already handled")
+            else:
+                schedule_id = None
+                if action in ("snooze10", "snooze30"):
+                    files = [
+                        notifications.FileSnapshot(*row)
+                        for row in db.execute(
+                            "SELECT name,content_type,data FROM notification_files "
+                            "WHERE notification_seq=? ORDER BY seq",
+                            (seq,),
+                        )
+                    ]
+                    expires = item["expires_at"]
+                    key = "snooze:" + uuid4().hex
+                    plan = store.schedules._schedule_notification(
+                        user_id=user_id,
+                        conversation_id=conversation_id,
+                        notify_at=now + timedelta(minutes=10 if action == "snooze10" else 30),
+                        title=item["title"],
+                        body=item["body"],
+                        targets=(device_id,),
+                        expires_at=datetime.fromisoformat(expires) if expires else None,
+                        files=files,
+                        request_key=key,
+                        fingerprint=key,
+                    )
+                    schedule_id = plan["schedule_id"]
+                elif action != "confirm":
+                    raise ValueError("Invalid action")
+                db.execute(
+                    "INSERT INTO notification_actions VALUES(?,?,?,?)",
+                    (device_id, seq, action, schedule_id),
+                )
+            store.support.handoffs.delivery(notification_id, "read")
+            return notifications.acknowledge(db, scope, notification_id, stamp, True)
 
     def notification_file(
         self,

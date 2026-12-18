@@ -47,10 +47,18 @@ class ScheduleStore:
             raise ValueError("请使用 device_messaging 创建定时设备通知")
         with self._store._transaction():
             resource = self._store.agent_runs.action_resource(
-                user_id, run_id, call_id, (
-                    "schedule.create", conversation_id, entry.title, entry.content,
-                    schedules.stamp(entry.trigger_at), entry.action,
-                ), entry.id,
+                user_id,
+                run_id,
+                call_id,
+                (
+                    "schedule.create",
+                    conversation_id,
+                    entry.title,
+                    entry.content,
+                    schedules.stamp(entry.trigger_at),
+                    entry.action,
+                ),
+                entry.id,
             )
             if resource != entry.id:
                 # Replay the original creation receipt, even after an edit or deletion.
@@ -107,48 +115,77 @@ class ScheduleStore:
         support_ids: tuple[str, ...] = (),
     ) -> scheduled_notifications.NotificationReceipt:
         with self._store._transaction():
-            self._store.agent_runs.tool_origin(user_id, tool_run_id)
-            previous = self.previous_notification(
-                user_id, conversation_id, request_key, fingerprint
-            )
-            if previous is not None:
-                return previous
-            if expires_at is not None and (
-                expires_at <= self._store._now() or expires_at <= notify_at
-            ):
-                raise ValueError("过期时间须晚于通知时间和当前时间")
-            entry = ScheduleEntry(
-                id=f"sch_{uuid4().hex}",
+            return self._schedule_notification(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                notify_at=notify_at,
                 title=title,
-                content=body,
-                trigger_at=notify_at,
-                action="notify_device",
+                body=body,
+                targets=targets,
+                expires_at=expires_at,
+                files=files,
+                request_key=request_key,
+                fingerprint=fingerprint,
+                tool_run_id=tool_run_id,
+                tool_call_id=tool_call_id,
+                support_ids=support_ids,
             )
-            self._insert(entry, user_id, conversation_id)
-            self._store.support.handoffs.scheduled(
-                user_id, conversation_id, tool_run_id, entry.id, support_ids
-            )
-            receipt = scheduled_notifications.save(
-                self._store._connection,
-                entry,
-                user_id,
-                conversation_id,
-                request_key,
-                fingerprint,
-                targets,
-                expires_at,
-                files,
-                tool_run_id,
-                tool_call_id,
-            )
-            scheduled_notifications.validate_plan(
-                self._store._connection,
-                entry,
-                user_id,
-                conversation_id,
-                self._store._check_event_size,
-            )
-            return receipt
+
+    def _schedule_notification(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        notify_at: datetime,
+        title: str,
+        body: str,
+        targets: tuple[str, ...],
+        expires_at: datetime | None,
+        files: list[notifications.FileSnapshot],
+        request_key: str,
+        fingerprint: str,
+        tool_run_id: str | None = None,
+        tool_call_id: str | None = None,
+        support_ids: tuple[str, ...] = (),
+    ) -> scheduled_notifications.NotificationReceipt:
+        self._store.agent_runs.tool_origin(user_id, tool_run_id)
+        previous = self.previous_notification(user_id, conversation_id, request_key, fingerprint)
+        if previous is not None:
+            return previous
+        if expires_at is not None and (expires_at <= self._store._now() or expires_at <= notify_at):
+            raise ValueError("过期时间须晚于通知时间和当前时间")
+        entry = ScheduleEntry(
+            id=f"sch_{uuid4().hex}",
+            title=title,
+            content=body,
+            trigger_at=notify_at,
+            action="notify_device",
+        )
+        self._insert(entry, user_id, conversation_id)
+        self._store.support.handoffs.scheduled(
+            user_id, conversation_id, tool_run_id, entry.id, support_ids
+        )
+        receipt = scheduled_notifications.save(
+            self._store._connection,
+            entry,
+            user_id,
+            conversation_id,
+            request_key,
+            fingerprint,
+            targets,
+            expires_at,
+            files,
+            tool_run_id,
+            tool_call_id,
+        )
+        scheduled_notifications.validate_plan(
+            self._store._connection,
+            entry,
+            user_id,
+            conversation_id,
+            self._store._check_event_size,
+        )
+        return receipt
 
     def get_schedule(self, *, user_id: str, conversation_id: str, id: str) -> ScheduleEntry:
         self._store._check_scope(conversation_id, user_id)
@@ -244,7 +281,6 @@ class ScheduleStore:
         limit: int,
         cursor: str | None,
         inbox_device: str | None,
-        notification_details: bool = True,
     ) -> tuple[list[tuple[ScheduleEntry, notifications.NotificationItem | None]], str | None]:
         db = self._store._connection
         with read_snapshot(db):
@@ -256,11 +292,7 @@ class ScheduleStore:
             rows = []
             for entry in entries:
                 notice = None
-                if (
-                    notification_details
-                    and inbox_device is not None
-                    and entry.action == "notify_device"
-                ):
+                if inbox_device is not None and entry.action == "notify_device":
                     notice = notifications.calendar_item(
                         db, (inbox_device, user_id, conversation_id), entry, now
                     )
@@ -306,10 +338,12 @@ class ScheduleStore:
                 if entry.action == "notify_device":
                     relay = self._store.support.handoffs
                     linked = relay.linked(entry.id)
-                    proactive = bool(linked) and bool(self._store._connection.execute(
-                        "SELECT 1 FROM support_deliveries WHERE resource=? AND kind='schedule'",
-                        (entry.id,),
-                    ).fetchone())
+                    proactive = bool(linked) and bool(
+                        self._store._connection.execute(
+                            "SELECT 1 FROM support_deliveries WHERE resource=? AND kind='schedule'",
+                            (entry.id,),
+                        ).fetchone()
+                    )
                     allowed = all(
                         relay.contact_allowed(h) if proactive else relay.valid(h) for h in linked
                     )

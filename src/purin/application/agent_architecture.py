@@ -19,7 +19,10 @@ from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
-from purin.events.runtime.support_worker import SUPPORT_SYSTEM_PROMPT
+from purin.events.runtime.support_worker import (
+    SUPPORT_SYSTEM_PROMPT,
+    parse_support_startup_sections,
+)
 from purin.memory.frontmatter import daily_reference
 from purin.memory.prompt import build_memory_prompt, memory_sections
 from purin.memory.security import SHARED_BLACKBOARD_PATH, MemoryActor, redact
@@ -138,8 +141,9 @@ class AgentArchitecture:
         scopes = store.conversation_scopes()
         today = store.now_utc().astimezone(ZoneInfo(store.timezone)).date()
         vault_fp = (tuple(v.revision for v in vaults.values()), self._external_revision, today)
+        support_fp = self._support_fingerprint()
         revision = sha256(
-            repr((self._generation, scope, scopes, revisions, vault_fp)).encode()
+            repr((self._generation, scope, scopes, revisions, vault_fp, support_fp)).encode()
         ).hexdigest()
         agents = []
         for role in self.roles:
@@ -184,6 +188,37 @@ class AgentArchitecture:
                 raise LookupError("Unknown conversation")
         user = scope[0] if scope else next(iter(self.service.scheduler.memory_vaults), None)
         return await self._detail(role, scope, user, None)
+
+    def _support_fingerprint(self) -> tuple[object, ...]:
+        if self.service.scheduler.support_worker is None:
+            return ()
+        row = self.service.gateway.store._connection.execute(
+            "SELECT "
+            "(SELECT coalesce(max(updated),0) FROM support_focus),"
+            "(SELECT count(*) FROM support_focus),"
+            "(SELECT coalesce(max(effective_seq),0) FROM support_rules),"
+            "(SELECT count(*) FROM support_rules),"
+            "(SELECT count(*) FROM support_candidates WHERE state IN ('pending','running')),"
+            "(SELECT coalesce(max(seq),0) FROM support_signals),"
+            "(SELECT coalesce(max(seq),0) FROM support_feedback WHERE consumed IS NULL),"
+            "(SELECT count(*) FROM schedules WHERE triggered_at IS NULL),"
+            "(SELECT coalesce(max(patrol),'') FROM support_state)"
+        ).fetchone()
+        return tuple(row) if row is not None else ()
+
+    def _support_recorded_input(self, run_id: str | None) -> str | None:
+        if not run_id or not run_id.startswith("background:"):
+            return None
+        raw_id = run_id.removeprefix("background:")
+        if not raw_id.isdecimal():
+            return None
+        row = self.service.gateway.store._connection.execute(
+            "SELECT json_extract(m.message,'$.text') FROM agent_run_messages m "
+            "JOIN agent_runs r ON r.id=m.run_id "
+            "WHERE r.id=? AND r.agent='support' AND m.seq=1",
+            (int(raw_id),),
+        ).fetchone()
+        return str(row[0]) if row is not None and isinstance(row[0], str) else None
 
     async def _check_files(self, *, force: bool) -> None:
         # Writes bump vault.revision immediately. Reconcile hand edits occasionally off-loop.
@@ -324,11 +359,11 @@ class AgentArchitecture:
         if role.kind == "support":
             prompt = actual_prompt or role.system_prompt
             return prompt, [{
-                "id":"support",
-                "title":"支援 Agent 系统提示词",
-                "source":"内置 SUPPORT_SYSTEM_PROMPT",
-                "budget":None,
-                "content":prompt,
+                "id": "support-base",
+                "title": "支援 Agent 系统提示词",
+                "source": "内置 SUPPORT_SYSTEM_PROMPT",
+                "budget": None,
+                "content": prompt,
             }]
 
         if role.kind == "perception":
@@ -447,9 +482,34 @@ class AgentArchitecture:
             except (OSError, ValueError) as exc:
                 tools = []
                 source = f"显示基础提示词。无法从当前配置装配工具（{type(exc).__name__}）。"
-        assembled_prompt, prompt_sections = await asyncio.to_thread(
-            self._prompt_breakdown, role, actual_prompt, scope, vault_user
-        )
+        if role.kind == "support":
+            support = self.service.scheduler.support_worker
+            if actual is not None:
+                recorded = self._support_recorded_input(actual.run_id)
+                if recorded is not None:
+                    assembled_prompt, prompt_sections = parse_support_startup_sections(
+                        actual_prompt or role.system_prompt,
+                        recorded,
+                        mask_dialogue=True,
+                    )
+                else:
+                    assembled_prompt, prompt_sections = self._prompt_breakdown(
+                        role, actual_prompt, scope, vault_user
+                    )
+            elif support is not None:
+                target_user = scope[0] if scope else vault_user
+                target_room = scope[1] if scope else None
+                assembled_prompt, prompt_sections = await support.preview_startup(
+                    target_user, target_room
+                )
+            else:
+                assembled_prompt, prompt_sections = self._prompt_breakdown(
+                    role, actual_prompt, scope, vault_user
+                )
+        else:
+            assembled_prompt, prompt_sections = await asyncio.to_thread(
+                self._prompt_breakdown, role, actual_prompt, scope, vault_user
+            )
         model = role.model or self.service.config.model
         return {
             "name": role.name,

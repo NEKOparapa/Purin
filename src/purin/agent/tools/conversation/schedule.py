@@ -199,7 +199,7 @@ def create_schedule_tools(
         Tool(
             "schedule_write",
             "在本会话新建单次日程安排（到点后唤醒本会话主 Agent 并传入标题与正文）。"
-            "工作日提醒先用 calendar_query 推算 trigger_at；定时设备通知用 device_messaging。",
+            "仅在到时需要你执行工作时使用。用户要定时提醒时用 device_messaging 的 notify。",
             ScheduleWriteRequest,
             write,
         ),

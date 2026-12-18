@@ -6,13 +6,13 @@
 
 **一个逐渐理解你的跨设备个人 AI 执事**
 
-在对话时即时响应，在日常里静默观察与沉淀记忆，穿过电脑、手机与墨水屏陪伴你的每一天。
+在电脑上聊到一半，出门用手机接着聊。想安静读书时换到墨水屏，想看看家里的书桌时，也可以请 Purin 通过 MaixCAM Pro 拍张照。
 
 <p>
   <img src="https://img.shields.io/badge/Python-3.12+-18181B?style=flat-square&logo=python&logoColor=F97316" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/Runtime-Multi--Agent-18181B?style=flat-square" alt="Multi-Agent Runtime" />
   <img src="https://img.shields.io/badge/Memory-Local--First-18181B?style=flat-square" alt="Local-First Memory" />
-  <img src="https://img.shields.io/badge/Ecosystem-Desktop%20%C2%B7%20Mobile%20%C2%B7%20E--Ink-EA580C?style=flat-square" alt="Ecosystem" />
+  <img src="https://img.shields.io/badge/Ecosystem-Desktop%20%C2%B7%20Mobile%20%C2%B7%20E--Ink%20%C2%B7%20MaixCAM-EA580C?style=flat-square" alt="Desktop · Mobile · E-Ink · MaixCAM" />
 </p>
 
 <p>
@@ -35,7 +35,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🧠 前后台协同的四个 Agent</h3>
-      <p><b>主 Agent</b> 负责对话、日程和多端调度。<b>感知 Agent</b> 与 <b>记忆 Agent</b> 整理跨端动态和长期记忆。可选的<b>支援 Agent</b> 跟进生活与学习目标，提前准备资料，通过通知层交给主 Agent 决定何时使用。</p>
+      <p><b>主 Agent</b> 负责对话、日程和多端调度。<b>感知 Agent</b> 与 <b>记忆 Agent</b> 整理跨端动态和长期记忆。可选的<b>支援 Agent</b> 跟进生活与学习目标，提前准备资料，用户可在电脑、手机和 ESP32 墨水屏的「为你」中查看。</p>
     </td>
     <td width="50%" valign="top">
       <h3>📖 会随时间生长的长期记忆</h3>
@@ -45,7 +45,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🌐 一脑多端的连续陪伴</h3>
-      <p>电脑、手机与墨水屏共享同一段持久会话与同一份日程表。桌面上没聊完的话题，出门拿起手机自然接续；重要提醒按时精准投递到你身边的设备。</p>
+      <p>在电脑上约好周六去观星，出门后用手机改时间，回家在墨水屏上查看当天的安排。接入 MaixCAM Pro 并授权拍照后，还能问一句「帮我拍张照，看看望远镜还在桌上吗？」</p>
     </td>
     <td width="50%" valign="top">
       <h3>🔌 设备即工具（Connectors & MCP）</h3>
@@ -66,24 +66,29 @@ Purin 由核心引擎与四类原生终端共同组成，你可以从单台设�
 | **[Purin Desktop](https://github.com/NEKOparapa/purin-desktop)** | 驻留桌面边缘的小猫伴侣、多模态对话窗与本地 CLI AI 连接器 | Windows · macOS | [仓库主页](https://github.com/NEKOparapa/purin-desktop) · [下载安装包](https://github.com/NEKOparapa/purin-desktop/releases/latest) |
 | **[Purin Mobile](https://github.com/NEKOparapa/purin-mobile)** | 随身对话窗口、iOS / Android 原生系统连接器与移动生活感知 | Android · iOS | [仓库主页](https://github.com/NEKOparapa/purin-mobile) · [下载 APK](https://github.com/NEKOparapa/purin-mobile/releases/latest) |
 | **[Purin ESP32](https://github.com/NEKOparapa/purin-esp32)** | 安静不打扰的墨水屏阅读器、一键长时录音与桌面轻交互硬件终端 | ESP32-S3 · 3.97" E-Ink | [仓库主页](https://github.com/NEKOparapa/purin-esp32) |
-| **[Purin MaixCAM](https://github.com/NEKOparapa/purin-maixcam)** | 空间驻留关键帧、环境语音与按需拍照和收音 | MaixCAM Pro | [部署与权限](https://github.com/NEKOparapa/purin-maixcam#readme) |
+| **[Purin MaixCAM](https://github.com/NEKOparapa/purin-maixcam)** | 空间感知，支持按需拍照和短时收音 | MaixCAM Pro | [部署与权限](https://github.com/NEKOparapa/purin-maixcam#readme) |
 
-MaixCAM 通过管理后台扫码配对。画面描述需要开启 `events.perception.image.enabled` 并配置视觉模型，环境转写需要开启 `events.perception.audio.enabled` 并配置 ASR。主 Agent 的主动拍照和收音权限在设备端分别由 `allow_snapshot`、`allow_listen` 控制，默认关闭。收音默认 5 秒，最长 10 秒。
+用 MaixCAM Pro 扫描管理后台生成的配对二维码。它负责空间感知，不接收聊天消息或日程提醒。
+
+- **日常感知**开启后，设备在本地筛选关键画面和语音片段，发给 Purin。画面描述需要开启 `events.perception.image.enabled` 并配置视觉模型，语音转写需要开启 `events.perception.audio.enabled` 并配置 ASR。
+- **按需拍照与短时收音**由主 Agent 根据你的请求发起。设备端的 `allow_snapshot` 和 `allow_listen` 分别控制这两项权限，默认都关闭。收音默认 5 秒，最长 10 秒。识别后，Purin 会在原对话中告诉你画面内容或语音转写结果。
 
 ---
 
-## 🏗️ 运作架构一览
+## 🏗️ 运行架构一览
 
 ```mermaid
-flowchart LR
-    subgraph Devices["多端随身设备"]
-        D1["💻 Purin Desktop<br/>桌面小猫 · 本地 AI 连接器"]
-        D2["📱 Purin Mobile<br/>随身聊天 · 原生系统桥接"]
-        D3["📟 Purin ESP32<br/>墨水屏阅读 · 长时录音"]
-        D4["📷 Purin MaixCAM<br/>空间感知 · 按需拍照和收音"]
+flowchart TB
+    subgraph Devices["接入设备"]
+        direction TB
+        D1["💻 Desktop<br/>桌面对话"]
+        D2["📱 Mobile<br/>随身对话"]
+        D3["📟 ESP32<br/>墨水屏阅读"]
+        D4["📷 MaixCAM Pro<br/>空间感知"]
     end
 
     subgraph Layers["四层事件入口"]
+        direction TB
         L1["💬 交流层"]
         L2["🔔 通知层"]
         L3["👁️ 感知层"]
@@ -91,29 +96,21 @@ flowchart LR
     end
 
     subgraph Brain["Purin 协同核心"]
-        A1["主 Agent & 子 Agent"]
-        A2["感知 Agent"]
-        A3["记忆 Agent"]
-        A4["支援 Agent"]
-        T["支援触发器 · 事件与定时巡检"]
-        M[("📚 角色 · 画像 · 笔记 · 日记")]
+        direction TB
+        A1["主 Agent<br/>处理用户请求"]
+        A2["感知 Agent<br/>整理近期活动"]
+        A3["记忆 Agent<br/>维护长期记忆"]
+        A4["支援 Agent<br/>跟进个人目标"]
     end
 
     Devices <--> Layers
-    L1 & L2 <--> A1
-    L3 --> A2
-    L4 --> A3
-    L1 & L2 & L3 --> T
-    T --> A4
-    A4 -->|信息与附件清单| L2
-    A1 -.->|处理反馈| A4
-    A4 <--> M
-    A2 <--> M
-    A3 <--> M
-    A1 <--> M
+    Layers <--> Brain
+    Brain <--> M[("共享黑板与长期记忆")]
 ```
 
-[查看各 Agent 的架构示意图](docs/agent-architecture.md)。在管理后台的「Agent 架构」中选择角色，点击图中节点即可查看说明，并可跳转到相关的提示词、工具和运行记录。
+假设你想读完一章书就做一道练习。**主 Agent** 把这一章发到墨水屏。开启阅读进度同步和日常感知后，**感知 Agent** 将阅读情况写入共享黑板和每日活动记录，**记忆 Agent** 定期结合对话和活动记录更新笔记。经你授权，**支援 Agent** 可以根据阅读进度准备练习题，通过通知层交给主 Agent，由它决定何时发给你。
+
+[查看四个 Agent 的架构示意图](docs/agent-architecture.md)。在管理后台的「Agent 架构」中选择角色，点击图中节点即可查看说明，并可跳转到相关的提示词、工具和运行记录。
 
 ### 核心细节体验
 
@@ -186,7 +183,7 @@ uv run --locked --extra openai --extra interfaces python -m purin init --no-star
 ## 运行与升级
 
 - **实例配置**。备份 `settings.json`、反向代理配置和实例私有目录，妥善保护其中的凭据。更换域名时请同步更新代理配置和 `setup.public_url`，设备邀请使用该地址。
-- **升级前备份**。停止服务后备份事件数据库及其同名 WAL 文件、记忆目录和附件目录。启动时，Purin 在一个事务中将 SQLite v55、v56 或 v57 逐级升级到 v58，保留已有 Agent 运行记录并创建支援表。旧版程序无法直接打开 v58 数据库，回退程序时需同时恢复升级前的备份。
+- **升级前备份**。停止服务后备份事件数据库及其同名 WAL 文件、记忆目录和附件目录。启动时，Purin 在一个事务中将 SQLite v55 至 v59 逐级升级到 v60，保留已有 Agent 运行记录和定时任务，添加资料阅读、归档和通知卡片状态。旧版程序无法直接打开 v60 数据库，回退程序时需同时恢复升级前的备份。
 - **长会话恢复**。启用 `context.enabled` 后，主 Agent 使用已校验的摘要和近期原文恢复上下文。重启后首次恢复、其他连接修改数据库或摘要校验失败时会重新读取完整历史。历史查询和审计仍保留全部原文。自定义上下文变换与自定义组装器继续使用完整历史。
 - **运行检查**。`GET /health` 用于确认 HTTP 服务存活。开启管理后台并登录后，可访问 `GET /admin/health` 查看调度器租约、记忆、感知和支援任务的运行状态、活跃运行数、排队任务数及待设备确认的回复数。排队数包含等待搭载的通知。后台任务正在退避重试或有失败状态待写回时返回 `degraded`，调度器不可用时返回 HTTP 503。此接口不会主动请求模型。
 

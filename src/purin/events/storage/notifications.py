@@ -44,6 +44,9 @@ class NotificationItem(TypedDict):
     received_at: str | None
     read_at: str | None
     attachments: list[AttachmentInfo]
+    confirmed: bool
+    reminded: bool
+    snoozed_until: str | None
 
 
 def previous(
@@ -126,7 +129,15 @@ def validate_delivery(targets: Sequence[str], files: Sequence[FileSnapshot]) -> 
 
 _SCOPED = (
     " FROM notification_deliveries d JOIN user_notifications n ON n.seq=d.notification_seq "
+    "LEFT JOIN notification_actions a ON a.device_id=d.device_id AND a.notification_seq=n.seq "
+    "LEFT JOIN schedules s ON s.id=a.schedule_id "
     "WHERE d.device_id=? AND n.user_id=? AND n.conversation_id=? "
+)
+
+
+_SELECT = (
+    "SELECT n.*,d.read_at,d.received_at,a.action AS card_action,"
+    "CASE WHEN s.triggered_at IS NULL THEN s.trigger_at END AS snoozed_until" + _SCOPED
 )
 
 
@@ -173,6 +184,9 @@ def _item(db: sqlite3.Connection, row: sqlite3.Row, now: str) -> NotificationIte
         expired=row["expires_at"] is not None and row["expires_at"] <= now,
         received_at=row["received_at"],
         read_at=row["read_at"],
+        confirmed=row["card_action"] == "confirm",
+        reminded=row["card_action"] in ("snooze10", "snooze30") and not row["snoozed_until"],
+        snoozed_until=row["snoozed_until"],
         attachments=[_file_info(f) for f in files],
     )
 
@@ -186,9 +200,7 @@ def calendar_item(
         (entry.id, *scope[1:]),
     ).fetchone()
     id = plan["id"] if plan else entry.id
-    delivered = db.execute(
-        "SELECT n.*,d.read_at,d.received_at" + _SCOPED + "AND n.id=?", (*scope, id)
-    ).fetchone()
+    delivered = db.execute(_SELECT + "AND n.id=?", (*scope, id)).fetchone()
     if delivered:
         return _item(db, delivered, now)
     if plan is None:
@@ -206,6 +218,9 @@ def calendar_item(
         read_at=None,
         expires_at=plan["expires_at"],
         expired=bool(plan["expires_at"] and plan["expires_at"] <= now),
+        confirmed=False,
+        reminded=False,
+        snoozed_until=None,
         attachments=[],
     )
 
@@ -221,7 +236,7 @@ def page(
 ) -> tuple[list[NotificationItem], str | None]:
     if type(limit) is not int or not 1 <= limit <= 100 or (unread and pending):
         raise ValueError("Invalid notification list parameters")
-    sql = "SELECT n.*,d.read_at,d.received_at" + _SCOPED
+    sql = _SELECT
     params: list[str | int] = list(scope)
     if cursor is not None:
         if not re.fullmatch("[1-9][0-9]{0,18}", cursor) or int(cursor) > 2**63 - 1:
@@ -242,19 +257,25 @@ def page(
     )
 
 
+def delivery(
+    db: sqlite3.Connection, scope: tuple[str, str, str], id: str
+) -> sqlite3.Row:
+    row: sqlite3.Row | None = db.execute(_SELECT + "AND n.id=?", (*scope, id)).fetchone()
+    if row is None:
+        raise LookupError("通知不存在")
+    return row
+
+
 def acknowledge(
     db: sqlite3.Connection, scope: tuple[str, str, str], id: str, now: str, read: bool
 ) -> NotificationItem:
-    select = "SELECT n.*,d.read_at,d.received_at" + _SCOPED + " AND n.id=?"
-    row = db.execute(select, (*scope, id)).fetchone()
-    if row is None:
-        raise LookupError("通知不存在")
+    row = delivery(db, scope, id)
     db.execute(
         "UPDATE notification_deliveries SET received_at=COALESCE(received_at,?), "
         "read_at=COALESCE(read_at,?) WHERE device_id=? AND notification_seq=?",
         (now, now if read else None, scope[0], row["seq"]),
     )
-    return _item(db, db.execute(select, (*scope, id)).fetchone(), now)
+    return _item(db, delivery(db, scope, id), now)
 
 
 def file(

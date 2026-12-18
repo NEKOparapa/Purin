@@ -148,6 +148,21 @@ def test_admin_agent_snapshot(
                         "continuity-blackboard",
                         "continuity-daily",
                     ]
+                    assert [s["id"] for s in rows["support"]["prompt_sections"]] == [
+                        "support-base",
+                        "support-wake",
+                        "support-state",
+                        "support-signals",
+                        "support-memory",
+                    ]
+                    assert "========== [系统提示词 · system_prompt] ==========" in (
+                        rows["support"]["assembled_prompt"]
+                    )
+                    assert "========== [启动拼接输入 · 支援工作资料] ==========" in (
+                        rows["support"]["assembled_prompt"]
+                    )
+                    assert "## 一、运行环境与本次唤醒" in rows["support"]["assembled_prompt"]
+                    assert "## 四、长期记忆与共享黑板" in rows["support"]["assembled_prompt"]
                 else:
                     assert [s["id"] for s in rows["main"]["prompt_sections"]] == ["base"]
                     assert rows["main"]["assembled_prompt"] == "main base"
@@ -266,6 +281,21 @@ def test_admin_agent_snapshot(
                     assert saved["prompt_sections"] == main["prompt_sections"]
                     assert saved["assembled_prompt"] == main["assembled_prompt"]
                     assert "private chat" not in str(saved)
+                    async with client.get(
+                        f"{base}/agents/inspect?role=support&conversation=room",
+                        headers=headers,
+                    ) as resp:
+                        assert resp.status == 200
+                        support_preview = await resp.json()
+                    assert [s["id"] for s in support_preview["prompt_sections"]] == [
+                        "support-base",
+                        "support-wake",
+                        "support-state",
+                        "support-signals",
+                        "support-memory",
+                    ]
+                    assert "用户输入 #1" in support_preview["assembled_prompt"]
+                    assert "private chat" not in str(support_preview)
                 else:
                     assert main["system_prompt"] == "main base"
                 assert main["runtime"]["phase"] == "idle"
@@ -280,3 +310,87 @@ def test_partial_memory_is_shown_verbatim() -> None:
     suffix = "\n\n[长期记忆参考资料]\n部分内容\n[截断]\n[/长期记忆参考资料]"
     sections = memory_sections(suffix, None)
     assert [item["content"] for item in sections] == [suffix]
+
+
+def test_support_startup_plain_text_and_actual_run_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class CaptureSupportModel:
+        def __init__(self) -> None:
+            self.inputs: list[str] = []
+
+        async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
+            self.inputs.append(context.messages[0].text)
+            yield AssistantMessage(text="已完成巡检，暂无新增事项。")
+
+    password = "local-test-admin-password"
+    monkeypatch.setenv("PURIN_ADMIN_PASSWORD", password)
+    cfg = AppConfig.model_validate(
+        {
+            "interfaces": {"http": {"enabled": True, "port": 0, "admin": {"enabled": True}}},
+            "tools": {"cwd": ".", "enabled": ["read"], "web": {"enabled": False}},
+            "model": {"api_key": "private-model-value"},
+            "events": {
+                "memory": {"user_dirs": {"local": "vault"}},
+                "support_agent": {"enabled": True, "mode": "proactive"},
+            },
+        }
+    )
+
+    async def run() -> None:
+        main_model = EchoModel()
+        support_model = CaptureSupportModel()
+        with SQLiteStore(records_storage_path=tmp_path / "records") as store:
+            service = ConversationService(
+                cfg,
+                ModelSet(main_model, {}, support_model=support_model),
+                store,
+                base_dir=tmp_path,
+            )
+            async with service:
+                store.register_conversation("room", "local")
+                service.gateway.register_device(Device(device_id="phone", user_id="local"))
+                chat = await service.gateway.conversation.connect("phone", "room").send(
+                    "secret dialogue line"
+                )
+                assert chat.job_id is not None
+                await service.scheduler.wait(chat.job_id)
+
+                support = service.scheduler.support_worker
+                assert support is not None
+                with store._transaction():
+                    store.support.enqueue(
+                        "local",
+                        "room",
+                        "discovery",
+                        "每日巡检测试",
+                        store.support.now() - 1,
+                        store.support.now() + 3600,
+                    )
+                await support.work("local", owner_id=service.scheduler._owner_id)
+                assert len(support_model.inputs) == 1
+                raw_input = support_model.inputs[0]
+                assert "secret dialogue line" in raw_input
+                assert not raw_input.lstrip().startswith("{")
+                assert "\n{" not in raw_input
+                assert "## 一、运行环境与本次唤醒" in raw_input
+                assert "## 二、关注事项、规则与支援进展" in raw_input
+                assert "## 三、会话动态与支援信号" in raw_input
+                assert "## 四、长期记忆与共享黑板" in raw_input
+
+                assert service.http is not None and service.http.agent_architecture is not None
+                snap = await service.http.agent_architecture.snapshot(details=True)
+                support_row = next(a for a in snap["agents"] if a["id"] == "support")
+                assert support_row["request"] is not None
+                assert support_row["request"]["conversation"] == "room"
+                assert [s["id"] for s in support_row["prompt_sections"]] == [
+                    "support-base",
+                    "support-wake",
+                    "support-state",
+                    "support-signals",
+                    "support-memory",
+                ]
+                assert "每日巡检测试" in support_row["assembled_prompt"]
+                assert "secret dialogue line" not in str(support_row)
+
+    asyncio.run(run())

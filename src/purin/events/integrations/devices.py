@@ -11,6 +11,7 @@ from purin.config.models import HTTPDeviceBinding
 type ToolName = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$")]
 DEVICE_FRESH_SECONDS = 15
 type SensingState = Literal["active", "paused", "vision_error", "audio_error"]
+NOTIFICATION_DEVICE_TYPES = frozenset({"desktop", "mobile"})
 MAIXCAM_TOOLS = ("maixcam_snapshot", "maixcam_listen")
 
 
@@ -29,13 +30,13 @@ def bound_device_names(
 def notification_devices(
     bindings: Iterable[HTTPDeviceBinding], user_id: str, conversation_id: str
 ) -> frozenset[str]:
-    """The MaixCAM app does not receive chat or notification deliveries."""
+    """Only clients with chat cards and system notifications receive reminders."""
     return frozenset(
         b.device_id
         for b in bindings
         if b.user_id == user_id
         and b.conversation_id == conversation_id
-        and b.device_type != "maixcam"
+        and b.device_type in NOTIFICATION_DEVICE_TYPES
     )
 
 

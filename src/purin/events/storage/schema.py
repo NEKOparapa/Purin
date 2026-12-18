@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 59
+SCHEMA_VERSION = 60
 
 
 def _upgrade_to_56(db: sqlite3.Connection) -> None:
@@ -82,8 +82,18 @@ def _upgrade_to_59(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE support_state ADD COLUMN patrol TEXT NOT NULL DEFAULT ''")
 
 
+def _upgrade_to_60(db: sqlite3.Connection) -> None:
+    SchemaManager._apply_schema(db, "client_state.sql")
+
+
 # Each step upgrades its source version by one, all under the same transaction.
-_UPGRADES = {55: _upgrade_to_56, 56: _upgrade_to_57, 57: _upgrade_to_58, 58: _upgrade_to_59}
+_UPGRADES = {
+    55: _upgrade_to_56,
+    56: _upgrade_to_57,
+    57: _upgrade_to_58,
+    58: _upgrade_to_59,
+    59: _upgrade_to_60,
+}
 
 
 class SchemaManager:
@@ -108,6 +118,7 @@ class SchemaManager:
             else:
                 self._apply_schema(db, "schema.sql")
                 self._apply_schema(db, "support.sql")
+                _upgrade_to_60(db)
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod

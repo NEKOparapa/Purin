@@ -5,7 +5,7 @@ from datetime import datetime
 from aiohttp import web
 
 from .common import HTTP_INTERFACE, HTTPError
-from .notifications import notice_data
+from .notifications import notice_data, notification_client
 
 routes = web.RouteTableDef()
 
@@ -13,16 +13,15 @@ routes = web.RouteTableDef()
 @routes.get("/v1/schedule")
 async def schedule(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
-    binding = interface.authenticate(request)
+    binding = notification_client(request)
     query = request.query
-    allowed = {"start", "end", "limit", "cursor", "include_notifications", "view"}
+    allowed = {"start", "end", "limit", "cursor", "include_notifications"}
     if not {"start", "end"} <= set(query) <= allowed or any(
         len(query.getall(key)) != 1 for key in query
     ):
         raise HTTPError(400, "invalid_query")
     include = query.get("include_notifications", "0")
-    view = query.get("view", "full")
-    if include not in {"0", "1"} or view not in {"full", "summary"}:
+    if include not in {"0", "1"}:
         raise HTTPError(400, "invalid_query")
     store = interface.gateway.store
     try:
@@ -34,18 +33,12 @@ async def schedule(request: web.Request) -> web.Response:
             limit=int(query.get("limit", "100")),
             cursor=query.get("cursor"),
             inbox_device=binding.device_id if include == "1" else None,
-            notification_details=view == "full",
         )
     except (ValueError, OverflowError):
         raise HTTPError(400, "invalid_query") from None
     names = interface.devices.display_names(binding.user_id) if any(n for _, n in items) else {}
     rows = []
     for item, notice in items:
-        if view == "summary":
-            row = item.model_dump(mode="json", include={"title", "action", "trigger_at"})
-            row["content"] = item.content[:80] + ("…" if len(item.content) > 80 else "")
-            rows.append(row)
-            continue
         row = item.model_dump(mode="json")
         if notice is not None:
             row["notification"] = notice_data(notice, names)

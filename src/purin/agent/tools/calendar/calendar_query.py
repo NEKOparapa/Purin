@@ -119,7 +119,8 @@ def calendar_tool(clock: Callable[[], datetime], holidays: HolidayCalendar) -> T
         "calendar_query",
         "查询中国大陆公历、放假及调休补班。day 查一天，month 查整月。workday_offset 用正负工作日数"
         "从指定日期推算，省略 date 从北京时间今天起算，不含起点。遇到工作日提醒先用本工具，"
-        "下一个工作日上午九点可传 offset=1、at_time=09:00，再将 trigger_at 交给 schedule_write。"
+        "下一个工作日上午九点可传 offset=1、at_time=09:00。设备提醒将 trigger_at 作为"
+        "device_messaging 的 notify_at。"
         "工作日未知时向用户说明，不能假定为普通周末。",
         CalendarQuery,
         execute,

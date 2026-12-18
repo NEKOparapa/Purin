@@ -4,11 +4,20 @@ from urllib.parse import quote
 
 from aiohttp import web
 
+from purin.config.models import HTTPDeviceBinding
+from purin.events.integrations.devices import NOTIFICATION_DEVICE_TYPES
 from purin.events.storage.notifications import NotificationItem
 
 from .common import HTTP_INTERFACE, HTTPError
 
 routes = web.RouteTableDef()
+
+
+def notification_client(request: web.Request) -> HTTPDeviceBinding:
+    binding = request.app[HTTP_INTERFACE].authenticate(request)
+    if binding.device_type not in NOTIFICATION_DEVICE_TYPES:
+        raise HTTPError(403, "unsupported_device")
+    return binding
 
 
 def notice_data(item: NotificationItem, names: dict[str, str]) -> dict[str, object]:
@@ -18,7 +27,7 @@ def notice_data(item: NotificationItem, names: dict[str, str]) -> dict[str, obje
 @routes.get("/v1/notifications")
 async def notifications(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
-    binding = interface.authenticate(request)
+    binding = notification_client(request)
     query = request.query
     if set(query) - {"cursor", "limit", "pending", "unread"} or any(
         len(query.getall(key)) != 1 for key in query
@@ -49,7 +58,7 @@ async def notifications(request: web.Request) -> web.Response:
 @routes.post("/v1/notifications/{id}/{state:received|read}")
 async def notification_ack(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
-    binding = interface.authenticate(request)
+    binding = notification_client(request)
     try:
         item = interface.gateway.store.notifications.ack_user_notification(
             user_id=binding.user_id,
@@ -66,10 +75,32 @@ async def notification_ack(request: web.Request) -> web.Response:
     )
 
 
+@routes.post("/v1/notifications/{id}/{action:confirm|snooze10|snooze30|undo}")
+async def notification_action(request: web.Request) -> web.Response:
+    interface = request.app[HTTP_INTERFACE]
+    binding = notification_client(request)
+    try:
+        item = interface.gateway.store.notifications.card_action(
+            user_id=binding.user_id,
+            conversation_id=binding.conversation_id,
+            device_id=binding.device_id,
+            notification_id=request.match_info["id"],
+            action=request.match_info["action"],
+        )
+    except LookupError:
+        raise HTTPError(404, "not_found") from None
+    except ValueError:
+        raise HTTPError(409, "notification_unavailable") from None
+    return web.json_response(
+        notice_data(item, interface.devices.display_names(binding.user_id)),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
 @routes.get("/v1/notifications/{id}/files/{file_id}")
 async def notification_file(request: web.Request) -> web.StreamResponse:
     interface = request.app[HTTP_INTERFACE]
-    binding = interface.authenticate(request)
+    binding = notification_client(request)
     store = interface.gateway.store
     try:
         file, rowid = store.notifications.notification_file(
