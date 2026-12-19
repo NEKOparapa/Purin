@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 60
+SCHEMA_VERSION = 62
 
 
 def _upgrade_to_56(db: sqlite3.Connection) -> None:
@@ -86,6 +86,50 @@ def _upgrade_to_60(db: sqlite3.Connection) -> None:
     SchemaManager._apply_schema(db, "client_state.sql")
 
 
+def _upgrade_to_61(db: sqlite3.Connection) -> None:
+    SchemaManager._apply_schema(db, "for_you.sql")
+    # Only committed, previously visible deliveries have user-facing content.
+    # Internal focus goals and next steps have no public equivalent to migrate.
+    db.execute("""
+        INSERT INTO user_materials(
+            id,user_id,conversation_id,source_focus_id,name,summary,data,digest,
+            created_at,expires_at,read_at,archived
+        )
+        SELECT a.id,a.user_id,a.room,a.focus_id,a.name,h.summary,a.data,a.digest,
+               h.created,min(a.expires,f.expires),m.read_at,coalesce(m.archived,0)
+        FROM support_artifacts a
+        JOIN conversations c ON c.conversation_id=a.room AND c.user_id=a.user_id
+        JOIN support_actions h ON h.id=a.id AND h.kind='prepare' AND h.user_id=a.user_id
+            AND h.room=a.room AND h.focus_id=a.focus_id
+        JOIN support_focus f ON f.id=a.focus_id AND f.user_id=a.user_id AND f.room=a.room
+        LEFT JOIN support_material_state m ON m.artifact_id=a.id
+        WHERE f.status IN ('active','paused') AND NOT EXISTS (
+            SELECT 1 FROM support_preferences p WHERE p.user_id=f.user_id AND p.room=f.room
+            AND p.blocked=1 AND p.target IN (f.id,'category:'||f.category,'target:'||f.target)
+        )
+    """)
+    db.execute("DROP TABLE support_material_state")
+
+
+def _upgrade_to_62(db: sqlite3.Connection) -> None:
+    # Earlier versions create the current inbox directly during the v61 step.
+    if any(row[1] == "version" for row in db.execute("PRAGMA table_info(user_materials)")):
+        return
+    for table in ("user_materials", "user_followups"):
+        db.execute(f"DROP INDEX {table}_inbox")
+        db.execute(f"ALTER TABLE {table} RENAME TO old_{table}")
+    SchemaManager._apply_schema(db, "for_you.sql")
+    db.execute("""
+        INSERT INTO user_materials(
+            id,user_id,conversation_id,source_focus_id,name,summary,data,digest,
+            created_at,expires_at,read_at,archived,blocked
+        ) SELECT * FROM old_user_materials
+    """)
+    db.execute("INSERT INTO user_followups SELECT * FROM old_user_followups")
+    db.execute("DROP TABLE old_user_materials")
+    db.execute("DROP TABLE old_user_followups")
+
+
 # Each step upgrades its source version by one, all under the same transaction.
 _UPGRADES = {
     55: _upgrade_to_56,
@@ -93,6 +137,8 @@ _UPGRADES = {
     57: _upgrade_to_58,
     58: _upgrade_to_59,
     59: _upgrade_to_60,
+    60: _upgrade_to_61,
+    61: _upgrade_to_62,
 }
 
 
@@ -119,6 +165,11 @@ class SchemaManager:
                 self._apply_schema(db, "schema.sql")
                 self._apply_schema(db, "support.sql")
                 _upgrade_to_60(db)
+                _upgrade_to_61(db)
+            db.execute(
+                "DELETE FROM user_materials WHERE expires_at<=?",
+                (self._store.now_utc().timestamp(),),
+            )
             db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @staticmethod

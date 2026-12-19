@@ -1,4 +1,4 @@
-"""Queue device notifications and asynchronous questions for the conversation."""
+"""Shared delivery checks and file snapshots for instant and scheduled notifications."""
 
 import asyncio
 import hashlib
@@ -8,13 +8,14 @@ import os
 import stat
 from collections.abc import Callable
 from contextlib import ExitStack
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from purin.agent import Tool, ToolContext, ToolResult
 from purin.agent.tools.devices.parameters import (
-    NOTIFY_FIELDS,
-    DeviceMessagingRequest,
+    DeviceNotifyRequest,
     SupportAttachment,
 )
 from purin.events.storage import notifications
@@ -96,139 +97,138 @@ def _snapshots(sources: list[tuple[Path, Path, str, str]]) -> list[notifications
     return files
 
 
-def device_messaging_tool(
-    store: SQLiteStore,
-    user: str,
-    conversation_id: str,
-    notification_targets: Callable[[], frozenset[str]],
-    workspace: Path,
-    resolve_history: Callable[[SQLiteStore, str, str, str], "HistoryAttachment"],
-    reply_device_id: Callable[[], str | None],
-) -> Tool[DeviceMessagingRequest]:
-    root = workspace.resolve()
+@dataclass(frozen=True, slots=True)
+class DeviceNotifier:
+    store: SQLiteStore
+    user: str
+    conversation: str
+    targets: Callable[[], frozenset[str]]
+    workspace: Path
+    resolve_history: Callable[[SQLiteStore, str, str, str], "HistoryAttachment"]
 
-    async def execute(args: DeviceMessagingRequest, context: ToolContext) -> ToolResult:
-        try:
-            if not context.run_id:
-                raise ValueError("发送设备消息需要已登记的 Agent 运行")
-            relay = store.support.handoffs
-            pure = bool(store.support.users) and relay.pure(context.run_id)
-            if args.action == "ask":
-                if pure:
-                    raise ValueError("请通过主会话回复提问")
-                item = store.questions.create(
-                    user_id=user,
-                    conversation_id=conversation_id,
-                    run_id=context.run_id,
-                    call_id=context.call_id,
-                    title=args.title,
-                    question=args.question,
-                    options=args.options,
-                    multi_select=args.multi_select,
-                    allow_custom=args.allow_custom,
-                    reply_device_id=reply_device_id(),
-                )
-                return ToolResult(
-                    json.dumps(
-                        {
-                            "id": item.id,
-                            "status": item.status,
-                            "title": item.title,
-                            "options": item.options,
-                            "multi_select": item.multi_select,
-                            "allow_custom": item.allow_custom,
-                            "message": "提问已发至本会话各设备，用户回答或忽略后会自动通知你。",
-                        },
-                        ensure_ascii=False,
-                    )
-                )
+    def check_targets(self, args: DeviceNotifyRequest) -> None:
+        if not self.targets().issuperset(args.targets):
+            raise ValueError("请从 device_statuses 中选择 can_notify 为 true 的设备 ID")
 
-            if pure:
-                selected = {h["id"] for h in relay.selected(context.run_id)}
-                if any(
-                    not isinstance(ref, SupportAttachment) or ref.support_id not in selected
-                    for ref in args.attachments
-                ):
-                    raise ValueError("仅能发送本轮选用的支援附件")
-            assert args.notify_at is not None
-            key = json.dumps([context.run_id, context.call_id], separators=(",", ":"))
-            fields = args.model_dump(mode="json", include={"title", *NOTIFY_FIELDS})
-            fields["targets"] = sorted(args.targets)
-            fingerprint = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
-            receipt = store.schedules.previous_notification(user, conversation_id, key, fingerprint)
-            if receipt is None:
-                if not notification_targets().issuperset(args.targets):
-                    raise ValueError("请从 device_statuses 中选择 can_notify 为 true 的设备 ID")
-                sources = []
-                extra_files = []
-                support_ids = []
-                for ref in args.attachments:
-                    if isinstance(ref, SupportAttachment):
-                        if context.run_id.startswith("background:"):
-                            raise ValueError("支援材料仅供主会话使用")
-                        extra_files.append(
-                            store.support.handoffs.artifact(
-                                user, conversation_id, ref.support_id, ref.artifact_id
-                            )
-                        )
-                        support_ids.append(ref.support_id)
-                    elif isinstance(ref, str):
-                        relative = _relative(ref)
-                        mime = (
-                            _STANDARD_MIME.guess_type(relative.name)[0]
-                            or mimetypes.guess_type(relative.name)[0]
-                            or "application/octet-stream"
-                        )
-                        sources.append((root, relative, relative.name, mime))
-                    else:
-                        media = resolve_history(store, user, conversation_id, ref.history_file_id)
-                        sources.append(
-                            (
-                                media.path.parent,
-                                Path(media.path.name),
-                                media.name,
-                                media.content_type,
-                            )
-                        )
-                files = await asyncio.to_thread(_snapshots, sources) if sources else []
-                files.extend(extra_files)
-                receipt = store.schedules.schedule_notification(
-                    support_ids=tuple(support_ids),
-                    user_id=user,
-                    conversation_id=conversation_id,
-                    targets=tuple(args.targets),
-                    title=args.title,
-                    notify_at=args.notify_at,
-                    body=args.body,
-                    expires_at=args.expires_at,
-                    files=files,
-                    request_key=key,
-                    fingerprint=fingerprint,
-                    tool_run_id=context.run_id,
-                    tool_call_id=context.call_id,
+    async def snapshots(
+        self, args: DeviceNotifyRequest, run: str
+    ) -> tuple[list[notifications.FileSnapshot], tuple[str, ...]]:
+        relay = self.store.support.handoffs
+        if relay.pure(run):
+            selected = {h["id"] for h in relay.selected(run)}
+            if any(
+                not isinstance(ref, SupportAttachment) or ref.support_id not in selected
+                for ref in args.attachments
+            ):
+                raise ValueError("仅能发送本轮选用的支援附件")
+        sources = []
+        support_files = []
+        support_ids = []
+        for ref in args.attachments:
+            if isinstance(ref, SupportAttachment):
+                if run.startswith("background:"):
+                    raise ValueError("支援材料仅供主会话使用")
+                support_files.append(
+                    relay.artifact(self.user, self.conversation, ref.support_id, ref.artifact_id)
                 )
-            return ToolResult(
-                json.dumps(
-                    {
-                        **receipt,
-                        "targets": args.targets,
-                        "attachment_count": len(args.attachments),
-                    },
-                    ensure_ascii=False,
+                support_ids.append(ref.support_id)
+            elif isinstance(ref, str):
+                relative = _relative(ref)
+                mime = (
+                    _STANDARD_MIME.guess_type(relative.name)[0]
+                    or mimetypes.guess_type(relative.name)[0]
+                    or "application/octet-stream"
                 )
+                sources.append((self.workspace.resolve(), relative, relative.name, mime))
+            else:
+                media = self.resolve_history(
+                    self.store, self.user, self.conversation, ref.history_file_id
+                )
+                sources.append(
+                    (media.path.parent, Path(media.path.name), media.name, media.content_type)
+                )
+        files = await asyncio.to_thread(_snapshots, sources) if sources else []
+        files.extend(support_files)
+        return files, tuple(support_ids)
+
+    async def send(
+        self, args: DeviceNotifyRequest, context: ToolContext, *, trigger_at: datetime | None = None
+    ) -> dict[str, Any]:
+        run = context.run_id
+        if not run:
+            raise ValueError("发送设备消息需要已登记的 Agent 运行")
+        store, user, room = self.store, self.user, self.conversation
+        # Preserve the scheduled request key and fingerprint across the tool rename.
+        fields = args.model_dump(mode="json")
+        fields["targets"] = sorted(args.targets)
+        key_parts = [run, context.call_id]
+        if trigger_at is not None:
+            fields["notify_at"] = trigger_at.isoformat().replace("+00:00", "Z")
+        else:
+            key_parts.insert(0, "device_notify")
+        key = json.dumps(key_parts, separators=(",", ":"))
+        fingerprint = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+        info = {"targets": args.targets, "attachment_count": len(args.attachments)}
+        if trigger_at is not None:
+            previous = store.schedules.previous_notification(user, room, key, fingerprint)
+            if previous is not None:
+                return {**previous, **info}
+        else:
+            prior_id = store.notifications.previous_user_notification(
+                user_id=user, conversation_id=room, request_key=key, fingerprint=fingerprint
             )
+            if prior_id:
+                return {"id": prior_id, "status": "sent", **info}
+
+        self.check_targets(args)
+        files, support_ids = await self.snapshots(args, run)
+        # Device bindings can change while a local file is being read.
+        self.check_targets(args)
+        if trigger_at is not None:
+            receipt = store.schedules.schedule_notification(
+                support_ids=support_ids,
+                user_id=user,
+                conversation_id=room,
+                targets=tuple(args.targets),
+                title=args.title,
+                notify_at=trigger_at,
+                body=args.body,
+                expires_at=args.expires_at,
+                files=files,
+                request_key=key,
+                fingerprint=fingerprint,
+                tool_run_id=run,
+                tool_call_id=context.call_id,
+            )
+            return {**receipt, **info}
+        notification_id = store.notifications.send_user_notification(
+            user_id=user,
+            conversation_id=room,
+            targets=tuple(args.targets),
+            title=args.title,
+            body=args.body,
+            expires_at=args.expires_at,
+            files=files,
+            request_key=key,
+            fingerprint=fingerprint,
+            tool_run_id=run,
+            support_ids=support_ids,
+        )
+        return {"id": notification_id, "status": "sent", **info}
+
+
+def device_notify_tool(notifier: DeviceNotifier) -> Tool[DeviceNotifyRequest]:
+    async def execute(args: DeviceNotifyRequest, context: ToolContext) -> ToolResult:
+        try:
+            result = await notifier.send(args, context)
         except (ValueError, LookupError) as exc:
-            return ToolResult(str(exc), is_error=True)
+            return context.error(str(exc))
+        return ToolResult(json.dumps(result, ensure_ascii=False))
 
     return Tool(
-        "device_messaging",
-        "用户要提醒时用 notify，提供含时区的 notify_at，到点投递聊天卡片和系统通知。"
-        "通知正文直接面向用户，无需在到期时另发相同的聊天回复。"
-        "目标 ID 从 device_statuses 获取。返回 schedule_id 可用 schedule_edit 改期或取消，"
-        "支援附件仅可使用已接纳的 support_id 和 artifact_id。"
-        "投递结果会返回给你。"
-        "ask 向本会话各设备发送异步提问，提供标题和 question，可附选项或允许自定义回答。"
-        "提问立即返回，任一设备回答或忽略后会自动通知你。",
-        DeviceMessagingRequest,
+        "device_notify",
+        "立即把通知正文或附件投递到本会话指定设备的收件箱。用 device_statuses 查找目标。"
+        "sent 表示已写入收件箱。定时提醒用 schedule_write 的 notify_device，提问用 user_ask。",
+        DeviceNotifyRequest,
         execute,
     )

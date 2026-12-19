@@ -1,5 +1,6 @@
 """定时任务及其原子事件投递。"""
 
+import json
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -44,7 +45,7 @@ class ScheduleStore:
             action=action,
         )
         if action != "notify_agent":
-            raise ValueError("请使用 device_messaging 创建定时设备通知")
+            raise ValueError("定时设备通知需通过 schedule_notification 保存目标及附件")
         with self._store._transaction():
             resource = self._store.agent_runs.action_resource(
                 user_id,
@@ -256,6 +257,7 @@ class ScheduleStore:
         start: datetime | None = None,
         end: datetime | None = None,
         status: ScheduleStatus | None = None,
+        action: ScheduleAction | None = None,
         limit: int = 100,
         cursor: str | None = None,
     ) -> tuple[list[ScheduleEntry], str | None]:
@@ -269,7 +271,25 @@ class ScheduleStore:
             status,
             limit,
             cursor,
+            action=action,
         )
+
+    def notification_details(
+        self, user: str, conversation: str, schedule_id: str
+    ) -> dict[str, object]:
+        row = self._store._connection.execute(
+            "SELECT id,targets,expires_at,status FROM scheduled_notifications "
+            "WHERE user_id=? AND conversation_id=? AND schedule_id=?",
+            (user, conversation, schedule_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError("找不到这条设备通知")
+        return {
+            "notification_id": row["id"],
+            "targets": json.loads(row["targets"]),
+            "expires_at": row["expires_at"],
+            "delivery_status": row["status"],
+        }
 
     def calendar_page(
         self,

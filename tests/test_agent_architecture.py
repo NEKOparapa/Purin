@@ -187,7 +187,8 @@ def test_admin_agent_snapshot(
                 assert scoped["revision"] != data["revision"]
                 descriptors = {t["name"]: t for t in scoped["agents"][0]["tools"]}
                 assert {
-                    "device_messaging",
+                    "device_notify",
+                    "user_ask",
                     "read",
                     "quick_reply",
                     "subagent_control",

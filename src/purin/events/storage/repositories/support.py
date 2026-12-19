@@ -383,6 +383,33 @@ class SupportStore:
             "UPDATE support_state SET policy_epoch=policy_epoch+1 WHERE user_id=?", (u,)
         )
 
+    def change_published_focus(
+        self, u: str, room: str, key: str, version: int, action: str
+    ) -> None:
+        with self.store._transaction():
+            status = "active" if action == "resume" else "paused"
+            fid = self.store.for_you.change_followup(u, room, key, version, status)
+            if fid is None:
+                return
+            if not self.active(u):
+                raise LookupError
+            f = self.focus(u, room, fid)
+            if f["expires"] <= self.now() or f["status"] not in ("active", "paused"):
+                raise LookupError
+            self.change_focus(u, fid, status, "user")
+
+    def refresh_inbox_blocks(self, u: str, room: str, target: str) -> None:
+        # A user can block both a category and a specific target at the same time.
+        for f in self.rows(
+            "SELECT * FROM support_focus WHERE user_id=? AND room=? "
+            "AND ? IN (id,'category:'||category,'target:'||target)",
+            u,
+            room,
+            target,
+        ):
+            blocked = any(p["blocked"] for p in self.preferences(f))
+            self.store.for_you.set_blocked(u, room, f["id"], blocked)
+
     def change_focus(self, u: str, fid: str, status: str, actor: str) -> None:
         f = self.fetch("SELECT * FROM support_focus WHERE user_id=? AND id=?", u, fid)
         if status == "active" and (f["status"] != "paused" or f["expires"] <= self.now()):
@@ -393,6 +420,7 @@ class SupportStore:
             "UPDATE support_focus SET status=?,paused_by=?,updated=?,version=version+1 WHERE id=?",
             (status, actor if status != "active" else None, self.now(), fid),
         )
+        self.store.for_you.set_followup_status(u, f["room"], fid, status)
         if status != "active":
             self.cancel(u, fid)
             if status == "closed":

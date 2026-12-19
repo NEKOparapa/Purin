@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from purin.agent import Tool, ToolContext, ToolResult
+from purin.agent.tools.user_inbox import create_user_inbox_tools
 from purin.events.core.support import (
     DEFAULT_PATROL_WEEKDAYS,
     LocalTime,
@@ -300,6 +301,8 @@ class SupportSession:
                     )
                 if not r.available(r.focus(u, room, fid)):
                     raise ValueError("USER_LOCKED")
+                if old and expiry < old["expires"]:
+                    r.store.for_you.limit_followup_expiry(u, room, fid, expiry)
                 r.dirty(u, "support/focus.md")
             return {"staged": True, "focus_id": fid, "version": r.focus(u, room, fid)["version"]}
 
@@ -630,13 +633,25 @@ class SupportSession:
 
         return self.view(save, True)
 
+    def _delivery_deadline(self, fid: str, followup: bool) -> float:
+        focus = self.r.focus(self.u, self.room, fid)
+        if not self.r.available(focus):
+            raise ValueError("USER_LOCKED")
+        if followup and focus["basis"] != "user_stated":
+            raise ValueError("只能为用户明确提出的目标发布跟进")
+        return float(focus["expires"])
+
     def tools(self) -> tuple[Tool[Any], ...]:
         r = self.r
         result: list[Tool[Any]] = [
+            *create_user_inbox_tools(
+                r.store, self.u, self.room, stage=self.view, resolve_focus=self._delivery_deadline
+            ),
             tool(
                 "support_focus",
                 "管理关注事项。新建需 goal、next_step、stop_when、evidence_refs "
-                "和稳定的 target。更新需 expected_version。复查用 review_at。",
+                "和稳定的 target。更新需 expected_version。复查用 review_at。"
+                "仅维护内部记录。给用户的跟进卡片用 user_inbox_write。",
                 Focus,
                 self.focus,
             ),
@@ -666,7 +681,7 @@ class SupportSession:
             tool("trigger_control", "暂停或淘汰自己的规则。", Control, self.control),
             tool(
                 "support_prepare",
-                "保存用户可直接阅读的资料和摘要到「为你」，静默返回可交接的 artifact_id。",
+                "为 support_handoff 准备附件并返回 artifact_id。不会投递到「为你」。",
                 Prepare,
                 self.prepare,
             ),

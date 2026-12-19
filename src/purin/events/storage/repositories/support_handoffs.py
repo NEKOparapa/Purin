@@ -269,6 +269,7 @@ class Handoffs:
         if name in {
             "support_feedback",
             "support_artifact_read",
+            "user_inbox_read",
             "end_session",
             "time_query",
             "schedule_read",
@@ -276,7 +277,7 @@ class Handoffs:
             "device_statuses",
         }:
             return True
-        if name in {"quick_reply", "device_messaging"}:
+        if name in {"quick_reply", "device_notify", "schedule_write"}:
             return any(self.contact_allowed(h) for h in self.selected(run))
         return False
 
@@ -309,13 +310,13 @@ class Handoffs:
             (ref, h["id"], kind),
         )
 
-    def scheduled(
-        self, u: str, room: str, run: str | None, ref: str, sids: tuple[str, ...]
-    ) -> None:
+    def _notification_sources(
+        self, u: str, room: str, run: str | None, sids: tuple[str, ...]
+    ) -> tuple[bool, list[sqlite3.Row]]:
         if not run:
             if sids:
                 raise ValueError("缺少主会话运行")
-            return
+            return False, []
         pure = self.pure(run)
         items = {h["id"]: h for h in self.selected(run)} if pure else {}
         if pure and not set(sids) <= items.keys():
@@ -326,12 +327,30 @@ class Handoffs:
             raise ValueError("请先选择有效支援交接")
         for h in items.values():
             if pure and self.r.one(
-                "SELECT 1 FROM support_deliveries WHERE support_id=? AND kind='schedule'",
+                "SELECT 1 FROM support_deliveries WHERE support_id=? "
+                "AND kind IN ('schedule','notification')",
                 h["id"],
             ):
-                raise ValueError("这份支援材料已排期")
+                raise ValueError("这份支援材料已排期或已投递")
             if not self.valid(h) or (pure and not self.contact_allowed(h)):
                 raise ValueError("支援已撤销或当前不允许联系")
+        return pure, list(items.values())
+
+    def notified(self, u: str, room: str, run: str | None, ref: str, sids: tuple[str, ...]) -> None:
+        """Check permission and record immediate delivery in the inbox transaction."""
+        pure, items = self._notification_sources(u, room, run, sids)
+        if pure:
+            self.contact(items[0])
+        for h in items:
+            self.link(h, ref, "notification")
+        if items:
+            self.delivery(ref, "inbox")
+
+    def scheduled(
+        self, u: str, room: str, run: str | None, ref: str, sids: tuple[str, ...]
+    ) -> None:
+        pure, items = self._notification_sources(u, room, run, sids)
+        for h in items:
             due = self.r.fetch("SELECT trigger_at FROM schedules WHERE id=?", ref)[0]
             if datetime.fromisoformat(due).timestamp() >= h["expires"]:
                 raise ValueError("排期超出支援交接的有效时间")
@@ -468,6 +487,7 @@ class Handoffs:
                     "SET blocked=1,evidence=excluded.evidence",
                     (u, room, target, ref),
                 )
+                r.refresh_inbox_blocks(u, room, target)
                 for focus in r.rows(
                     "SELECT * FROM support_focus WHERE user_id=? AND room=? AND status='active'",
                     u,

@@ -115,7 +115,13 @@ class AgentRun:
         if perception_batch_text is not None:
             # Keep the activity block separate from the daily note, blackboard and tool receipts.
             data["perception_batch_text"] = perception_batch_text
+        if data.get("name") == "user_inbox_read" and not data.get("is_error"):
+            data["content"] = "[为你查询结果已隐藏]"
         for call in data.get("tool_calls", ()):
+            if call["name"] in {"user_inbox_write", "user_inbox_edit"} and (
+                "content" in call["arguments"]
+            ):
+                call["arguments"]["content"] = "[为你资料正文已隐藏]"
             if call["name"] == "support_prepare" and "content" in call["arguments"]:
                 call["arguments"]["content"] = "[附件正文保存在支援材料中]"
             if call["name"] == "ConnectorCredentialSave" and "values" in call["arguments"]:

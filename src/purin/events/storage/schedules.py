@@ -4,7 +4,7 @@ import re
 import sqlite3
 from datetime import UTC, datetime
 
-from purin.events.core.schedule import ScheduleEntry, ScheduleStatus
+from purin.events.core.schedule import ScheduleAction, ScheduleEntry, ScheduleStatus
 
 FIELDS = (
     "id,title,content,action,trigger_at,triggered_at,"
@@ -28,6 +28,7 @@ def list_entries(
     limit: int,
     cursor: str | None,
     inbox_device: str | None = None,
+    action: ScheduleAction | None = None,
 ) -> tuple[list[ScheduleEntry], str | None]:
     if type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Schedule page size must be between 1 and 100")
@@ -35,6 +36,9 @@ def list_entries(
         raise ValueError("Schedule start must be earlier than end")
     conditions = ["user_id=?", "conversation_id=?"]
     params: list[str | int] = [user_id, conversation_id]
+    if action is not None:
+        conditions.append("action=?")
+        params.append(action)
     if start is not None:
         conditions.append("trigger_at>=?")
         params.append(stamp(start))

@@ -50,6 +50,7 @@ from purin.events.storage.repositories.agent_runs import AgentRunStore
 from purin.events.storage.repositories.chat_files import ChatFileStore
 from purin.events.storage.repositories.desktop import DesktopStore
 from purin.events.storage.repositories.devices import DeviceStore
+from purin.events.storage.repositories.for_you import ForYouStore
 from purin.events.storage.repositories.history import HistoryStore
 from purin.events.storage.repositories.holidays import HolidayYearStore
 from purin.events.storage.repositories.memory import MemoryStore
@@ -101,6 +102,7 @@ class SQLiteStore:
             self.memory = MemoryStore(self)
             self.agent_runs = AgentRunStore(self)
             self.notifications = NotificationStore(self)
+            self.for_you = ForYouStore(self)
             self.schedules = ScheduleStore(self)
             self.holiday_years = HolidayYearStore(self._connection)
             self.desktop = DesktopStore(self)

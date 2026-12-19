@@ -22,6 +22,7 @@ from purin.agent.tools.conversation.scope import select_conversation
 from purin.agent.tools.devices import DeviceToolBindings, create_user_device_tools
 from purin.agent.tools.devices.statuses import device_statuses_tool
 from purin.agent.tools.memory import create_memory_tools
+from purin.agent.tools.user_inbox import create_user_inbox_tools
 from purin.events.integrations.connectors import ConnectorManager
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
@@ -52,12 +53,31 @@ class _SharedTools:
         tools: list[Tool[Any]] = []
         calls = None
         if conversation is not None:
-            tools.extend(create_schedule_tools(self.store, conversation, self.timezone))
+            notifier = (
+                self.devices.notifier(self.store, conversation, self.workspace)
+                if self.devices is not None and not background
+                else None
+            )
+            tools.extend(
+                create_schedule_tools(
+                    self.store,
+                    conversation,
+                    self.timezone,
+                    notifier=notifier,
+                )
+            )
+            if not background:
+                tools.extend(create_user_inbox_tools(self.store, self.user, conversation))
             if self.devices is not None:
-                tools.extend(create_user_device_tools(
-                    self.store, conversation, self.devices, self.workspace, reply_device_id,
-                    include_messaging=not background,
-                ))
+                tools.extend(
+                    create_user_device_tools(
+                        self.store,
+                        conversation,
+                        self.devices,
+                        reply_device_id,
+                        notifier=notifier,
+                    )
+                )
                 # Keep on-demand camera and microphone access out of background agents.
                 bindings = self.devices.current
                 calls = DeviceConnectorCalls(

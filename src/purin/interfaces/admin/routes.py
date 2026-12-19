@@ -579,6 +579,7 @@ class AdminPanel:
                             "DELETE FROM support_preferences WHERE user_id=? AND rowid=?",
                             (user, int(key)),
                         )
+                        r.refresh_inbox_blocks(user, preference["room"], preference["target"])
                         r.db.execute(
                             "UPDATE support_state SET policy_epoch=policy_epoch+1 WHERE user_id=?",
                             (user,),

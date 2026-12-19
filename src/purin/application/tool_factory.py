@@ -14,6 +14,7 @@ from purin.agent.tools.connectors import (
     DeviceConnectorCalls,
     connector_access_tools,
 )
+from purin.agent.tools.conversation.schedule import create_schedule_tools
 from purin.agent.tools.devices import create_user_device_tools
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.perception import create_perception_read_tool
@@ -69,6 +70,10 @@ class ToolFactory:
         if user not in store.support.users or store.get_conversation_user(conversation) != user:
             raise ValueError("Invalid support scope")
         bindings = devices.bindings.current
+        notifier = devices.bindings.notifier(store, conversation, self._workspace)
+        _, write_reminder, _ = create_schedule_tools(
+            store, conversation, self._timezone, notifier=notifier, device_only=True
+        )
         calls = DeviceConnectorCalls(
             store,
             conversation,
@@ -79,13 +84,13 @@ class ToolFactory:
         return (
             time_tool(store.now_utc, ZoneInfo(self._timezone)),
             calendar_tool(store.now_utc, self._holidays),
+            write_reminder,
             *create_user_device_tools(
                 store,
                 conversation,
                 devices.bindings,
-                self._workspace,
                 lambda: None,
-                include_messaging=True,
+                notifier=notifier,
             ),
             *connector_access_tools(
                 store,

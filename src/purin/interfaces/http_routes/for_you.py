@@ -1,4 +1,4 @@
-"""Authenticated, conversation-scoped support materials and controls."""
+"""Authenticated, conversation-scoped inbox and follow-up controls."""
 
 from aiohttp import web
 
@@ -37,12 +37,16 @@ async def overview(request: web.Request) -> web.Response:
         1 <= limit <= 50 and 0 <= offset <= 2**31 - 1
     ):
         raise HTTPError(400, "invalid_query")
-    data = for_you.overview(
-        interface.gateway.store.support, binding.user_id, binding.conversation_id
+    store = interface.gateway.store
+    data = store.for_you.overview(binding.user_id, binding.conversation_id)
+    result = for_you.page(data, view, offset, limit) if query else dict(data)
+    # This flag controls pause/resume only. It never gates the user's inbox.
+    result["enabled"] = (
+        store.support.active(binding.user_id)
+        or bool(data["focuses"])
+        and all(card.get("standalone") for card in data["focuses"])
     )
-    if query:
-        return web.json_response(for_you.page(data, view, offset, limit), headers=_HEADERS)
-    return web.json_response(data, headers=_HEADERS)
+    return web.json_response(result, headers=_HEADERS)
 
 
 @routes.post("/v1/for-you/materials/{id}/{action:read|archive|restore}")
@@ -50,8 +54,7 @@ async def material(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     binding = _client(request)
     try:
-        result = for_you.material(
-            interface.gateway.store.support,
+        result = interface.gateway.store.for_you.material(
             binding.user_id,
             binding.conversation_id,
             request.match_info["id"],
@@ -69,8 +72,7 @@ async def focus(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     binding = _client(request)
     try:
-        for_you.change_focus(
-            interface.gateway.store.support,
+        interface.gateway.store.support.change_published_focus(
             binding.user_id,
             binding.conversation_id,
             request.match_info["id"],

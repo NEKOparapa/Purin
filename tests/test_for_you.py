@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from pydantic import SecretStr
 
@@ -15,6 +16,7 @@ from purin.config.models import (
 )
 from purin.events.ingress.gateway import EventGateway
 from purin.events.storage.notifications import FileSnapshot
+from purin.events.storage.schema import SCHEMA_VERSION
 from purin.events.storage.sqlite import SQLiteStore
 from purin.interfaces.http import HTTPInterface
 
@@ -78,11 +80,37 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
                 assert (await client.get(url)).status == 401
                 assert (await client.get(url, headers=auth("camera"))).status == 403
                 assert not (await (await client.get(url, headers=other)).json())["materials"]
-                details = url + "/materials/a/"
+                empty = await (await client.get(url, headers=phone)).json()
+                assert empty == {"materials": [], "focuses": [], "enabled": True}
+                assert (await client.post(url + "/materials/a/read", headers=phone)).status == 404
+                assert (await client.post(url + "/focuses/f/1/pause", headers=phone)).status == 404
+
+                with store._transaction():
+                    mid = store.for_you.deliver_material(
+                        "u",
+                        "chat",
+                        name="review.md",
+                        summary="Review",
+                        content="abc",
+                        expires_at=end,
+                    )
+                    store.for_you.publish_followup(
+                        "u", "chat", "f", title="Reading", next_step="Chapter 1", expires_at=end
+                    )
+                details = f"{url}/materials/{mid}/"
                 assert (await client.post(details + "read", headers=other)).status == 404
                 first = await (await client.get(url, headers=phone)).json()
                 assert first["materials"][0]["read"] is False
-                assert "basis" not in first["focuses"][0]
+                assert first["materials"][0]["name"] == "review.md"
+                (entry,) = first["focuses"]
+                assert entry["id"] != "f"
+                assert entry == {
+                    "id": entry["id"],
+                    "goal": "Reading",
+                    "next_step": "Chapter 1",
+                    "version": 1,
+                    "status": "active",
+                }
                 for bad in ("limit=0", "offset=-1", "view=notifications", "limit=4&limit=5"):
                     assert (await client.get(url + "?" + bad, headers=board)).status == 400
                 first_page = await (
@@ -112,11 +140,17 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
                 ).json()
                 assert archive["materials"] == [row] and archive["offset"] == 0
                 assert (await client.post(details + "restore", headers=phone)).status == 200
-                focus = url + "/focuses/f/"
+                focus = f"{url}/focuses/{entry['id']}/"
+                assert (await client.post(focus + "1/pause", headers=other)).status == 404
                 assert (await client.post(focus + "1/pause", headers=board)).status == 200
                 assert not r.available(r.focus("u", "chat", "f"))
                 assert (await client.post(focus + "1/resume", headers=desktop)).status == 409
                 assert (await client.post(focus + "2/resume", headers=desktop)).status == 200
+                r.configure(SupportAgentSettings(enabled=False), set())
+                disabled = await (await client.get(url, headers=phone)).json()
+                assert not disabled["enabled"] and disabled["materials"][0]["id"] == mid
+                assert (await client.post(details + "read", headers=phone)).status == 200
+                assert (await client.post(focus + "3/pause", headers=phone)).status == 404
                 assert not r.rows("SELECT * FROM user_notifications")
                 nid = store.notifications.send_user_notification(
                     user_id="u",
@@ -190,6 +224,73 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_v60_migrates_only_delivered_materials(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 16, 10, tzinfo=UTC)
+    path = tmp_path / "legacy"
+    storage = Path(__file__).parents[1] / "src/purin/events/storage"
+    with sqlite3.connect(path) as db:
+        for filename in ("schema.sql", "support.sql", "client_state.sql"):
+            db.executescript((storage / filename).read_text(encoding="utf-8"))
+        db.executescript("""
+            PRAGMA user_version=60;
+            INSERT INTO conversations VALUES('chat','u');
+            INSERT INTO support_focus VALUES(
+                'f','u','chat',1,'internal','study','book','user_stated','[]','private',
+                'finish','paused','user',NULL,2000000000,1);
+            INSERT INTO support_focus VALUES(
+                'b','u','chat',1,'blocked','other','target','inferred','[]','private',
+                'finish','active',NULL,NULL,2000000000,1);
+            INSERT INTO support_preferences(user_id,room,target,blocked)
+                VALUES('u','chat','category:other',1);
+        """)
+        for key in ("read", "unread", "blocked", "orphan", "expired", "wrong-room"):
+            fid = "b" if key == "blocked" else "f"
+            db.execute(
+                "INSERT INTO support_artifacts "
+                "VALUES(?,'u','chat',?,'news.md','text/markdown',?,?,?)",
+                (
+                    key,
+                    fid,
+                    sha256(b"news").hexdigest(),
+                    b"news",
+                    1 if key == "expired" else 2000000000,
+                ),
+            )
+            if key != "orphan":
+                db.execute(
+                    "INSERT INTO support_actions VALUES(?,'u',?,?,'run','prepare',1,'News')",
+                    (key, "other" if key == "wrong-room" else "chat", fid),
+                )
+        db.execute("INSERT INTO support_material_state VALUES('read',2,1)")
+    db.close()
+
+    with SQLiteStore(path, clock=lambda: now) as store:
+        inbox = store.for_you
+        data = inbox.overview("u", "chat")
+        assert not data["focuses"]
+        assert [(row["id"], row["read"], row["archived"]) for row in data["materials"]] == [
+            ("read", True, True),
+            ("unread", False, False),
+        ]
+        assert not store._connection.execute("PRAGMA foreign_key_check").fetchall()
+        store._connection.execute("DELETE FROM support_artifacts")
+        store._connection.execute("DELETE FROM support_actions")
+        store._connection.execute("DELETE FROM support_focus")
+        assert inbox.overview("u", "chat") == data
+        assert inbox.material("u", "chat", "read", "read") == {"content": "news"}
+        with pytest.raises(LookupError):
+            inbox.material("stranger", "chat", "read", "read")
+        inbox.material("u", "chat", "unread", "archive")
+
+    with SQLiteStore(path, clock=lambda: now) as reopened:
+        row = reopened.for_you.overview("u", "chat")["materials"][1]
+        assert row["archived"] and not row["read"]
+        reopened._connection.execute("UPDATE user_materials SET data=x'00' WHERE id='unread'")
+        with pytest.raises(ValueError, match="Invalid material"):
+            reopened.for_you.material("u", "chat", "unread", "read")
+        assert not reopened.for_you.overview("u", "chat")["materials"][1]["read"]
+
+
 def test_v59_upgrade_keeps_pending_reminders(tmp_path: Path) -> None:
     path = tmp_path / "legacy"
     now = datetime(2026, 12, 16, 10, tzinfo=UTC)
@@ -209,15 +310,17 @@ def test_v59_upgrade_keeps_pending_reminders(tmp_path: Path) -> None:
         )
     with sqlite3.connect(path) as db:
         db.executescript("""
-            DROP TABLE support_material_state;
+            DROP TABLE user_materials;
+            DROP TABLE user_followups;
             DROP TABLE notification_actions;
             PRAGMA user_version=59;
         """)
     db.close()
     with SQLiteStore(path, clock=lambda: now) as upgraded:
         r = upgraded.support
-        assert r.fetch("PRAGMA user_version")[0] == 60
+        assert r.fetch("PRAGMA user_version")[0] == SCHEMA_VERSION
         assert not r.rows("PRAGMA foreign_key_check")
-        assert not r.rows("SELECT * FROM support_material_state")
+        assert not r.rows("SELECT * FROM user_materials")
+        assert not r.rows("SELECT * FROM user_followups")
         assert not r.rows("SELECT * FROM notification_actions")
         assert r.fetch("SELECT schedule_id FROM scheduled_notifications")[0] == plan["schedule_id"]

@@ -13,7 +13,7 @@ import aiohttp
 from purin.events.storage.repositories.connectors import ConnectorRecord
 
 _PROTOCOL_VERSION = "2025-03-26"
-_CLIENT_INFO = {"name": "purin", "version": "0.1.1"}
+_CLIENT_INFO = {"name": "purin", "version": "0.1.2"}
 
 
 class McpError(Exception):

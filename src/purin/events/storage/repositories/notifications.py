@@ -34,15 +34,23 @@ class NotificationStore:
         files: list[notifications.FileSnapshot],
         request_key: str,
         fingerprint: str,
+        tool_run_id: str | None = None,
+        support_ids: tuple[str, ...] = (),
     ) -> str:
         with self._store._transaction():
             self._store._check_scope(conversation_id, user_id)
+            self._store.agent_runs.tool_origin(user_id, tool_run_id)
+            prior = notifications.previous(
+                self._store._connection, user_id, conversation_id, request_key, fingerprint
+            )
+            if prior is not None:
+                return prior
             for target in targets:
                 if self._store.get_device(target).user_id != user_id or target.startswith(
                     "purin:internal:"
                 ):
                     raise ValueError("接收设备无效")
-            return notifications.insert(
+            notification_id = notifications.insert(
                 self._store._connection,
                 user_id,
                 conversation_id,
@@ -55,6 +63,10 @@ class NotificationStore:
                 request_key,
                 fingerprint,
             )
+            self._store.support.handoffs.notified(
+                user_id, conversation_id, tool_run_id, notification_id, support_ids
+            )
+            return notification_id
 
     def list_user_notifications(
         self,

@@ -20,6 +20,9 @@ from purin.agent import (
     ToolContext,
     ToolResultMessage,
 )
+from purin.agent.tools.conversation.schedule import create_schedule_tools
+from purin.agent.tools.devices.ask import user_ask_tool
+from purin.agent.tools.devices.messaging import DeviceNotifier, device_notify_tool
 from purin.agent.tools.support import SupportSession, main_support_tools
 from purin.config.models import SupportAgentSettings
 from purin.events.core.support import Daily, Rule, daily_slots
@@ -27,6 +30,7 @@ from purin.events.core.types import Device, EventError, EventInput
 from purin.events.ingress.gateway import EventGateway
 from purin.events.runtime.scheduler import RunScheduler
 from purin.events.runtime.support_worker import SupportWorker
+from purin.events.storage.schema import SCHEMA_VERSION
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
 
@@ -50,9 +54,7 @@ class Script:
         self.rid = ""
 
     async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
-        assert not {"quick_reply", "schedule_write", "exec"} & {
-            t.name for t in context.tools
-        }
+        assert not {"quick_reply", "schedule_write", "exec"} & {t.name for t in context.tools}
         self.step += 1
         last = context.messages[-1]
         data = {}
@@ -73,6 +75,15 @@ class Script:
             case 2:
                 self.fid = data["focus_id"]
                 yield call(
+                    "user_inbox_write",
+                    kind="followup",
+                    focus_id=self.fid,
+                    title="Database course",
+                    next_step="Try a quiz",
+                )
+            case 3:
+                assert data["staged"]
+                yield call(
                     "trigger_preview",
                     spec=dict(
                         schema_version=1,
@@ -89,17 +100,27 @@ class Script:
                         expires_at=END,
                     ),
                 )
-            case 3:
+            case 4:
                 yield call(
                     "trigger_apply",
                     preview_token=data["preview_token"],
                     change_reason="Learn",
                     evidence_refs=[self.ref],
                 )
-            case 4:
+            case 5:
                 self.rid = data["rule_id"]
                 yield AssistantMessage("Waiting for book")
-            case 5:
+            case 6:
+                yield call(
+                    "user_inbox_write",
+                    focus_id=self.fid,
+                    name="quiz.md",
+                    summary="quiz",
+                    content="Test transaction",
+                    expires_at=END,
+                )
+            case 7:
+                assert data["staged"]
                 yield call(
                     "support_prepare",
                     focus_id=self.fid,
@@ -108,7 +129,7 @@ class Script:
                     summary="quiz",
                     expires_at=END,
                 )
-            case 6:
+            case 8:
                 self.art = data["artifact_id"]
                 yield call(
                     "support_handoff",
@@ -122,7 +143,7 @@ class Script:
                     wake_policy="when_idle",
                     expires_at=END,
                 )
-            case 7:
+            case 9:
                 self.sid = data["support_id"]
                 yield AssistantMessage("Prepared")
             case _:
@@ -206,6 +227,18 @@ def test_scripted_support_and_main(tmp_path: Path) -> None:
                 == 0
             )
             assert "quiz" in vault.read_text("support/history/2026-12-16.md")
+            inbox = store.for_you.overview("u", "chat")
+            (card,) = inbox["focuses"]
+            assert card["goal"] == "Database course" and card["next_step"] == "Try a quiz"
+            assert card["id"] != script.fid
+            (item,) = inbox["materials"]
+            assert item["id"] != script.art and item["summary"] == "quiz"
+            assert not store.support.rows(
+                "SELECT 1 FROM agent_run_messages WHERE message LIKE '%Test transaction%'"
+            )
+            assert store.for_you.material("u", "chat", item["id"], "read") == {
+                "content": "Test transaction"
+            }
             store.sessions.release_scheduler("a")
             relay = store.support.handoffs
             with pytest.raises(LookupError):
@@ -235,6 +268,8 @@ def test_scripted_support_and_main(tmp_path: Path) -> None:
             )
             assert not result.is_error, result.content
             assert not store.support.available(store.support.focus("u", "chat", script.fid))
+            (card,) = store.for_you.overview("u", "chat")["focuses"]
+            assert card["status"] == "paused" and card["version"] == 2
             with pytest.raises(ValueError):
                 relay.artifact("u", "chat", script.sid, script.art)
 
@@ -261,7 +296,7 @@ def test_v57_upgrade_preserves_owner_and_children(tmp_path: Path) -> None:
     before.close()
     with SQLiteStore(path) as store:
         r = store.support
-        assert r.fetch("PRAGMA user_version")[0] == 60
+        assert r.fetch("PRAGMA user_version")[0] == SCHEMA_VERSION
         assert not r.rows("PRAGMA foreign_key_check")
         assert r.fetch("SELECT message FROM agent_run_messages WHERE run_id=8")[0] == "test"
         assert r.fetch("SELECT first_reader FROM agent_tool_receipts")[0] == 8
@@ -366,10 +401,119 @@ def test_stage_policy_and_scope(tmp_path: Path) -> None:
             content="ok",
             expires_at=END,
         )
+        assert not store.for_you.overview("u", "chat")["materials"]
+        with pytest.raises(ValueError, match="用户明确提出"):
+            invoke(
+                current,
+                "user_inbox_write",
+                kind="followup",
+                focus_id=fid,
+                title="Guess",
+                next_step="Look",
+            )
         r.change_focus("u", fid, "paused", "user")
         with pytest.raises(ValueError, match="POLICY_CHANGED"):
             current.commit()
         assert not r.rows("SELECT * FROM support_artifacts")
+        assert not r.rows("SELECT * FROM user_materials")
+        assert not r.rows("SELECT * FROM user_followups")
+
+
+def test_inbox_changes_only_on_publication_or_user_control(tmp_path: Path) -> None:
+    now = NOW
+    with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+        configure(store)
+        r = store.support
+        receipt = store.append(
+            EventInput(
+                producer_event_id="learn",
+                device_id="reader",
+                conversation_id="chat",
+                layer="conversation",
+                type="user.message",
+                payload={"text": "Help me learn"},
+            )
+        )
+        stage = SupportSession(r, "u", "chat", "test", r.state("u")["policy_epoch"])
+        fid = invoke(
+            stage,
+            "support_focus",
+            op="create",
+            goal="Internal plan",
+            next_step="Inspect signals",
+            stop_when="Done",
+            category="study",
+            target="book",
+            basis="user_stated",
+            evidence_refs=["event:" + receipt.event.event_id],
+        )["focus_id"]
+        with store._transaction():
+            stage.commit()
+        assert store.for_you.overview("u", "chat") == {"materials": [], "focuses": []}
+
+        def update(version: int, **fields: Any) -> None:
+            session = SupportSession(r, "u", "chat", "test", r.state("u")["policy_epoch"])
+            invoke(
+                session,
+                "support_focus",
+                op="update",
+                focus_id=fid,
+                expected_version=version,
+                **fields,
+            )
+            with store._transaction():
+                session.commit()
+
+        publish = SupportSession(r, "u", "chat", "publish", r.state("u")["policy_epoch"])
+        sent = invoke(
+            publish,
+            "user_inbox_write",
+            kind="followup",
+            focus_id=fid,
+            title="Reading",
+            next_step="Chapter 1",
+        )
+        mid = invoke(
+            publish,
+            "user_inbox_write",
+            focus_id=fid,
+            name="notes.txt",
+            summary="Notes",
+            content="Hello",
+            expires_at=(NOW + timedelta(hours=1)).isoformat(),
+        )["id"]
+        with store._transaction():
+            publish.commit()
+        initial = store.for_you.overview("u", "chat")
+        update(1, goal="New internal notes", next_step="Check trigger")
+        assert store.for_you.overview("u", "chat") == initial
+        edit = SupportSession(r, "u", "chat", "edit", r.state("u")["policy_epoch"])
+        invoke(edit, "user_inbox_edit", id=sent["id"], expected_version=1, next_step="Chapter 2")
+        with store._transaction():
+            edit.commit()
+        (card,) = store.for_you.overview("u", "chat")["focuses"]
+        assert card == {**initial["focuses"][0], "next_step": "Chapter 2", "version": 2}
+
+        for key in ("category:study", "target:book"):
+            r.db.execute(
+                "INSERT INTO support_preferences(user_id,room,target,blocked) "
+                "VALUES('u','chat',?,1)",
+                (key,),
+            )
+            r.refresh_inbox_blocks("u", "chat", key)
+        for key in ("category:study", "target:book"):
+            assert store.for_you.overview("u", "chat") == {"materials": [], "focuses": []}
+            with pytest.raises(LookupError):
+                store.for_you.material("u", "chat", mid, "read")
+            r.db.execute("DELETE FROM support_preferences WHERE target=?", (key,))
+            r.refresh_inbox_blocks("u", "chat", key)
+        assert store.for_you.overview("u", "chat")["focuses"] == [card]
+        update(2, expires_at=(NOW + timedelta(minutes=5)).isoformat())
+        now += timedelta(minutes=6)
+        assert not store.for_you.overview("u", "chat")["focuses"]
+        r.change_focus("u", fid, "closed", "agent")
+        assert not store.for_you.overview("u", "chat")["focuses"]
+        assert store.for_you.material("u", "chat", mid, "read") == {"content": "Hello"}
 
 
 def test_dst() -> None:
@@ -525,8 +669,6 @@ def stage_handoff(store: SQLiteStore, policy: str = "when_idle") -> tuple[str, s
 
 @pytest.mark.parametrize("cancel", [False, True])
 def test_main_agent_delayed_file(tmp_path: Path, cancel: bool) -> None:
-    from purin.agent.tools.devices.messaging import device_messaging_tool
-
     now = NOW
     with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
         configure(store)
@@ -537,27 +679,36 @@ def test_main_agent_delayed_file(tmp_path: Path, cancel: bool) -> None:
         assert job
         run = job.job_id
         relay = r.handoffs
-        assert not relay.allow_tool(run, "device_messaging")
+        assert not relay.allow_tool(run, "device_notify")
         assert not relay.allow_tool(run, "schedule_write")
+        assert relay.allow_tool(run, "user_inbox_read")
+        assert not relay.allow_tool(run, "user_inbox_write")
+        assert not relay.allow_tool(run, "user_inbox_edit")
         relay.feedback("u", "chat", sid, run, "bind", "selected", "offer", None, None, "", None)
-        assert relay.allow_tool(run, "device_messaging")
-        tool = device_messaging_tool(
+        assert relay.allow_tool(run, "device_notify")
+        assert relay.allow_tool(run, "schedule_write")
+        assert not relay.allow_tool(run, "user_ask")
+        notifier = DeviceNotifier(
             store,
             "u",
             "chat",
             lambda: frozenset({"reader"}),
             tmp_path,
             lambda *_: pytest.fail("No history lookup"),
-            lambda: "reader",
         )
+        _, tool, _ = create_schedule_tools(store, "chat", store.timezone, notifier=notifier)
+        wake = tool.parameters.model_validate(
+            dict(action="notify_agent", title="Wake", trigger_at=now + timedelta(minutes=1))
+        )
+        assert asyncio.run(tool.execute(wake, ToolContext("wake", 1, run))).is_error
 
         def send(ref: Any) -> Any:
             args = tool.parameters.model_validate(
                 dict(
-                    action="notify",
+                    action="notify_device",
                     title="Exercises",
                     targets=["reader"],
-                    notify_at=now + timedelta(minutes=1),
+                    trigger_at=now + timedelta(minutes=1),
                     attachments=[ref],
                 )
             )
@@ -584,6 +735,51 @@ def test_main_agent_delayed_file(tmp_path: Path, cancel: bool) -> None:
         assert ("cancelled" if cancel else "inbox") in kinds
         assert "accepted" not in kinds
         assert len(store.list_events("notification", user_id="u")) == 1
+
+
+def test_main_agent_immediate_file(tmp_path: Path) -> None:
+    with SQLiteStore(tmp_path / "db", clock=lambda: NOW) as store:
+        configure(store)
+        store.sessions.acquire_scheduler("a")
+        _, aid, sid = stage_handoff(store)
+        job = store.sessions.claim_next()
+        assert job
+        run = job.job_id
+        relay = store.support.handoffs
+        notify = device_notify_tool(
+            DeviceNotifier(
+                store,
+                "u",
+                "chat",
+                lambda: frozenset({"reader"}),
+                tmp_path,
+                lambda *_: pytest.fail("No history lookup"),
+            )
+        )
+        args = notify.parameters.model_validate(
+            dict(
+                title="Practice",
+                targets=["reader"],
+                attachments=[dict(support_id=sid, artifact_id=aid)],
+            )
+        )
+
+        def send(call_id: str):
+            return asyncio.run(notify.execute(args, ToolContext(call_id, 1, run)))
+
+        assert send("unselected").is_error
+        relay.feedback("u", "chat", sid, run, "bind", "selected", "offer", None, None, "", None)
+        first = send("notify")
+        assert not first.is_error, first.content
+        assert send("notify").content == first.content
+        assert send("again").is_error
+        assert not store.support.rows("SELECT * FROM schedules")
+        assert store.support.count("u", "contacts") == 1
+        items, _ = store.notifications.list_user_notifications(
+            user_id="u", conversation_id="chat", device_id="reader"
+        )
+        assert len(items) == 1
+        assert items[0]["attachments"][0]["name"] == "practice.md"
 
 
 def test_piggyback_and_snooze(tmp_path: Path) -> None:
@@ -758,7 +954,9 @@ def test_live_service_discovers_without_chat(
                     "memory_write",
                     "memory_edit",
                     "device_statuses",
-                    "device_messaging",
+                    "device_notify",
+                    "user_ask",
+                    "schedule_write",
                     "ConnectorList",
                     "Mcp",
                     "web_search",
@@ -767,12 +965,14 @@ def test_live_service_discovers_without_chat(
                 assert (
                     not {
                         "support_handoff",
-                        "schedule_write",
+                        "schedule_edit",
                         "quick_reply",
                         "exec",
                     }
                     & tools
                 )
+                schedule = next(t for t in support.calls[0].tools if t.name == "schedule_write")
+                assert schedule.parameters["properties"]["action"]["const"] == "notify_device"
                 assert not main.calls
                 assert not store.list_events("notification", user_id="u")
                 assert not store.list_events("conversation", user_id="u")
@@ -855,7 +1055,8 @@ def test_quiet_hours_and_contact_limit(tmp_path: Path) -> None:
         )
         r.bump("u", "contacts", n=2)
         assert not r.handoffs.output(job.job_id, "blocked")
-        assert not r.handoffs.allow_tool(job.job_id, "device_messaging")
+        assert not r.handoffs.allow_tool(job.job_id, "device_notify")
+        assert not r.handoffs.allow_tool(job.job_id, "schedule_write")
 
 
 def test_user_stop_scope_and_feedback_dedup(tmp_path: Path) -> None:
@@ -1071,7 +1272,7 @@ def test_support_full_memory_tools_and_question_receipts(tmp_path: Path) -> None
             )
             assert priv.is_error and "Private support memory" in priv.content
 
-            # Async device question asked by Support Agent wakes Support Agent when answered
+            # Run real support tool calls and route deferred results back to the support worker.
             class Asker:
                 def __init__(self) -> None:
                     self.calls = 0
@@ -1080,16 +1281,44 @@ def test_support_full_memory_tools_and_question_receipts(tmp_path: Path) -> None
                 async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
                     self.calls += 1
                     if self.calls == 1:
-                        latest = store.support.fetch("SELECT max(id) FROM agent_runs")[0]
-                        store.questions.create(
-                            user_id="u",
-                            conversation_id="chat",
-                            run_id=f"background:{latest}",
-                            call_id="ask_1",
-                            title="确认方向",
-                            question="需要先准备材料吗？",
-                            options=["需要", "暂不"],
+                        yield AssistantMessage(
+                            tool_calls=(
+                                ToolCall(
+                                    "ask_1",
+                                    "user_ask",
+                                    dict(
+                                        title="确认方向",
+                                        question="需要先准备材料吗？",
+                                        options=["需要", "暂不"],
+                                    ),
+                                ),
+                                ToolCall(
+                                    "plan_1",
+                                    "schedule_write",
+                                    dict(
+                                        action="notify_device",
+                                        title="复习",
+                                        content="复习事务",
+                                        trigger_at=(now + timedelta(seconds=1)).isoformat(),
+                                        targets=["reader"],
+                                    ),
+                                ),
+                                ToolCall(
+                                    "now_1",
+                                    "device_notify",
+                                    dict(
+                                        title="进度",
+                                        body="书已读完",
+                                        targets=["reader"],
+                                    ),
+                                ),
+                            ),
+                            finish_reason="tool_calls",
                         )
+                    elif self.calls == 2:
+                        results = [m for m in context.messages if isinstance(m, ToolResultMessage)]
+                        assert len(results) == 3
+                        assert all(not m.is_error for m in results), results
                         yield AssistantMessage("已向设备发起提问，等待回答。")
                     else:
                         self.seen_receipts = context.messages[0].text
@@ -1097,12 +1326,38 @@ def test_support_full_memory_tools_and_question_receipts(tmp_path: Path) -> None
 
             asker = Asker()
             live_worker = SupportWorker(store, {"u": vault}, asker, gateway.wakeup)
+            notifier = DeviceNotifier(
+                store,
+                "u",
+                "chat",
+                lambda: frozenset({"reader"}),
+                tmp_path,
+                lambda *_: pytest.fail("No history lookup"),
+            )
+            _, write_reminder, _ = create_schedule_tools(
+                store, "chat", store.timezone, notifier=notifier, device_only=True
+            )
+            live_worker.tool_factory = lambda u, room: (
+                user_ask_tool(store, u, room, lambda: None),
+                device_notify_tool(notifier),
+                write_reminder,
+            )
             store.support.signal("u", "chat", "reader.progress", "activity:1", store.support.now())
             now += timedelta(seconds=10)
             store.sessions.acquire_scheduler("a")
             await live_worker.scan("u")
             await live_worker.work("u")
-            assert asker.calls == 1
+            assert asker.calls == 2
+            scope = dict(user_id="u", conversation_id="chat", device_id="reader")
+            inbox, _ = store.notifications.list_user_notifications(**scope)
+            assert [item["title"] for item in inbox] == ["进度"]
+            now += timedelta(seconds=1)
+            assert (
+                store.schedules.dispatch_due_schedules(notification_targets=lambda *_: ("reader",))
+                == 1
+            )
+            inbox, _ = store.notifications.list_user_notifications(**scope)
+            assert {item["title"] for item in inbox} == {"进度", "复习"}
 
             questions, _ = store.questions.list(user_id="u", conversation_id="chat")
             assert len(questions) == 1
@@ -1116,8 +1371,10 @@ def test_support_full_memory_tools_and_question_receipts(tmp_path: Path) -> None
             )
             await live_worker.scan("u")
             await live_worker.work("u")
-            assert asker.calls == 2
+            assert asker.calls == 3
             assert "question.answered" in asker.seen_receipts
+            assert "device_notification.result" in asker.seen_receipts
+            assert not store.list_events("notification", user_id="u")
 
     asyncio.run(scenario())
 

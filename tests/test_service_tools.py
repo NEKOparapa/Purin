@@ -3,6 +3,8 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import pytest
+
 from purin.agent import AgentContext, AssistantMessage, ModelEvent, ToolContext
 from purin.agent.tools.connectors import ConnectorListRequest
 from purin.application.models import ModelSet
@@ -39,7 +41,7 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
             )
             dynamic = {t.name for t in service.preview_dynamic_subagent_tools("local")}
             assert {"read", "memory_read", "perception_read"} <= dynamic
-            assert not {"device_messaging", "ConnectorList", "Mcp"} & dynamic
+            assert not {"device_notify", "user_ask", "ConnectorList", "Mcp"} & dynamic
 
             async with service:
                 http = service.http
@@ -48,12 +50,27 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                 assert http.device_service.bindings.resolve_history == http.history_files.resolve
                 scheduler = service.scheduler
                 main = {t.name: t for t in service.preview_conversation_tools("local", "room")}
-                assert "device_messaging" in main
+                inbox = {"user_inbox_write", "user_inbox_read", "user_inbox_edit"}
+                assert inbox <= main.keys()
+                assert not inbox & dynamic
+                assert {"device_notify", "user_ask", "schedule_write"} <= main.keys()
+                assert "device_messaging" not in main
                 connectors = [main["ConnectorList"]]
                 for worker in (scheduler.memory_worker, scheduler.perception_worker):
                     assert worker is not None and worker.tool_factory is not None
                     tools = {t.name: t for t in worker.tool_factory("local", "room")}
-                    assert "device_messaging" not in tools
+                    assert not {"device_notify", "user_ask"} & tools.keys()
+                    with pytest.raises(ValueError):
+                        tools["schedule_write"].parameters.model_validate(
+                            dict(
+                                action="notify_device",
+                                title="Test",
+                                content="Hi",
+                                targets=["phone"],
+                                trigger_at="2026-12-21T09:00:00Z",
+                            )
+                        )
+                    assert not inbox & tools.keys()
                     connectors.append(tools["ConnectorList"])
 
                 # A new pairing and its later removal must reach already-bound tools.
@@ -69,6 +86,12 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                     http.device_capabilities.update(name, ["device_status"])
 
                 assert scheduler.notification_targets("local", "room") == {"phone"}
+                notify = main["device_notify"]
+                message = notify.parameters.model_validate(
+                    dict(title="Sync", body="Complete", targets=["phone"])
+                )
+                sent = await notify.execute(message, ToolContext("first", 1, "run"))
+                assert not sent.is_error, sent.content
                 context = ToolContext("listing", 1)
                 for tool in connectors:
                     result = await tool.execute(ConnectorListRequest(), context)
@@ -78,6 +101,7 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                     assert devices[0]["tools"] == ["device_status"]
                 http.devices.archive("phone")
                 assert not scheduler.notification_targets("local", "room")
+                assert (await notify.execute(message, ToolContext("second", 1, "run"))).is_error
                 for tool in connectors:
                     result = await tool.execute(ConnectorListRequest(), context)
                     assert json.loads(result.content)["devices"] == []
