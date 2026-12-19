@@ -10,15 +10,15 @@ import pytest
 from pydantic import ValidationError
 
 from purin.agent import ToolContext
+from purin.agent.tools.conversation.replies import UserMessageRequest, user_message_tool
 from purin.agent.tools.conversation.schedule import (
     DeviceScheduleWriteRequest,
     ScheduleReadRequest,
     ScheduleWriteRequest,
     create_schedule_tools,
 )
-from purin.agent.tools.devices.ask import user_ask_tool
 from purin.agent.tools.devices.messaging import DeviceNotifier, device_notify_tool
-from purin.agent.tools.devices.parameters import DeviceNotifyRequest, UserAskRequest
+from purin.agent.tools.devices.parameters import DeviceNotifyRequest
 from purin.events.core.types import Device
 from purin.events.storage.sqlite import SQLiteStore
 
@@ -78,7 +78,9 @@ def test_notification_inputs_are_disjoint() -> None:
             )
     for extra in (dict(targets=["phone"]), dict(options=["Yes", "Yes"]), dict(allow_custom=False)):
         with pytest.raises(ValidationError):
-            UserAskRequest.model_validate(dict(title="Hi", question="Ready?", **extra))
+            UserMessageRequest.model_validate(
+                dict(action="ask", title="Hi", question="Ready?", **extra)
+            )
 
 
 def test_immediate_notification_is_durable_and_never_scheduled(tmp_path: Path) -> None:
@@ -217,8 +219,9 @@ def test_existing_reminder_replay_and_unbound_device(tmp_path: Path) -> None:
 def test_user_question_returns_to_the_asking_conversation(tmp_path: Path, dismiss: bool) -> None:
     with SQLiteStore(tmp_path / "db", clock=lambda: NOW) as store:
         bind(store, tmp_path)
-        ask = user_ask_tool(store, "u", "chat", lambda: "phone")
+        ask = user_message_tool(store, "chat", lambda: "phone")
         args = dict(
+            action="ask",
             title="Dates",
             question="Which days?",
             options=["Mon", "Tue"],
@@ -235,6 +238,6 @@ def test_user_question_returns_to_the_asking_conversation(tmp_path: Path, dismis
         else:
             store.questions.answer(**PHONE, id=asked["id"], selected_options=["Mon", "Tue"])
         (event,) = store.list_events("notification", user_id="u")
-        assert event.source_id == "user_ask"
+        assert event.source_id == "user_message"
         assert event.correlation_id == asked["id"]
         assert event.type == ("question.dismissed" if dismiss else "question.answered")

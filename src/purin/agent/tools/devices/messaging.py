@@ -228,7 +228,8 @@ def device_notify_tool(notifier: DeviceNotifier) -> Tool[DeviceNotifyRequest]:
     return Tool(
         "device_notify",
         "立即把通知正文或附件投递到本会话指定设备的收件箱。用 device_statuses 查找目标。"
-        "sent 表示已写入收件箱。定时提醒用 schedule_write 的 notify_device，提问用 user_ask。",
+        "sent 表示已写入收件箱。定时提醒用 schedule_write 的 notify_device，"
+        "提问用 user_message 的 ask。",
         DeviceNotifyRequest,
         execute,
     )

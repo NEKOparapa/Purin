@@ -20,8 +20,8 @@ from purin.agent import (
     ToolContext,
     ToolResultMessage,
 )
+from purin.agent.tools.conversation.replies import user_message_tool
 from purin.agent.tools.conversation.schedule import create_schedule_tools
-from purin.agent.tools.devices.ask import user_ask_tool
 from purin.agent.tools.devices.messaging import DeviceNotifier, device_notify_tool
 from purin.agent.tools.support import SupportSession, main_support_tools
 from purin.config.models import SupportAgentSettings
@@ -54,7 +54,7 @@ class Script:
         self.rid = ""
 
     async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
-        assert not {"quick_reply", "schedule_write", "exec"} & {t.name for t in context.tools}
+        assert not {"user_message", "schedule_write", "exec"} & {t.name for t in context.tools}
         self.step += 1
         last = context.messages[-1]
         data = {}
@@ -679,6 +679,8 @@ def test_main_agent_delayed_file(tmp_path: Path, cancel: bool) -> None:
         assert job
         run = job.job_id
         relay = r.handoffs
+        assert not relay.allow_tool(run, "user_message")
+        assert relay.allow_tool(run, "end_session")
         assert not relay.allow_tool(run, "device_notify")
         assert not relay.allow_tool(run, "schedule_write")
         assert relay.allow_tool(run, "user_inbox_read")
@@ -687,7 +689,14 @@ def test_main_agent_delayed_file(tmp_path: Path, cancel: bool) -> None:
         relay.feedback("u", "chat", sid, run, "bind", "selected", "offer", None, None, "", None)
         assert relay.allow_tool(run, "device_notify")
         assert relay.allow_tool(run, "schedule_write")
-        assert not relay.allow_tool(run, "user_ask")
+        assert relay.allow_tool(run, "user_message")
+        message = user_message_tool(store, "chat", lambda: "reader")
+        ask = message.parameters.model_validate(
+            dict(action="ask", title="Practice", question="Ready?", end_turn=True)
+        )
+        blocked = asyncio.run(message.execute(ask, ToolContext("ask", 1, run)))
+        assert blocked.is_error and not blocked.end_session
+        assert store.questions.list(user_id="u", conversation_id="chat") == ([], None)
         notifier = DeviceNotifier(
             store,
             "u",
@@ -723,7 +732,7 @@ def test_main_agent_delayed_file(tmp_path: Path, cancel: bool) -> None:
         assert len(r.rows("SELECT * FROM scheduled_notification_files")) == 1
         if cancel:
             r.change_focus("u", fid, "paused", "user")
-            assert not relay.allow_tool(run, "quick_reply")
+            assert not relay.allow_tool(run, "user_message")
         now += timedelta(minutes=1)
         store.schedules.dispatch_due_schedules(notification_targets=lambda *_: ("reader",))
         assert not r.rows("SELECT * FROM scheduled_notification_files")
@@ -955,7 +964,7 @@ def test_live_service_discovers_without_chat(
                     "memory_edit",
                     "device_statuses",
                     "device_notify",
-                    "user_ask",
+                    "user_message",
                     "schedule_write",
                     "ConnectorList",
                     "Mcp",
@@ -967,12 +976,18 @@ def test_live_service_discovers_without_chat(
                         "support_handoff",
                         "schedule_edit",
                         "quick_reply",
+                        "user_ask",
+                        "end_session",
                         "exec",
                     }
                     & tools
                 )
                 schedule = next(t for t in support.calls[0].tools if t.name == "schedule_write")
                 assert schedule.parameters["properties"]["action"]["const"] == "notify_device"
+                message = next(t for t in support.calls[0].tools if t.name == "user_message")
+                fields = message.parameters["properties"]
+                assert fields["action"]["const"] == "ask"
+                assert not {"messages", "end_turn"} & fields.keys()
                 assert not main.calls
                 assert not store.list_events("notification", user_id="u")
                 assert not store.list_events("conversation", user_id="u")
@@ -1285,8 +1300,9 @@ def test_support_full_memory_tools_and_question_receipts(tmp_path: Path) -> None
                             tool_calls=(
                                 ToolCall(
                                     "ask_1",
-                                    "user_ask",
+                                    "user_message",
                                     dict(
+                                        action="ask",
                                         title="确认方向",
                                         question="需要先准备材料吗？",
                                         options=["需要", "暂不"],
@@ -1338,7 +1354,7 @@ def test_support_full_memory_tools_and_question_receipts(tmp_path: Path) -> None
                 store, "chat", store.timezone, notifier=notifier, device_only=True
             )
             live_worker.tool_factory = lambda u, room: (
-                user_ask_tool(store, u, room, lambda: None),
+                user_message_tool(store, room, lambda: None, ask_only=True),
                 device_notify_tool(notifier),
                 write_reminder,
             )

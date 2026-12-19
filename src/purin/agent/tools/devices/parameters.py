@@ -33,9 +33,6 @@ class SupportAttachment(BaseModel):
 
 
 type RelativePath = Annotated[str, Field(min_length=1, max_length=1024)]
-type OptionText = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=questions.MAX_OPTION_LEN)
-]
 type DeviceTitle = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=questions.MAX_TITLE_LEN)
 ]
@@ -78,30 +75,4 @@ class DeviceNotifyRequest(NotificationFields):
             raise ValueError("通知需要正文或附件")
         if len(set(self.targets)) != len(self.targets):
             raise ValueError("同一接收设备只能选择一次")
-        return self
-
-
-class UserAskRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    title: DeviceTitle
-    question: Annotated[
-        str,
-        StringConstraints(
-            strip_whitespace=True, min_length=1, max_length=questions.MAX_QUESTION_LEN
-        ),
-    ] = Field(description="向本会话用户提出的问题。")
-    options: list[OptionText] = Field(
-        default_factory=list,
-        max_length=questions.MAX_OPTIONS,
-        description="预设选项。留空时由用户输入回答。",
-    )
-    multi_select: bool = Field(default=False, description="是否允许多选。")
-    allow_custom: bool = Field(default=True, description="是否允许自定义回答。")
-
-    @model_validator(mode="after")
-    def validate_question(self) -> Self:
-        if len(set(self.options)) != len(self.options):
-            raise ValueError("预设选项不能重复")
-        if not self.options and not self.allow_custom:
-            raise ValueError("未提供预设选项时必须允许自定义输入")
         return self

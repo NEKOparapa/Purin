@@ -84,6 +84,10 @@ class RunControl:
     # the summary if necessary. The latest batch and durable read cursor are preserved.
     compactable_inbox_boundary: Callable[[], int] | None = None
     allow_tool: Callable[[str], bool] | None = None
+    # Store final chat messages and the whole terminal tool batch together.
+    finish_with_replies: Callable[[tuple[ToolResultMessage, ...], tuple[str, ...]], None] | None = (
+        None
+    )
 
 
 class AgentRunner:
@@ -841,8 +845,13 @@ class AgentRunner:
                     skipped = ToolResult("本轮已终止，此工具未执行。", True)
                     remaining = [(call, result), *((item, skipped) for item in calls[index + 1 :])]
                     if control is not None:
-                        assert control.end_session is not None
-                        control.end_session(tuple(self._tool_message(c, r) for c, r in remaining))
+                        receipts = tuple(self._tool_message(c, r) for c, r in remaining)
+                        if result.replies:
+                            assert control.finish_with_replies is not None
+                            control.finish_with_replies(receipts, result.replies)
+                        else:
+                            assert control.end_session is not None
+                            control.end_session(receipts)
                     self._committed = True
                     await self._finish_tools(remaining)
                     return "ended"
@@ -908,9 +917,12 @@ class AgentRunner:
                 result = await tool.execute(parameters, context)
             if not isinstance(result, ToolResult):
                 raise TypeError("Tools must return ToolResult")
-            if result.replies and (control is None or control.send_replies is None):
+            if result.replies and result.end_session:
+                if control is None or control.finish_with_replies is None:
+                    return ToolResult("当前运行不支持发送消息后结束本轮。", True)
+            elif result.replies and (control is None or control.send_replies is None):
                 return ToolResult("当前运行不支持发送聊天消息。", True)
-            if result.end_session and control is not None and control.end_session is None:
+            elif result.end_session and control is not None and control.end_session is None:
                 return ToolResult("当前运行不支持静默结束。", True)
             return result
         except Exception as exc:

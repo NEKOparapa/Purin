@@ -188,9 +188,9 @@ def test_admin_agent_snapshot(
                 descriptors = {t["name"]: t for t in scoped["agents"][0]["tools"]}
                 assert {
                     "device_notify",
-                    "user_ask",
+                    "user_message",
                     "read",
-                    "quick_reply",
+                    "end_session",
                     "subagent_control",
                     "schedule_read",
                     "schedule_write",

@@ -44,6 +44,7 @@ class SessionRun:
         self._needs_routing = self.store.sessions.job_input_applied(run_id)
         # 跨端排队的输入已在上次运行入史；新触发在第一次读取收件箱时接纳。
         self._requests = [store.sessions.input_message(trigger)] if self._needs_routing else []
+        finish_batch = partial(self.store.sessions.end_session, run_id, owner_id=owner_id)
         self.control = RunControl(
             run_id=run_id,
             wake=asyncio.Event(),
@@ -54,7 +55,8 @@ class SessionRun:
             start_tool=self._start_tool,
             end_tool=partial(self.store.sessions.finish_tool, run_id, owner_id=owner_id),
             send_replies=partial(self.store.sessions.finish_tool, run_id, owner_id=owner_id),
-            end_session=partial(self.store.sessions.end_session, run_id, owner_id=owner_id),
+            end_session=finish_batch,
+            finish_with_replies=finish_batch,
             reply_task=self._reply_task,
             model_read_count=self._read_count,
             record_model_read=self._record_model_read,

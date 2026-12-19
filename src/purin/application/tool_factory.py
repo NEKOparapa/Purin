@@ -14,6 +14,7 @@ from purin.agent.tools.connectors import (
     DeviceConnectorCalls,
     connector_access_tools,
 )
+from purin.agent.tools.conversation.replies import user_message_tool
 from purin.agent.tools.conversation.schedule import create_schedule_tools
 from purin.agent.tools.devices import create_user_device_tools
 from purin.agent.tools.memory import create_memory_tools
@@ -85,11 +86,11 @@ class ToolFactory:
             time_tool(store.now_utc, ZoneInfo(self._timezone)),
             calendar_tool(store.now_utc, self._holidays),
             write_reminder,
+            user_message_tool(store, conversation, lambda: None, ask_only=True),
             *create_user_device_tools(
                 store,
                 conversation,
                 devices.bindings,
-                lambda: None,
                 notifier=notifier,
             ),
             *connector_access_tools(

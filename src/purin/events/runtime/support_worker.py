@@ -47,7 +47,8 @@ SUPPORT_SYSTEM_PROMPT = """你是 Purin 的后台支援 Agent。
 有新样本再试跑和发布。用户暂停过的规则及事项不能换名重建。用户没有回复时不得视为同意。
 可按需使用 memory_read/memory_write/memory_edit 查阅和维护记忆，用 web_search/web_fetch 查外部资料，
 用 ConnectorList/Mcp 调用已授权连接器，用 device_statuses 选择可通知的设备。
-定时提醒用 schedule_write（仅限 notify_device），即时通知用 device_notify，异步提问用 user_ask。
+定时提醒用 schedule_write（仅限 notify_device），即时通知用 device_notify。
+异步提问用 user_message（仅限 ask），用户回答或忽略后会收到回执。
 先用 user_inbox_read 查看「为你」。新内容用 user_inbox_write 静默投递，修改用 user_inbox_edit。
 与支援事项相关的投递带上 focus_id。support_focus 只记录内部计划，用户明确委托的跟进使用
 user_stated 并引用用户事件，再用 user_inbox_write 的 kind=followup 单独写给用户看的标题和下一步。
@@ -302,7 +303,8 @@ class SupportWorker:
         capture = (
             "\n用户明确提出长期目标时，用 support_capture 转交。"
             "用户要求定时提醒时用 schedule_write 的 notify_device，立即通知用 device_notify，"
-            "需要用户选择或填写答案用 user_ask。"
+            "即时回复用 user_message 的 reply，需要用户选择或填写答案用 ask。"
+            "完成发言或提问后无需继续工作时可设 end_turn=true，静默结束用 end_session。"
         )
         if self.settings.mode == "prepare_only":
             return capture + "当前在「为你」静默准备材料，不主动交接。"

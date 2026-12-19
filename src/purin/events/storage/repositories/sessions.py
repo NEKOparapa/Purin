@@ -562,9 +562,7 @@ class SessionStore:
             job = self._leader(run_id)
             self._settle_tool(run_id, result)
             if replies:
-                target = self._store.get_event(job.event_id).reply_device_id
-                for text in replies:
-                    self._append_output(job, target, text, is_final=False)
+                self._append_replies(job, replies, final=False)
             outstanding = self._store._connection.execute(
                 "SELECT 1 FROM tool_batch_calls WHERE run_id=? AND state!='settled' LIMIT 1",
                 (run_id,),
@@ -587,17 +585,29 @@ class SessionStore:
         if updated.rowcount != 1:
             raise EventError("Tool result does not match a pending call")
 
+    def _append_replies(self, job: JobRecord, replies: tuple[str, ...], *, final: bool) -> None:
+        target = self._store.get_event(job.event_id).reply_device_id
+        for index, text in enumerate(replies):
+            self._append_output(job, target, text, is_final=final and index == len(replies) - 1)
+
     def end_session(
-        self, run_id: str, results: tuple[ToolResultMessage, ...], *, owner_id: str
+        self,
+        run_id: str,
+        results: tuple[ToolResultMessage, ...],
+        replies: tuple[str, ...] = (),
+        *,
+        owner_id: str,
     ) -> None:
-        # 成功回执、剩余调用的跳过记录和任务完成状态一起提交。未接纳的输入仍然排队。
+        # 回复、成功回执、剩余调用的跳过记录和任务完成状态一起提交。未接纳的输入仍然排队。
         with self._store._transaction():
             self._require_scheduler(owner_id)
-            self._leader(run_id)
+            job = self._leader(run_id)
             for result in results:
                 self._settle_tool(run_id, result)
             self._close_tool_batch(run_id)
-            self._complete_run(run_id,silent=True)
+            if replies:
+                self._append_replies(job, replies, final=True)
+            self._complete_run(run_id, silent=not replies)
 
     def _close_tool_batch(self, run_id: str) -> bool:
         batch = self._store._connection.execute(

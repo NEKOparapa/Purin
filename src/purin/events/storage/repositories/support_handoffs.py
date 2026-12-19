@@ -277,7 +277,7 @@ class Handoffs:
             "device_statuses",
         }:
             return True
-        if name in {"quick_reply", "device_notify", "schedule_write"}:
+        if name in {"user_message", "device_notify", "schedule_write"}:
             return any(self.contact_allowed(h) for h in self.selected(run))
         return False
 

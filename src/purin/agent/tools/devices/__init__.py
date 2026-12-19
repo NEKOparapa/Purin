@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from purin.agent import Tool
-from purin.agent.tools.devices.ask import user_ask_tool
 from purin.agent.tools.devices.messaging import DeviceNotifier, device_notify_tool
 from purin.agent.tools.devices.statuses import device_statuses_tool
 from purin.events.integrations.devices import notification_devices
@@ -46,7 +45,6 @@ def create_user_device_tools(
     store: "SQLiteStore",
     conversation: str,
     devices: DeviceToolBindings,
-    reply_device_id: Callable[[], str | None],
     *,
     notifier: DeviceNotifier | None,
 ) -> tuple[Tool[Any], ...]:
@@ -60,5 +58,4 @@ def create_user_device_tools(
     return (
         statuses,
         device_notify_tool(notifier),
-        user_ask_tool(store, user, conversation, reply_device_id),
     )

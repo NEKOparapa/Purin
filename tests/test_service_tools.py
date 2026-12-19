@@ -41,7 +41,10 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
             )
             dynamic = {t.name for t in service.preview_dynamic_subagent_tools("local")}
             assert {"read", "memory_read", "perception_read"} <= dynamic
-            assert not {"device_notify", "user_ask", "ConnectorList", "Mcp"} & dynamic
+            assert (
+                not {"device_notify", "user_message", "end_session", "ConnectorList", "Mcp"}
+                & dynamic
+            )
 
             async with service:
                 http = service.http
@@ -53,13 +56,18 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                 inbox = {"user_inbox_write", "user_inbox_read", "user_inbox_edit"}
                 assert inbox <= main.keys()
                 assert not inbox & dynamic
-                assert {"device_notify", "user_ask", "schedule_write"} <= main.keys()
-                assert "device_messaging" not in main
+                assert {
+                    "device_notify",
+                    "user_message",
+                    "end_session",
+                    "schedule_write",
+                } <= main.keys()
+                assert not {"device_messaging", "user_ask", "quick_reply"} & main.keys()
                 connectors = [main["ConnectorList"]]
                 for worker in (scheduler.memory_worker, scheduler.perception_worker):
                     assert worker is not None and worker.tool_factory is not None
                     tools = {t.name: t for t in worker.tool_factory("local", "room")}
-                    assert not {"device_notify", "user_ask"} & tools.keys()
+                    assert not {"device_notify", "user_message", "end_session"} & tools.keys()
                     with pytest.raises(ValueError):
                         tools["schedule_write"].parameters.model_validate(
                             dict(

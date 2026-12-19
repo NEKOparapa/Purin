@@ -74,7 +74,6 @@ class _SharedTools:
                         self.store,
                         conversation,
                         self.devices,
-                        reply_device_id,
                         notifier=notifier,
                     )
                 )
@@ -130,7 +129,10 @@ def create_conversation_tools(
         *shared.account(holidays),
         *shared.scoped(conversation_id, reply_device_id, background=False),
         *web_tools,
-        *conversation_reply_tools(), *memory_tools, *background_tools,
+        *conversation_reply_tools(
+            store, conversation_id if devices is not None else None, reply_device_id
+        ),
+        *memory_tools, *background_tools,
     )
 
 

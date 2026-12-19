@@ -60,14 +60,28 @@
 
 运行需要账号已有会话。新实例先在「设备绑定」配对。没有明确的回复目标时，普通会话输出不能保证推送到设备。独立联系优先使用该会话最近的回复目标，只有一个有效 HTTP 绑定时可以使用它。主 Agent 也可检查设备能力后安排通知。
 
-## 日程、即时通知与提问
+## 会话消息、日程与设备通知
 
 | 用户意图 | 工具与参数 | 执行结果 |
 |---|---|---|
 | 明早九点检查项目进度 | `schedule_write`，`action="notify_agent"`，填写 `title`、`trigger_at` 和任务说明 `content` | 到点唤醒主 Agent。主会话省略 `action` 时默认使用此方式 |
 | 明早九点提醒我开会 | `schedule_write`，`action="notify_device"`，填写 `title`、`trigger_at`、`targets` 和 `content` 或 `attachments` | 到点直接投递到设备收件箱，投递结果回到发起方 |
 | 现在把资料发到手机 | `device_notify`，填写 `title`、`targets` 和 `body` 或 `attachments` | 立即写入指定设备的收件箱，无需新建日程。`sent` 表示已写入，设备接收和用户已读另行记录 |
-| 请我选一个时间 | `user_ask`，填写 `title` 和 `question`，可附 `options`、`multi_select` 和 `allow_custom` | 向本会话各设备发出提问，立即返回提问 ID。任一设备回答或忽略后，结果回到提问方 |
+| 先说一声再继续处理 | `user_message`，`action="reply"`，填写 `messages` | 向当前回复目标按顺序发送一条或多条聊天消息，每条单独显示 |
+| 请我选一个时间 | `user_message`，`action="ask"`，填写 `title` 和 `question`，可附 `options`、`multi_select` 和 `allow_custom` | 向本会话各设备发出提问，立即返回提问 ID。任一设备回答或忽略后，结果回到提问方 |
+| 处理完后台通知后静默结束 | `end_session`，无参数 | 结束本轮，保留历史，不再发送消息 |
+
+主 Agent 调用 `user_message` 后默认继续工作。只需发出最后一条回复或等待用户回答时，设置 `end_turn=true`。成功后跳过同批后续工具调用，直接结束本轮。参数无效或提问失败时，Agent 仍可修正。已经发出的提问会保留，用户回答或忽略后会触发新的处理。
+
+```json
+{
+  "action": "ask",
+  "title": "安排练习",
+  "question": "哪天方便做练习？",
+  "options": ["周六", "周日"],
+  "end_turn": true
+}
+```
 
 日程使用带时区的 ISO 8601 时间，例如 `2026-12-21T09:00:00+08:00`。两种设备通知都从 `device_statuses` 选择 `can_notify=true` 的目标，可设置过期时间 `expires_at`。定时通知的过期时间须晚于 `trigger_at`。
 
@@ -84,8 +98,8 @@
 
 ## 权限与交接
 
-- 支援 Agent 可查询日程、创建 `notify_device` 提醒、发送即时通知和提问。它不能编辑日程或用 `notify_agent` 唤醒主会话。需要主 Agent 处理时用 `support_handoff` 交接。`when_idle` 可以唤醒空闲主会话，`piggyback` 等下一次合适的运行。两种策略都允许主 Agent 跳过。
-- 仅由支援交接唤醒的主会话需要先选用交接，再按联系限制回复、立即通知或安排设备提醒。该轮不能新建唤醒主 Agent 的日程或用 `user_ask` 提问。
+- 支援 Agent 可查询日程、创建 `notify_device` 提醒和发送即时通知。它的 `user_message` 只提供 `ask`，没有 `end_turn` 参数，也不提供 `end_session`。需要主 Agent 处理时用 `support_handoff` 交接。`when_idle` 可以唤醒空闲主会话，`piggyback` 等下一次合适的运行。两种策略都允许主 Agent 跳过。
+- 仅由支援交接唤醒的主会话需要先选用交接，再按联系限制使用 `user_message` 的 `reply`、立即通知或安排设备提醒。该轮不能发起 `ask` 或新建唤醒主 Agent 的日程。
 - `allow_perception` 允许结构化阅读进度和应用变化信号。`allow_location` 另行授权到达与离开信号。规则没有坐标或窗口正文。由于自由文本可能包含地点信息，读取完整共享黑板和每日感知笔记还要求位置授权。多会话账号仅使用账号角色和画像、当前会话的对话、日程与支援记录，不开放通用笔记工具或跨会话策略写入。
 - `allow_web` 默认开启，同时受全局 `tools.web` 设置限制。开启后，检索请求会离开本机。可按需关闭。
 - 支援 Agent 可生成 Markdown、TXT、CSV 和 JSON 文本，每个最多 64 KiB，每次交接最多 4 个。不可变快照存放在 SQLite 中。通知只含清单、摘要和引用。按账号、会话、事项、交接及文件核验，过期、撤销或哈希不符时拒绝读取。用户明确索取的文件可以在后续会话回合中发送。
