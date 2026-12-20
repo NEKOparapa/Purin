@@ -19,12 +19,8 @@ _MEMORY_HEADER = (
 )
 
 _MEMORY_GUIDELINES = (
-    "需要细节时调用 memory_read；改已有文件用 memory_edit，新建或重写用 memory_write。"
-    "只有用户当前明确要求时才调整 agent-character。"
-    "稳定高频事实放 about-user，人物、项目及历史资料放 note；"
-    "旧资料不能覆盖较新的现状。不保存密码、验证码、令牌或银行卡号。"
-    "Frontmatter 的 updated_at 与索引均由程序自动维护。\n"
-    "临时状态可按行标注 [expires_at: YYYY-MM-DD]；过期行不会进入常驻上下文。"
+    "需要细节时用 memory_read 查阅用户画像或笔记。长期记忆由记忆 Agent 整理。"
+    "以用户最新说明为准，勿将旧记录当作现状。"
 )
 
 

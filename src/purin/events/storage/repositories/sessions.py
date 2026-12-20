@@ -8,7 +8,7 @@ from itertools import batched, chain, groupby
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from purin.agent.context.types import ContextCheckpoint, HistoryPrefix, history_digest
+from purin.agent.context.types import ContextCheckpoint, HistoryPrefix, SummaryTrace, history_digest
 from purin.agent.core.types import (
     AssistantMessage,
     Message,
@@ -351,8 +351,6 @@ class SessionStore:
                 (job.conversation_id, job_id),
             )
             if not already_applied and not defer_input:
-                if self._store.support.users and job.layer == "notification":
-                    self._store.support.handoffs.admit(job_id, job_id)
                 initial = self.input_message(self._store.get_event(row["event_id"]))
                 self._store._connection.execute(
                     "UPDATE dispatch_jobs SET input_run_id=job_id,input_index=0,messages=? "
@@ -455,15 +453,6 @@ class SessionStore:
             prefix = list(messages)
             inputs: list[SessionInput] = []
             for _, job_id, item in sorted(selected, key=lambda item: item[0]):
-                if item.event.type == "support.handoff" and not self._store.support.handoffs.admit(
-                    job_id, run_id
-                ):
-                    if job_id == run_id:
-                        raise EventError("Expired support handoff")
-                    self._store._connection.execute(
-                        "UPDATE dispatch_jobs SET status='expired' WHERE job_id=?", (job_id,)
-                    )
-                    continue
                 same_target = item.shares_target(target)
                 self._store._connection.execute(
                     "UPDATE dispatch_jobs SET input_run_id=?,input_index=?,run_id=?,status=?,"
@@ -607,7 +596,7 @@ class SessionStore:
             self._close_tool_batch(run_id)
             if replies:
                 self._append_replies(job, replies, final=True)
-            self._complete_run(run_id, silent=not replies)
+            self._complete_run(run_id)
 
     def _close_tool_batch(self, run_id: str) -> bool:
         batch = self._store._connection.execute(
@@ -657,8 +646,8 @@ class SessionStore:
         self._complete_run(job.job_id)
         self._append_output(job, reply_device_id, response, is_final=True)
 
-    def _complete_run(self, run_id: str, *, silent:bool=False) -> None:
-        self._store.support.completed(run_id,silent=silent)
+    def _complete_run(self, run_id: str) -> None:
+        self._store.support.completed(run_id)
         self._store._connection.execute(
             "UPDATE dispatch_jobs SET status='completed',error=NULL WHERE run_id=?",
             (run_id,),
@@ -679,7 +668,7 @@ class SessionStore:
             layer=job.layer,
             text=response,
         )
-        if response and not self._store.support.handoffs.output(job.job_id, output.output_id):
+        if response and not self._store.schedules.allow_contact(job.job_id, reserve=True):
             return
         self._store._connection.execute(
             "INSERT INTO outputs(output_id,event_id,job_id,user_id,conversation_id,device_id,"
@@ -764,7 +753,6 @@ class SessionStore:
             self._write_prefix(
                 run_id, (*prefix, self.input_message(self._store.get_event(row["event_id"])))
             )
-        self._store.support.completed(run_id, failed=True)
         if not interrupted and error.startswith("ContextLimitError:"):
             job = self.get_job(run_id)
             read = self.load_model_read_count(job.conversation_id, job.user_id)
@@ -915,6 +903,33 @@ class SessionStore:
                 "prefix_digest='',compactions=0 WHERE conversation_id=? AND prefix_digest=?",
                 (conversation_id, digest),
             )
+
+    def record_summary(
+        self, run_id: str, position: int, trace: SummaryTrace, *, owner_id: str
+    ) -> None:
+        """Keep diagnostics out of model history. Only one summary runs at a time per job."""
+        with self._store._transaction():
+            self._require_scheduler(owner_id)
+            self._leader(run_id)
+            db = self._store._connection
+            if trace.status == "running":
+                marker = {
+                    "position": position,
+                    "at": timestamp_text(self._store.now_utc()),
+                    "detail": asdict(trace),
+                }
+                db.execute(
+                    "UPDATE session_history SET summaries=json_insert(summaries,'$[#]',json(?)) "
+                    "WHERE run_id=?",
+                    (encode_json(marker), run_id),
+                )
+            else:
+                db.execute(
+                    "UPDATE session_history SET summaries=json_set(summaries,'$[#-1].detail',"
+                    "json(?)) WHERE run_id=? AND "
+                    "json_extract(summaries,'$[#-1].detail.status')='running'",
+                    (encode_json(asdict(trace)), run_id),
+                )
 
     def record_model_read(
         self,

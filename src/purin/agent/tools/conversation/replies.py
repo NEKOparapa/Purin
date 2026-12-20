@@ -109,8 +109,8 @@ def user_message_tool(
             return context.error("当前运行不能发起提问")
         if not context.run_id:
             return context.error("提问需要已登记的 Agent 运行")
-        if store.support.handoffs.pure(context.run_id):
-            return context.error("仅由支援交接唤醒时不能发起异步提问")
+        if store.schedules.support_only(context.run_id):
+            return context.error("仅由支援日程唤醒时不能发起异步提问")
         assert args.title is not None and args.question is not None
         try:
             item = store.questions.create(
@@ -136,7 +136,7 @@ def user_message_tool(
                     "options": item.options,
                     "multi_select": item.multi_select,
                     "allow_custom": item.allow_custom,
-                    "message": "提问已发至本会话各设备，用户回答或忽略后会自动通知你。",
+                    "message": "提问已发至本会话各设备，用户的回答将直接作为聊天消息发来。",
                 },
                 ensure_ascii=False,
             ),
@@ -146,8 +146,8 @@ def user_message_tool(
     request: type[UserMessageRequest | ReplyOnlyRequest | AskOnlyRequest]
     reply = "reply 用 messages 立即向当前回复目标逐条发言，后续答复无需重复。"
     ask = (
-        "ask 用 title 和 question 向本会话各设备异步提问，可提供选项。"
-        "立即返回提问 ID，用户回答或忽略后会自动通知你。"
+        "ask 用 title 和 question 向各设备发出临时卡片，可提供选项。不要再把同一问题发到聊天。"
+        "立即返回提问 ID，用户的回答将直接作为聊天消息发来。"
     )
     if ask_only:
         request = AskOnlyRequest
@@ -157,7 +157,7 @@ def user_message_tool(
         description = reply
     else:
         request = UserMessageRequest
-        description = reply + ask
+        description = reply + ask + "需要等待回答时设 end_turn=true。"
     if not ask_only:
         description += "默认继续工作。设 end_turn=true 时，成功后跳过剩余工具并结束本轮。"
     return Tool("user_message", description, request, execute)

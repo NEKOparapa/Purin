@@ -23,7 +23,11 @@ const controls: Record<
     options?: Record<string, string>
   }
 > = {
-  chat: agentControls,
+  chat: {
+    ...agentControls,
+    placeholder: '搜索消息、摘要、工具或回执',
+    options: { ...agentControls.options, summary: '上下文摘要' },
+  },
   perceptionagent: agentControls,
   memoryagent: agentControls,
   supportagent: agentControls,
@@ -49,7 +53,8 @@ function matches(item: HistoryItem, term: string) {
     item.source,
     item.role,
     item.tool_name,
-    item.is_error ? '工具执行失败' : undefined,
+    item.summary?.error,
+    item.is_error ? (item.summary ? '摘要生成失败' : '工具执行失败') : undefined,
     item.raw && JSON.stringify(item.raw),
     item.salience && `+${item.salience.points} 分`,
     run && `运行 #${run.id}`,
@@ -99,7 +104,7 @@ function PageActions({
 }
 
 export function HistoryList({ view, label }: { view: HistoryView; label: string }) {
-  const { page, read, pendingCount, revealNew } = useHistoryPages(view)
+  const { page, read, currentSummary, pendingCount, revealNew } = useHistoryPages(view)
   const linear = view !== 'perception'
   const [order, setOrder] = useHistoryOrder(linear ? 'asc' : 'desc')
   const [query, setQuery] = useState('')
@@ -155,6 +160,12 @@ export function HistoryList({ view, label }: { view: HistoryView; label: string 
           </select>
         )}
       </HistoryToolbar>
+      {view === 'chat' && currentSummary && !filtered && (
+        <details className="log-current-summary">
+          <summary>当前摘要 <span>已压缩 {currentSummary.compactions} 次 · 覆盖前 {currentSummary.covered} 条消息</span></summary>
+          <p className="log-text">{currentSummary.text}</p>
+        </details>
+      )}
       {order === 'asc' && pagination}
       {timeline ? (
         <RunTimeline

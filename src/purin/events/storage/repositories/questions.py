@@ -193,7 +193,7 @@ class QuestionStore:
                 return _record(existing)
 
             self._store._register_device(_origin(user_id))
-            now = self._store.now_utc().timestamp()
+            now = self._store.now_utc()
             row = self._db.execute(
                 "INSERT INTO user_questions(id,user_id,conversation_id,run_id,call_id,"
                 "reply_device_id,title,question,options,multi_select,allow_custom,status,"
@@ -210,7 +210,7 @@ class QuestionStore:
                     options_json,
                     int(effective_multi),
                     int(bool(allow_custom)),
-                    now,
+                    now.timestamp(),
                 ),
             ).fetchone()
             return _record(row)
@@ -315,8 +315,27 @@ class QuestionStore:
                 "WHERE seq=? RETURNING *",
                 (now.timestamp(), device_id, selected_json, clean_text, row["seq"]),
             ).fetchone()
-            text = _format_answer_text(updated, clean_selected, clean_text, device_id)
-            notify_main = self._deliver_resolution(updated, now, "answered", text)
+            if self._store.agent_runs.tool_origin(user_id, row["run_id"]) is None:
+                # One user turn, committed together with the card. A replay exits above.
+                answer = "\n".join(filter(None, ("、".join(clean_selected), clean_text)))
+                event = EventInput(
+                    device_id=device_id,
+                    reply_device_id=device_id,
+                    conversation_id=conversation_id,
+                    layer="conversation",
+                    type="user.message",
+                    source_id="user_message",
+                    producer_event_id=f"{id}:answered",
+                    correlation_id=id,
+                    occurred_at=now,
+                    payload={"text": answer},
+                )
+                self._store._check_event_size(event)
+                notify_main = not self._store._append_event(event).duplicate
+            else:
+                # Older background requests still belong to the worker that issued them.
+                text = _format_answer_text(updated, clean_selected, clean_text, device_id)
+                notify_main = self._deliver_resolution(updated, now, "answered", text)
         if notify_main and on_main_notification is not None:
             on_main_notification()
         return _record(updated)

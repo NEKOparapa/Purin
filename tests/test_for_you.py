@@ -51,18 +51,6 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
             r = store.support
             r.configure(SupportAgentSettings(enabled=True, mode="prepare_only"), {"u"})
             end = now.timestamp() + 3600
-            r.db.execute(
-                """INSERT INTO support_focus VALUES(
-                    'f','u','chat',1,'Learn','study','book','private','[]','Practice',
-                    'Finish','active',NULL,NULL,?,?)""",
-                (end, r.now()),
-            )
-            r.db.execute(
-                "INSERT INTO support_artifacts VALUES"
-                "('a','u','chat','f','quiz.md','text/markdown',?,?,?)",
-                (sha256(b"abc").hexdigest(), b"abc", end),
-            )
-            r.action("u", "chat", "f", "batch", "prepare", "Quiz", key="a")
 
             def auth(device: str) -> dict[str, str]:
                 return {"X-Device-ID": device, "Authorization": "Bearer " + device + "-token"}
@@ -95,7 +83,7 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
                         expires_at=end,
                     )
                     store.for_you.publish_followup(
-                        "u", "chat", "f", title="Reading", next_step="Chapter 1", expires_at=end
+                        "u", "chat", title="Reading", next_step="Chapter 1", expires_at=end
                     )
                 details = f"{url}/materials/{mid}/"
                 assert (await client.post(details + "read", headers=other)).status == 404
@@ -107,6 +95,7 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
                 assert entry == {
                     "id": entry["id"],
                     "goal": "Reading",
+                    "standalone": True,
                     "next_step": "Chapter 1",
                     "version": 1,
                     "status": "active",
@@ -143,14 +132,14 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
                 focus = f"{url}/focuses/{entry['id']}/"
                 assert (await client.post(focus + "1/pause", headers=other)).status == 404
                 assert (await client.post(focus + "1/pause", headers=board)).status == 200
-                assert not r.available(r.focus("u", "chat", "f"))
+                assert store.for_you.entry("u", "chat", entry["id"])["status"] == "paused"
                 assert (await client.post(focus + "1/resume", headers=desktop)).status == 409
                 assert (await client.post(focus + "2/resume", headers=desktop)).status == 200
                 r.configure(SupportAgentSettings(enabled=False), set())
                 disabled = await (await client.get(url, headers=phone)).json()
-                assert not disabled["enabled"] and disabled["materials"][0]["id"] == mid
+                assert disabled["enabled"] and disabled["materials"][0]["id"] == mid
                 assert (await client.post(details + "read", headers=phone)).status == 200
-                assert (await client.post(focus + "3/pause", headers=phone)).status == 404
+                assert (await client.post(focus + "3/pause", headers=phone)).status == 200
                 assert not r.rows("SELECT * FROM user_notifications")
                 nid = store.notifications.send_user_notification(
                     user_id="u",
@@ -178,6 +167,19 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
                 assert (await client.post(card + "confirm", headers=other)).status == 404
                 assert (await client.post(card + "snooze30", headers=phone)).status == 409
                 assert (await client.post(card + "confirm", headers=desktop)).status == 200
+                path = "/v1/notifications"
+                shared = await (await client.get(path, headers=phone)).json()
+                assert len(shared["items"]) == 1 and shared["items"][0]["confirmed"]
+                assert shared["items"][0]["received_at"] is None
+                for flag in ("pending", "unread"):
+                    assert not (
+                        await (await client.get(path + "?" + flag + "=1", headers=phone)).json()
+                    )["items"]
+                assert (await client.post(card + "snooze10", headers=phone)).status == 409
+                assert (await client.post(card + "confirm", headers=phone)).status == 200
+                assert (await client.post(card + "undo", headers=phone)).status == 200
+                shared = await (await client.get(path, headers=desktop)).json()
+                assert not shared["items"][0]["confirmed"]
                 assert (await client.post(card + "snooze10", headers=phone)).status == 200
                 assert (await client.post(card + "undo", headers=phone)).status == 200
                 assert not r.rows("SELECT * FROM schedules")
@@ -189,7 +191,6 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
                 store.schedules.dispatch_due_schedules(
                     notification_targets=lambda *_: ("phone", "desktop")
                 )
-                path = "/v1/notifications"
                 page = await (await client.get(path, headers=phone)).json()
                 assert (
                     len(page["items"]) == 2
@@ -197,7 +198,13 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
                     and page["items"][0]["attachments"][0]["name"] == "note.txt"
                 )
                 page = await (await client.get(path, headers=desktop)).json()
-                assert len(page["items"]) == 1 and page["items"][0]["confirmed"]
+                assert len(page["items"]) == 2
+                assert page["items"][0]["targets"] == ["phone"]
+                assert not page["items"][0]["attachments"]
+                assert not page["items"][1]["reminded"]
+                assert not (await (await client.get(path + "?pending=1", headers=desktop)).json())[
+                    "items"
+                ]
                 # A reminder authored before the upgrade must skip the board at dispatch.
                 store.schedules.schedule_notification(
                     user_id="u",
@@ -224,12 +231,146 @@ def test_for_you_and_reminders(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_chat_cards_share_confirmation_without_retargeting_alerts(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        now = datetime(2026, 12, 20, 9, tzinfo=UTC)
+        with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+            bindings: list[tuple[str, str, str, HTTPDeviceType]] = [
+                ("pc", "u", "chat", "desktop"),
+                ("phone", "u", "chat", "mobile"),
+                ("other", "u", "other", "mobile"),
+                ("stranger", "v", "elsewhere", "mobile"),
+            ]
+            settings = HTTPSettings(
+                enabled=True,
+                devices=[
+                    HTTPDeviceSettings(
+                        device_id=d,
+                        user_id=u,
+                        conversation_id=c,
+                        device_type=kind,
+                        token=SecretStr(d + "-token"),
+                    )
+                    for d, u, c, kind in bindings
+                ],
+            )
+            interface = HTTPInterface(settings, EventGateway(store), base_dir=tmp_path)
+            nid = store.notifications.send_user_notification(
+                user_id="u",
+                conversation_id="chat",
+                targets=("pc",),
+                title="Wake up",
+                body="Breakfast",
+                expires_at=None,
+                files=[FileSnapshot("note.txt", "text/plain", b"hello")],
+                request_key="one",
+                fingerprint="one",
+            )
+            url = "/v1/notifications"
+
+            def headers(device: str) -> dict[str, str]:
+                return {"X-Device-ID": device, "Authorization": "Bearer " + device + "-token"}
+
+            async with TestClient(TestServer(interface.create_app())) as client:
+
+                async def listing(device: str, query: str = "") -> list[dict]:
+                    resp = await client.get(url + query, headers=headers(device))
+                    assert resp.status == 200
+                    return (await resp.json())["items"]
+
+                async def act(device: str, action: str, expected: int = 200) -> dict:
+                    resp = await client.post(f"{url}/{nid}/{action}", headers=headers(device))
+                    assert resp.status == expected
+                    return await resp.json()
+
+                for device in ("other", "stranger"):
+                    assert not await listing(device)
+                    await act(device, "confirm", 404)
+                    await act(device, "undo", 404)
+                (pc,) = await listing("pc", "?pending=1")
+                (mobile,) = await listing("phone")
+                assert mobile["id"] == pc["id"] == nid
+                assert mobile["in_inbox"] and not mobile["attachments"]
+                assert not await listing("phone", "?pending=1")
+                await act("phone", "received", 404)
+                assert (await act("pc", "confirm"))["confirmed"]
+                assert (await listing("phone"))[0]["confirmed"]
+                assert not (await act("phone", "undo"))["confirmed"]
+                assert not (await listing("pc"))[0]["confirmed"]
+                assert (await act("phone", "confirm"))["received_at"] is None
+                assert (await listing("pc"))[0]["confirmed"]
+                assert not await listing("phone", "?pending=1")
+                assert not await listing("pc", "?pending=1")
+                assert (await listing("pc"))[0]["targets"] == ["pc"]
+                file = f"{url}/{nid}/files/" + pc["attachments"][0]["id"]
+                assert (await client.get(file, headers=headers("phone"))).status == 404
+                assert (await client.get(file, headers=headers("pc"))).status == 200
+                schedule = (
+                    "/v1/schedule?include_notifications=1&start=2026-12-20T00:00:00Z"
+                    "&end=2026-12-21T00:00:00Z"
+                )
+                page = await (await client.get(schedule, headers=headers("phone"))).json()
+                (entry,) = page["items"]
+                assert entry["notification"]["confirmed"]
+                assert not (await act("pc", "undo"))["confirmed"]
+                assert not (await listing("phone"))[0]["confirmed"]
+
+    asyncio.run(scenario())
+
+
+def test_v63_confirmed_card_is_shared_without_replaying_alerts(tmp_path: Path) -> None:
+    from purin.events.core import Device
+
+    path = tmp_path / "v63"
+    with SQLiteStore(path) as store:
+        store.register_conversation("chat", "u")
+        for device in ("pc", "phone"):
+            store.register_device(
+                Device(device_id=device, user_id="u", allowed_layers=("conversation",))
+            )
+        scope = dict(user_id="u", conversation_id="chat")
+        nid = store.notifications.send_user_notification(
+            **scope,
+            targets=("pc",),
+            title="A",
+            body="B",
+            expires_at=None,
+            files=[],
+            request_key="one",
+            fingerprint="one",
+        )
+        store.notifications.card_action(
+            **scope, device_id="pc", notification_id=nid, action="confirm"
+        )
+        store._connection.executescript("""
+            DROP INDEX notification_confirmations;
+            DROP INDEX notification_chat;
+            ALTER TABLE notification_deliveries DROP COLUMN is_target;
+            PRAGMA user_version=63;
+        """)
+
+    with SQLiteStore(path) as store:
+        assert not store._connection.execute("PRAGMA foreign_key_check").fetchall()
+        for device in ("pc", "phone"):
+            cards, _ = store.notifications.list_user_notifications(**scope, device_id=device)
+            assert len(cards) == 1 and cards[0]["confirmed"]
+            assert cards[0]["targets"] == ["pc"]
+            assert not store.notifications.list_user_notifications(
+                **scope, device_id=device, pending_only=True
+            )[0]
+        store.notifications.card_action(
+            **scope, device_id="phone", notification_id=nid, action="undo"
+        )
+        cards, _ = store.notifications.list_user_notifications(**scope, device_id="pc")
+        assert not cards[0]["confirmed"]
+
+
 def test_v60_migrates_only_delivered_materials(tmp_path: Path) -> None:
     now = datetime(2026, 12, 16, 10, tzinfo=UTC)
     path = tmp_path / "legacy"
     storage = Path(__file__).parents[1] / "src/purin/events/storage"
     with sqlite3.connect(path) as db:
-        for filename in ("schema.sql", "support.sql", "client_state.sql"):
+        for filename in ("schema.sql", "legacy_support.sql", "client_state.sql"):
             db.executescript((storage / filename).read_text(encoding="utf-8"))
         db.executescript("""
             PRAGMA user_version=60;
@@ -273,9 +414,8 @@ def test_v60_migrates_only_delivered_materials(tmp_path: Path) -> None:
             ("unread", False, False),
         ]
         assert not store._connection.execute("PRAGMA foreign_key_check").fetchall()
-        store._connection.execute("DELETE FROM support_artifacts")
-        store._connection.execute("DELETE FROM support_actions")
-        store._connection.execute("DELETE FROM support_focus")
+        assert not store._connection.execute("PRAGMA table_info(support_artifacts)").fetchall()
+        assert not store._connection.execute("PRAGMA table_info(support_focus)").fetchall()
         assert inbox.overview("u", "chat") == data
         assert inbox.material("u", "chat", "read", "read") == {"content": "news"}
         with pytest.raises(LookupError):

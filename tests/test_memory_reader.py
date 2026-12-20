@@ -4,7 +4,7 @@ from pathlib import Path
 from aiohttp.test_utils import TestClient, TestServer
 from bs4 import BeautifulSoup
 
-from purin.config.models import HTTPAdminSettings, HTTPSettings
+from purin.config.models import HTTPAdminSettings, HTTPSettings, SupportAgentSettings
 from purin.events.ingress.gateway import EventGateway
 from purin.events.storage.sqlite import SQLiteStore
 from purin.interfaces.admin.memory_reader import read_document
@@ -46,8 +46,21 @@ def test_memory_directory_and_direct_links(tmp_path: Path) -> None:
                 html = BeautifulSoup(await page.text(), "html.parser")
                 labels = [s.get_text(strip=True) for s in html.select("#memory-directory summary")]
                 assert labels == ["角色", "用户档案", "共享黑板", "笔记", "日志"]
-                assert "暂无记忆文件" in html.select_one("#memory-preview").get_text()
+                empty = html.select_one("#memory-preview")
+                assert empty is not None and "暂无记忆文件" in empty.get_text()
 
+            store.support.configure(SupportAgentSettings(enabled=True), {"local"})
+            vault.initialize_support_plan()
+            vault.resolve("support/focus.md").write_text("旧关注项", encoding="utf-8")
+            async with client.get("/admin/memory?path=support/plan.md", headers=headers) as page:
+                assert page.status == 200
+                html = BeautifulSoup(await page.text(), "html.parser")
+                labels = [s.get_text(strip=True) for s in html.select("#memory-directory summary")]
+                assert labels == ["角色", "用户档案", "共享黑板", "支援计划", "笔记", "日志"]
+                links = html.select('[data-area="support"] a')
+                assert [link["title"] for link in links] == ["support/plan.md"]
+                assert links[0].get_text(strip=True) == "支援计划"
+                assert "旧关注项" not in html.get_text()
             vault.resolve("agent-character/character.md").write_text("# 角色设定", encoding="utf-8")
             path = vault.resolve(nested)
             path.parent.mkdir(parents=True)
@@ -60,16 +73,18 @@ def test_memory_directory_and_direct_links(tmp_path: Path) -> None:
             async with client.get("/admin/memory", headers=headers) as page:
                 html = BeautifulSoup(await page.text(), "html.parser")
                 link = html.select_one("#memory-directory a[aria-current=page]")
-                assert link.get_text(strip=True) == "协作笔记"
+                assert link is not None and link.get_text(strip=True) == "协作笔记"
                 href = link["href"]
+                assert isinstance(href, str)
             async with client.get(href, headers={**headers, "HX-Request": "true"}) as page:
                 assert page.status == 200
                 html = BeautifulSoup(await page.text(), "html.parser")
                 assert html.find("html") is None
                 reader = html.select_one("#memory-preview")
+                assert reader is not None and reader.code is not None
                 assert reader.code.get_text() == nested
                 assert [h.get_text() for h in reader.find_all(["h1", "h2"])] == ["协作笔记"]
-                assert reader.strong.get_text() == "先说结论"
+                assert reader.strong is not None and reader.strong.get_text() == "先说结论"
                 assert reader.select("script, img") == []
                 assert "<script>reader()</script>" in reader.get_text()
                 assert "协作、评审" in reader.get_text()
@@ -111,7 +126,8 @@ def test_memory_reader_handles_vault_formats(tmp_path: Path) -> None:
         if not item["is_dir"]
     }
     malformed = documents["note/bad.md"]
-    assert malformed["frontmatter"].strip() == "unknown: <raw>"
+    header = malformed["frontmatter"]
+    assert header is not None and header.strip() == "unknown: <raw>"
     assert malformed["document_title"] == "原稿"
     assert "保留正文" in malformed["preview"]
     assert malformed["file_info"] == []

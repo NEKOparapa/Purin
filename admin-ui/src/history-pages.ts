@@ -86,6 +86,7 @@ export function useHistoryPages(view: HistoryView) {
   const initialized = useRef(false)
   const latestTrigger = useRef<number | undefined>(undefined)
   const loaded = useRef<HistoryItem[]>([])
+  const [currentSummary, setCurrentSummary] = useState<HistoryPage['current_summary']>(null)
 
   useEffect(() => {
     loaded.current = page.incoming?.items ?? page.items
@@ -119,7 +120,7 @@ export function useHistoryPages(view: HistoryView) {
               if (pending.current !== token) return
               items.push(...chunk.items)
             }
-            fetched = { items, next_cursor: chunk.next_cursor }
+            fetched = { ...fetched, items, next_cursor: chunk.next_cursor }
           } else if (background && view === 'perception') {
             const prior = loaded.current
             const newTrigger = latestTrigger.current !== fetched.latest_trigger_id
@@ -146,6 +147,7 @@ export function useHistoryPages(view: HistoryView) {
           const items = fetched.items
           if (cursor === null) {
             initialized.current = true
+            if (view === 'chat') setCurrentSummary(fetched.current_summary)
             latestTrigger.current = fetched.latest_trigger_id
           }
           setPage((prior) => {
@@ -256,5 +258,5 @@ export function useHistoryPages(view: HistoryView) {
     )
   }, [])
 
-  return { page, read, pendingCount: page.incoming?.count ?? 0, revealNew }
+  return { page, read, currentSummary, pendingCount: page.incoming?.count ?? 0, revealNew }
 }

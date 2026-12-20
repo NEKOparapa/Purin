@@ -103,8 +103,10 @@ def create_scheduler(
             and (support.model or main_model is None)
         ):
             raise ConfigError("Support agent needs a configured model")
+        for vault in vaults.values():
+            vault.initialize_support_plan()
         support_worker = SupportWorker(
-            gateway.store, vaults, support_model or main_model, gateway.wakeup
+            gateway.store, vaults, support_model or main_model
         )
     return RunScheduler(
         gateway,

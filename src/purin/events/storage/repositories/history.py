@@ -26,6 +26,15 @@ class HistoryStore:
         ).fetchone()
         return int(row[0]) if row is not None else 0
 
+    def current_summary(self, user_id: str, conversation_id: str) -> dict[str, Any] | None:
+        self._store._check_scope(conversation_id, user_id)
+        row = self._store._connection.execute(
+            "SELECT summary AS text,summarized_messages AS covered,compactions "
+            "FROM session_model_state WHERE conversation_id=? AND summarized_messages>0",
+            (conversation_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
     def browse_history(
         self,
         *,

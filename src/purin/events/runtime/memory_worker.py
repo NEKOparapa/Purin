@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from purin.agent import Model, UserMessage
-from purin.agent.tools.perception import create_perception_read_tool
+from purin.agent.tools.event_query import create_event_query_tool
 from purin.events.records.preprocess import aggregate, preprocess
 from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import prepare_background_tools
@@ -63,7 +63,7 @@ class MemoryWorker:
         self._agents = {
             user: MemoryAgentRunner(
                 model, vault, settings,
-                perception_read=create_perception_read_tool(store, user, timezone),
+                event_query=create_event_query_tool(store, user),
             )
             for user, vault in self.vaults.items()
         }

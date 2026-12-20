@@ -40,7 +40,8 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                 config, ModelSet(UnusedModel(), {}), store, base_dir=tmp_path
             )
             dynamic = {t.name for t in service.preview_dynamic_subagent_tools("local")}
-            assert {"read", "memory_read", "perception_read"} <= dynamic
+            assert {"read", "memory_read"} <= dynamic
+            assert not {"perception_read", "event_query"} & dynamic
             assert (
                 not {"device_notify", "user_message", "end_session", "ConnectorList", "Mcp"}
                 & dynamic
@@ -55,6 +56,8 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                 main = {t.name: t for t in service.preview_conversation_tools("local", "room")}
                 inbox = {"user_inbox_write", "user_inbox_read", "user_inbox_edit"}
                 assert inbox <= main.keys()
+                assert {"memory_read", "event_query", "Mcp", "schedule_edit"} <= main.keys()
+                assert not {"memory_write", "memory_edit"} & main.keys()
                 assert not inbox & dynamic
                 assert {
                     "device_notify",
@@ -68,6 +71,20 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                     assert worker is not None and worker.tool_factory is not None
                     tools = {t.name: t for t in worker.tool_factory("local", "room")}
                     assert not {"device_notify", "user_message", "end_session"} & tools.keys()
+                    assert "schedule_read" in tools
+                    assert not inbox & tools.keys()
+                    if worker is scheduler.perception_worker:
+                        assert (
+                            not {"Mcp", "ConnectorList", "schedule_write", "schedule_edit"}
+                            & tools.keys()
+                        )
+                        continue
+                    assert {
+                        "Mcp",
+                        "ConnectorList",
+                        "schedule_write",
+                        "schedule_edit",
+                    } <= tools.keys()
                     with pytest.raises(ValueError):
                         tools["schedule_write"].parameters.model_validate(
                             dict(
@@ -78,7 +95,6 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                                 trigger_at="2026-12-21T09:00:00Z",
                             )
                         )
-                    assert not inbox & tools.keys()
                     connectors.append(tools["ConnectorList"])
 
                 # A new pairing and its later removal must reach already-bound tools.
@@ -93,6 +109,11 @@ def test_device_and_connector_changes_reach_existing_tools(tmp_path: Path) -> No
                     )
                     http.device_capabilities.update(name, ["device_status"])
 
+                perception = scheduler.perception_worker
+                assert perception and perception.tool_factory
+                combined = {t.name for t in perception.tool_factory("local", None)}
+                assert {"schedule_read", "device_statuses"} <= combined
+                assert not {"Mcp", "ConnectorList", "schedule_write", "schedule_edit"} & combined
                 assert scheduler.notification_targets("local", "room") == {"phone"}
                 notify = main["device_notify"]
                 message = notify.parameters.model_validate(

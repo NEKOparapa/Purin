@@ -113,7 +113,9 @@ export function filterTimeline(
         failedRuns.set(row.run.id, record)
     }
     const receipt = tool?.receipt
-    const failed = !!receipt && (receipt.is_error ?? receipt.source.endsWith('（失败）'))
+    const failed = row.summary?.status === 'failed' ||
+      (!!receipt && (receipt.is_error ?? receipt.source.endsWith('（失败）')))
+    if (filter === 'summary' && !row.summary) continue
     if ((filter === 'tools' && !tool) || (filter === 'failed' && !failed)) continue
     if (term) {
       const call = tool?.call
@@ -176,6 +178,23 @@ function MessageText({ text }: { text: string }) {
   )
 }
 
+function SummaryNode({ row }: { row: HistoryItem }) {
+  const summary = row.summary!
+  const status = { running: '生成中', completed: '已生成', failed: '生成失败', cancelled: '已中断' }
+  return <div className="log-summary" data-status={summary.status}>
+    <header>
+      <strong>上下文摘要 · {status[summary.status]}</strong>
+      {summary.covered != null && <small>本次压缩 {summary.added} 条 · 累计覆盖 {summary.covered} 条</small>}
+      {summary.used != null && <small>{summary.used} / {summary.limit} {summary.unit}</small>}
+    </header>
+    {!!summary.retries?.length && <small>
+      超长后重试 {summary.retries.length} 次，超限输出为 {summary.retries.join('、')} {summary.unit}
+    </small>}
+    {summary.error && <p className="log-summary-error">{summary.error}</p>}
+    {row.text && <MessageText text={row.text} />}
+  </div>
+}
+
 function ToolDetails({ tools, failed }: { tools: Tool[]; failed: boolean }) {
   const [expanded, setExpanded] = useState(false)
   const heading = failed ? '工具执行失败' : tools[0].receipt ? '工具回执' : '工具请求'
@@ -208,7 +227,8 @@ function TimelineDay({ day, view, order, open, toggle }: {
   day: Day; view: HistoryView; order: HistoryOrder; open: boolean; toggle: () => void
 }) {
   const nodes = order === 'desc' ? [...day.nodes].reverse() : day.nodes
-  const failed = day.nodes.filter(node => node.failed).length
+  const failed = day.nodes.filter(node => node.failed && node.tools).length
+  const summaryErrors = day.nodes.filter(node => node.failed && node.row.summary).length
   const failedRuns = new Set(day.nodes.filter(node => node.row.run?.status === 'failed').map(node => node.row.run!.id))
   return (
     <section className="log-day">
@@ -217,6 +237,7 @@ function TimelineDay({ day, view, order, open, toggle }: {
         <strong>{day.label}</strong>
         <span>{day.nodes.length} 个节点</span>
         {failed > 0 && <span className="log-day-errors">{failed} 个工具失败</span>}
+        {summaryErrors > 0 && <span className="log-day-errors">{summaryErrors} 次摘要失败</span>}
         {failedRuns.size > 0 && <span className="log-day-errors">{failedRuns.size} 次运行失败</span>}
       </button></h2>
       {open && <ol className="log-nodes" aria-label={day.label + '的时间线'}>
@@ -230,7 +251,7 @@ function TimelineDay({ day, view, order, open, toggle }: {
                 <span className="log-clock"><Clock at={row.occurred_at} /></span>
                 <span className="log-marker" aria-hidden="true" />
                 <div className="log-body">
-                  {tools ? <ToolDetails tools={tools} failed={!!failed} /> : <>
+                  {row.summary ? <SummaryNode row={row} /> : tools ? <ToolDetails tools={tools} failed={!!failed} /> : <>
                     <header><strong>{row.source}</strong></header>
                     {text && <MessageText text={text} />}
                     {row.run && row.role === 'event' && !text && !row.files.length && <small>此次运行尚无消息</small>}

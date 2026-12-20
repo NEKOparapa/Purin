@@ -1,0 +1,152 @@
+{% macro link(tab=view, group=kind, index=1, item='') -%}
+  /admin/dispatch?{{ {'view':tab, 'kind':group}|urlencode }}{% if conversation %}&amp;{{ {'conversation':conversation}|urlencode }}{% endif %}{% if tab == 'calendar' and day %}&amp;{{ {'date':day}|urlencode }}{% endif %}{% if index > 1 %}&amp;p={{ index }}{% endif %}{% if item %}&amp;{{ {'item':item}|urlencode }}{% endif %}
+{%- endmacro %}
+{% macro badge(label, tone='') -%}
+<span class="status {{ tone }}">{{ label }}</span>
+{%- endmacro %}
+{% macro heading(tag, title, note) -%}
+<span class="dispatch-main"><span class="dispatch-title"><small>{{ tag }}</small><strong>{{ title }}</strong></span>
+  {% if note %}<span class="dispatch-note">{{ note }}</span>{% endif %}
+</span>
+{%- endmacro %}
+
+<header class="page-heading dispatch-heading">
+  <h1>调度中心</h1>
+  {% if scopes|length > 1 %}
+  <form method="get" action="/admin/dispatch">
+    <input type="hidden" name="view" value="{{ view }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    {% if day %}<input type="hidden" name="date" value="{{ day }}">{% endif %}
+    <label for="dispatch-room">会话</label>
+    <select id="dispatch-room" name="conversation">
+      {% for u, room in scopes %}<option value="{{ room }}"{% if room == conversation %} selected{% endif %}>{{ u }} · {{ room }}</option>{% endfor %}
+    </select>
+    <button class="button secondary" type="submit">切换</button>
+  </form>
+  {% elif conversation %}<span class="muted">{{ user }} · {{ conversation }}</span>{% endif %}
+</header>
+<section class="card dispatch">
+  {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+  <nav class="record-views" aria-label="调度中心视图">
+    {% for key, label in views.items() %}
+    <a href="{{ link(key, 'materials' if key == 'delivery' else 'all') }}"{% if view == key %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  {% if not conversation %}
+    <p class="empty">暂无会话。创建会话后可在这里查看调度记录。</p>
+  {% elif file %}
+    <article class="dispatch-document">
+      <a href="{{ link(index=number) }}">← 返回{{ filters[kind] }}</a>
+      <h2>{{ file.name }}</h2>
+      <p class="muted">第 {{ file.version }} 版 · {{ '已读' if file.read else '未读' }}{% if file.archived %} · 已归档{% endif %}{% if file.expires_at %} · 到期 {{ local(file.expires_at) }}{% endif %}</p>
+      {% if file.summary %}<p class="dispatch-abstract">{{ file.summary }}</p>{% endif %}
+      {% if file.preview is defined %}
+      <div class="memory-prose reader-body">{{ file.preview }}</div>
+      {% else %}<div class="dispatch-text">{{ file.content }}</div>{% endif %}
+    </article>
+  {% else %}
+    <div class="dispatch-toolbar">
+      <nav aria-label="{{ views[view] }}分类">
+        {% for key, label in filters.items() %}
+        <a href="{{ link(group=key) }}"{% if key == kind %} aria-current="page"{% endif %}>{{ label }}{% if counts %} <span>{{ counts[key] }}</span>{% endif %}</a>
+        {% endfor %}
+      </nav>
+      {% if view == 'calendar' %}
+      <form method="get" action="/admin/dispatch">
+        <input type="hidden" name="conversation" value="{{ conversation }}">
+        <input type="hidden" name="kind" value="{{ kind }}">
+        <input type="date" name="date" value="{{ day }}" aria-label="日程日期">
+        <button class="button secondary" type="submit">按日查看</button>
+        {% if day %}<a href="/admin/dispatch?{{ {'conversation':conversation,'kind':kind}|urlencode }}">全部日期</a>{% endif %}
+      </form>
+      {% endif %}
+    </div>
+    <div class="dispatch-caption muted">
+      {% if view == 'calendar' %}<span>{{ '按时间先后排列' if day else '待触发在前，历史从新到旧' }}</span>
+      {% else %}<span>「为你」· 查看不改变已读状态</span>{% endif %}
+      <span>{{ zone }}</span>
+    </div>
+    {% for row in rows %}
+      {% if view == 'calendar' %}
+      {% set notice = row.action == 'notify_device' %}
+      {% set receiver = '支援 Agent' if row.recipient == 'support' else '主 Agent' %}
+      {% set sender = '支援 Agent' if row.created_by == 'support' else '主 Agent' %}
+      {% set involves_support = row.recipient == 'support' or row.created_by == 'support' %}
+      <details class="dispatch-row">
+        <summary>
+          {% if notice %}{{ heading('通知', row.title, row.repeat if row.daily_time else row.content or ('附件 · ' ~ row.files|join('、') if row.files else '')) }}
+          {% else %}{{ heading('安排', row.title, sender ~ ' → ' ~ receiver ~ ' · ' ~ row.repeat) }}{% endif %}
+          <time datetime="{{ row.trigger_at }}">{{ local(row.trigger_at) }}</time>
+          {% if row.last_result=='retired' %}{{ badge('已停用') }}
+          {% elif row.last_result=='expired' %}{{ badge('已过期') }}
+          {% elif row.paused_by or (not row.triggered_at and involves_support and not support_active) %}{{ badge('已暂停') }}
+          {% elif not row.triggered_at %}{{ badge('待触发','upcoming') }}
+          {% elif row.last_result in ['disabled','stale','outside_window','cooldown'] %}{{ badge('已跳过') }}
+          {% elif not notice %}{{ badge('已触发') }}
+          {% elif row.status == 'failed' %}{{ badge('发送失败','issue') }}
+          {% elif row.confirmed %}{{ badge('已确认','online') }}
+          {% elif row.expires_at and row.expires_at <= now %}{{ badge('已过期') }}
+          {% elif row.status == 'partial' %}{{ badge('部分发送','issue') }}
+          {% else %}{{ badge('已发送','online') }}{% endif %}
+        </summary>
+        <div class="dispatch-detail">
+          {% if row.content %}<p class="dispatch-text">{{ row.content }}</p>{% endif %}
+          <dl>
+            {% if notice %}
+            <dt>通知设备</dt><dd>{{ row.targets|join('、') or '—' }}</dd>
+            {% if row.files %}<dt>附件</dt><dd>{{ row.files|join('、') }}</dd>{% endif %}
+            {% if row.daily_time and not row.triggered_at and row.last_result %}
+            <dt>上次投递</dt><dd>{{ {'sent':'已发送','partial':'部分发送','failed':'发送失败','stale':'错过时间'}.get(row.last_result, row.last_result) }}</dd>
+            {% endif %}
+            {% if row.status == 'partial' %}<dt>发送结果</dt><dd>部分设备发送失败</dd>{% endif %}
+            {% if row.expires_at %}<dt>过期时间</dt><dd>{{ local(row.expires_at) }}</dd>{% endif %}
+            {% else %}
+            <dt>工作安排</dt><dd>{{ sender }} → {{ receiver }}</dd>
+            {% endif %}
+            {% if not notice or row.daily_time %}<dt>执行时间</dt><dd>{{ row.repeat }}{% if not row.triggered_at and not row.paused_by %} · 下次 {{ local(row.trigger_at) }}{% endif %}</dd>{% endif %}
+            {% if row.until_at %}<dt>截止时间</dt><dd>{{ local(row.until_at) }}</dd>{% endif %}
+            {% if row.triggered_at and row.last_result not in ['retired','expired','stale','disabled'] %}<dt>实际触发</dt><dd>{{ local(row.triggered_at) }}</dd>{% endif %}
+            <dt>记录 ID</dt><dd><code>{{ row.id }}</code></dd>
+          </dl>
+          {% if (not notice or row.daily_time) and not row.triggered_at %}
+          <form class="schedule-actions" method="post" action="/admin/dispatch?{{ {'conversation':conversation,'kind':kind,'p':number,'date':day}|urlencode }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="id" value="{{ row.id }}">
+            <input type="hidden" name="revision" value="{{ row.revision }}">
+            <button class="button secondary compact" name="op" value="{{ 'resume' if row.paused_by else 'pause' }}">{{ '恢复' if row.paused_by else '暂停' }}</button>
+            <button class="button secondary compact" name="op" value="retire">停用</button>
+          </form>
+          {% endif %}
+          {% if row.runs %}<h3>最近执行</h3>
+          {% for run in row.runs %}<p class="muted">{{ local(run.created) }} · {{ {'queued':'已交给执行方','observed':'仅观察','stale':'错过时间','disabled':'支援已停用或暂停','expired':'已过期','cooldown':'冷却中','outside_window':'不在执行时段'}.get(run.outcome,run.outcome) }}</p>{% endfor %}
+          {% endif %}
+        </div>
+      </details>
+      {% elif kind == 'focuses' %}
+      <details class="dispatch-row">
+        <summary>
+          {{ heading('事项', row.goal, row.next_step) }}
+          <span class="dispatch-time">第 {{ row.version }} 版</span>
+          {{ badge('跟进中','online') if row.status == 'active' else badge('已暂停') }}
+        </summary>
+        <div class="dispatch-detail"><h3>下一步</h3><p class="dispatch-text">{{ row.next_step }}</p></div>
+      </details>
+      {% else %}
+      <a class="dispatch-row" href="{{ link(index=number,item=row.id) }}">
+        {{ heading('资料', row.name, row.summary) }}
+        <time datetime="{{ row.created_at }}">{{ local(row.created_at) }}</time>
+        {{ badge('已读') if row.read else badge('未读','upcoming') }}
+      </a>
+      {% endif %}
+    {% else %}
+      <p class="empty">{% if number > 1 %}本页暂无记录{% elif kind == 'archived' %}暂无归档资料{% elif kind == 'all' %}暂无安排或通知{% else %}暂无{{ filters[kind] }}{% endif %}</p>
+    {% endfor %}
+    {% if more or number > 1 %}
+    <nav class="dispatch-pages" aria-label="分页">
+      {% if number > 1 %}<a class="button secondary" href="{{ link(index=number-1) }}">上一页</a>{% endif %}
+      <span class="muted">第 {{ number }} 页</span>
+      {% if more %}<a class="button secondary" href="{{ link(index=number+1) }}">下一页</a>{% endif %}
+    </nav>
+    {% endif %}
+  {% endif %}
+</section>

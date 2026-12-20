@@ -6,9 +6,10 @@ from typing import Literal
 type MemoryActor = Literal[
     "main_agent", "memory_agent", "perception_agent", "human_api", "support_agent"
 ]
-AREAS = ("agent-character", "about-user", "blackboard", "note", "log", "support")
+AREAS = ("agent-character", "about-user", "blackboard", "support", "note", "log")
 SNAPSHOT_AREAS = ("agent-character", "about-user", "note", "log")
 SHARED_BLACKBOARD_PATH = "blackboard/shared.md"
+SUPPORT_PLAN_PATH = "support/plan.md"
 MAX_FILE_BYTES = 128 * 1024
 MAX_BLACKBOARD_BYTES = 8 * 1024
 
@@ -37,6 +38,10 @@ def redact(text: str) -> str:
     )
 
 
+def support_document(path: str) -> bool:
+    return path == SUPPORT_PLAN_PATH or (path.startswith("note/") and path.endswith(".md"))
+
+
 def check_write_permission(
     path: str,
     *,
@@ -45,17 +50,10 @@ def check_write_permission(
     action: str,
     allow_character_write: bool,
 ) -> None:
-    del action, allow_character_write
+    del allow_character_write
     if actor == "support_agent":
-        if channel == "support":
-            if not (
-                path in ("support/focus.md", "support/strategy.md")
-                or re.fullmatch(r"support/history/\d{4}-\d{2}-\d{2}(?:-\d+)?\.md", path)
-            ):
-                raise PermissionError("Invalid support publication path")
-            return
-        if path.split("/")[0].casefold() == "support":
-            raise PermissionError("Private support memory")
+        if channel != "support" or action not in {"save", "create"} or not support_document(path):
+            raise PermissionError("支援 Agent 只能写入 support/plan.md 和 note/ 下的 Markdown 笔记")
         return
     if path.split("/")[0].casefold() == "support" and actor != "human_api":
         raise PermissionError("Private support memory")

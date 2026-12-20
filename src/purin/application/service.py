@@ -202,14 +202,17 @@ class ConversationService:
                 self.scheduler.notification_targets = self._devices.notification_targets
                 if support := self.scheduler.support_worker:
                     support.activity = self.agent_activity.observe("support")
-                    support.tool_factory = partial(self._tools.support, self._devices)
-                for role_id, worker in (
-                    ("perception", self.scheduler.perception_worker),
-                    ("memory", self.scheduler.memory_worker),
-                ):
-                    if worker is not None:
-                        worker.activity = self.agent_activity.observe(role_id)
-                        worker.tool_factory = partial(self._tools.background, self._devices)
+                    support.tool_factory = self._tools.support
+                if perception_worker := self.scheduler.perception_worker:
+                    perception_worker.activity = self.agent_activity.observe("perception")
+                    perception_worker.tool_factory = partial(
+                        self._tools.background, self._devices, role="perception"
+                    )
+                if memory_worker := self.scheduler.memory_worker:
+                    memory_worker.activity = self.agent_activity.observe("memory")
+                    memory_worker.tool_factory = partial(
+                        self._tools.background, self._devices, role="memory"
+                    )
                 # 关闭顺序：网络入口、调度器、后台任务；最后由外层关闭模型和数据库。
                 stack.push_async_callback(self._close_backgrounds)
                 await stack.enter_async_context(self.scheduler)

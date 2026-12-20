@@ -12,8 +12,8 @@ from zoneinfo import ZoneInfo
 from purin.agent import Tool
 from purin.agent.core.activity import RequestInput
 from purin.agent.tools import DEFAULT_DYNAMIC_SUBAGENT_PROMPT
+from purin.agent.tools.event_query import create_event_query_tool
 from purin.agent.tools.memory import create_memory_tools
-from purin.agent.tools.perception import create_perception_read_tool
 from purin.agent.tools.support import SupportSession
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
@@ -90,7 +90,7 @@ class AgentArchitecture:
                         "support",
                         "支援 Agent",
                         "support",
-                        "维护关注事项与触发规则，准备材料并交由主会话决定。",
+                        "维护支援计划，通过日程表安排工作、投递资料并向主会话汇报。",
                         True,
                         cfg.events.support_agent.model,
                         SUPPORT_SYSTEM_PROMPT,
@@ -194,15 +194,15 @@ class AgentArchitecture:
             return ()
         row = self.service.gateway.store._connection.execute(
             "SELECT "
-            "(SELECT coalesce(max(updated),0) FROM support_focus),"
-            "(SELECT count(*) FROM support_focus),"
-            "(SELECT coalesce(max(effective_seq),0) FROM support_rules),"
-            "(SELECT count(*) FROM support_rules),"
+            "(SELECT coalesce(max(rowid),0) FROM schedules),"
+            "(SELECT sum(revision) FROM schedules),"
             "(SELECT count(*) FROM support_candidates WHERE state IN ('pending','running')),"
             "(SELECT coalesce(max(seq),0) FROM support_signals),"
-            "(SELECT coalesce(max(seq),0) FROM support_feedback WHERE consumed IS NULL),"
-            "(SELECT count(*) FROM schedules WHERE triggered_at IS NULL),"
-            "(SELECT coalesce(max(patrol),'') FROM support_state)"
+            "(SELECT coalesce(max(rowid),0) FROM user_materials),"
+            "(SELECT coalesce(sum(version),0) FROM user_materials),"
+            "(SELECT coalesce(sum(archived+blocked+(read_at IS NOT NULL)),0) FROM user_materials),"
+            "(SELECT coalesce(max(updated_at),0) FROM user_followups),"
+            "(SELECT coalesce(sum(version+blocked),0) FROM user_followups)"
         ).fetchone()
         return tuple(row) if row is not None else ()
 
@@ -312,7 +312,7 @@ class AgentArchitecture:
                 sections.extend(memory_sections(memory, budgets))
             if has_guidance:
                 sections.append({
-                    "id": "support-guidance", "title": "支援交接与反馈",
+                    "id": "support-guidance", "title": "支援日程与投递",
                     "source": "支援 Agent 运行模式", "budget": None, "content": guidance,
                 })
             return assembled, sections
@@ -360,7 +360,7 @@ class AgentArchitecture:
             prompt = actual_prompt or role.system_prompt
             return prompt, [{
                 "id": "support-base",
-                "title": "支援 Agent 系统提示词",
+                "title": "基础提示词",
                 "source": "内置 SUPPORT_SYSTEM_PROMPT",
                 "budget": None,
                 "content": prompt,
@@ -490,7 +490,6 @@ class AgentArchitecture:
                     assembled_prompt, prompt_sections = parse_support_startup_sections(
                         actual_prompt or role.system_prompt,
                         recorded,
-                        mask_dialogue=True,
                     )
                 else:
                     assembled_prompt, prompt_sections = self._prompt_breakdown(
@@ -562,9 +561,11 @@ class AgentArchitecture:
             if not scope or not support or scope[0] not in support.vaults:
                 return (), "尚无可用的支援会话。"
             stage = SupportSession(
-                support.r, scope[0], scope[1], "preview", support.r.state(scope[0])["policy_epoch"]
+                support.r, scope[0], scope[1], support.r.state(scope[0])["policy_epoch"]
             )
-            return support.tools(stage), "支援工具只提交材料与规则，面向用户的操作由主会话决定。"
+            return support.tools(stage), (
+                "通过日程表安排工作，将资料投递到「为你」。"
+            )
         worker = scheduler.memory_worker if role.kind == "memory" else scheduler.perception_worker
         if worker is None or vault_user is None:
             return (), "当前服务未启动此角色，显示内置基础提示词。"
@@ -572,13 +573,7 @@ class AgentArchitecture:
         actor: MemoryActor = "memory_agent" if role.kind == "memory" else "perception_agent"
         channel = "conversation" if role.kind == "memory" else "perception"
         tools.extend(create_memory_tools(worker.vaults[vault_user], actor=actor, channel=channel))
-        tools.append(
-            create_perception_read_tool(
-                service.gateway.store,
-                vault_user,
-                service.config.events.perception.timezone,
-            )
-        )
+        tools.append(create_event_query_tool(service.gateway.store, vault_user))
         if worker.tool_factory is not None:
             tools.extend(worker.tool_factory(vault_user, scope[1] if scope else None))
         source = f"显示内置提示词及账号 {vault_user} 的工具。"

@@ -90,6 +90,7 @@ class TranscriptInfo(TypedDict, total=False):
     tool_call_id: str
     tool_name: str
     is_error: bool
+    summary: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -110,19 +111,23 @@ class HistoryItem:
     members: tuple[ActivityRef, ...] = ()
     run: AgentRunInfo | None = None
     transcript: TranscriptInfo = field(default_factory=TranscriptInfo)
+    answer_to: str | None = None
+    answer_status: str | None = None
 
 
 def _dialogue(
     db: sqlite3.Connection, user: str, conversation: str, before: Position, count: int
 ) -> Iterator[tuple[Position, HistoryItem]]:
     rows = db.execute(
-        "SELECT d.seq,e.data,o.output_id,o.text,o.layer,d.completed_at FROM dialogue_entries d "
+        "SELECT d.seq,e.data,o.output_id,o.text,o.layer,d.completed_at,j.status "
+        "FROM dialogue_entries d "
+        "LEFT JOIN dispatch_jobs j ON j.event_id=d.event_id "
         "LEFT JOIN conversation_events e ON e.event_id=d.event_id "
         "LEFT JOIN outputs o ON o.output_id=d.output_id "
         "WHERE d.user_id=? AND d.conversation_id=? AND d.seq<? ORDER BY d.seq DESC LIMIT ?",
         (user, conversation, before[0], count),
     )
-    for seq, data, output_id, text, layer, completed_at in rows:
+    for seq, data, output_id, text, layer, completed_at, status in rows:
         if data is None:
             item = HistoryItem(output_id, "assistant", "主 Agent", completed_at, text, layer=layer)
         else:
@@ -132,6 +137,8 @@ def _dialogue(
                 layer=event.layer,
                 device_id=event.device_id,
                 message_id=event.producer_event_id,
+                answer_to=event.correlation_id if event.source_id == "user_message" else None,
+                answer_status=status if event.source_id == "user_message" else None,
             )
         yield (seq, 0, 0), item
 
@@ -181,7 +188,7 @@ def _session(
 ) -> Iterator[tuple[Position, HistoryItem]]:
     # One run stores an append-only JSON transcript. Seek within it before reading older runs.
     batches = db.execute(
-        "SELECT h.seq,h.run_id,j.messages,d.completed_at,"
+        "SELECT h.seq,h.run_id,j.messages,h.summaries,j.status,j.error,d.completed_at,"
         "json_extract(coalesce(c.data,n.data),'$.occurred_at') FROM session_history h "
         "JOIN dispatch_jobs j ON j.job_id=h.run_id "
         "LEFT JOIN conversation_events c ON c.event_id=j.event_id "
@@ -191,18 +198,49 @@ def _session(
         "WHERE h.conversation_id=? AND h.seq<=? ORDER BY h.seq DESC",
         (conversation, before[0]),
     )
-    for seq, run_id, messages, completed_at, triggered_at in batches:
+    for seq, run_id, messages, summaries, status, error, completed_at, triggered_at in batches:
         transcript = json.loads(messages)
+        markers = json.loads(summaries)
+        if not markers and error and error.startswith("SummaryError:"):
+            # Before v70 only the error was saved. The last successful checkpoint belongs
+            # to a different request and must never be shown as the failed output.
+            reason = (
+                "摘要超出预算" if "exceeds" in error else "模型未返回可用的完整摘要"
+            )
+            markers.append({
+                "position": len(transcript), "at": None,
+                "detail": {"status": "failed", "error": reason + "，旧版未保存本次原文"},
+            })
+
+        # A summary after N messages precedes message N (zero based). The third
+        # coordinate distinguishes repeated attempts at the same boundary.
+        pending: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+        for ordinal, marker in enumerate(markers, 1):
+            boundary = min(marker["position"], len(transcript))
+            pending.setdefault(boundary, []).append((ordinal, marker))
         end = min(before[1], len(transcript)) if before[0] == seq else len(transcript)
-        for index in range(end - 1, -1, -1):
-            msg = transcript[index]
+        for index in range(end, -1, -1):
             info = TranscriptInfo(run_id=run_id)
             if triggered_at is not None:
                 info["run_triggered_at"] = triggered_at
-            row = _message(f"history-{seq}-{index}", msg, info=info)
-            if completed_at and index == len(transcript) - 1 and row.role == "assistant":
-                row = replace(row, occurred_at=completed_at)
-            yield (seq, index, 0), row
+            if index < len(transcript) and (seq, index, _MAX) < before:
+                row = _message(f"history-{seq}-{index}", transcript[index], info=info.copy())
+                if completed_at and index == len(transcript) - 1 and row.role == "assistant":
+                    row = replace(row, occurred_at=completed_at)
+                yield (seq, index, _MAX), row
+            for ordinal, marker in reversed(pending.get(index, [])):
+                if (seq, index, ordinal) >= before:
+                    continue
+                detail = marker["detail"]
+                if detail["status"] == "running" and status != "running":
+                    detail.update(status="cancelled", error="运行已结束，未收到完整摘要")
+                text = detail.pop("text", "")
+                yield (seq, index, ordinal), HistoryItem(
+                    f"summary-{seq}-{ordinal}", "summary", "上下文摘要", marker["at"], text,
+                    transcript=TranscriptInfo(
+                        **info, summary=detail, is_error=detail["status"] == "failed"
+                    ),
+                )
 
 
 def _agent_history(

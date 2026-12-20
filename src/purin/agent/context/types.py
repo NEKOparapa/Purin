@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Literal, Protocol
 
 from purin.agent.core.errors import AgentError
@@ -129,6 +129,21 @@ class ManagedContext:
     summarized_messages: int = 0
 
 
+@dataclass(slots=True)
+class SummaryTrace:
+    """One compression attempt, separate from the model transcript and durable checkpoint."""
+
+    added: int
+    covered: int
+    limit: int
+    unit: str
+    status: Literal["running", "completed", "failed", "cancelled"] = "running"
+    text: str = ""
+    used: int | None = None
+    retries: list[int] = field(default_factory=list)
+    error: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class SummaryRequest:
     """增量摘要请求；messages 仅包含上次摘要之后新移出的历史。"""
@@ -137,6 +152,7 @@ class SummaryRequest:
     previous_summary: str
     max_tokens: int
     role: Literal["main", "subagent"]
+    trace: SummaryTrace | None = field(default=None, compare=False, repr=False)
 
 
 class TokenCounter(Protocol):

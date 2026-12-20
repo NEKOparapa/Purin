@@ -35,7 +35,6 @@ class NotificationStore:
         request_key: str,
         fingerprint: str,
         tool_run_id: str | None = None,
-        support_ids: tuple[str, ...] = (),
     ) -> str:
         with self._store._transaction():
             self._store._check_scope(conversation_id, user_id)
@@ -50,6 +49,8 @@ class NotificationStore:
                     "purin:internal:"
                 ):
                     raise ValueError("接收设备无效")
+            if tool_run_id and not self._store.schedules.allow_contact(tool_run_id, reserve=True):
+                raise ValueError("当前处于免打扰时段或主动联系间隔内")
             notification_id = notifications.insert(
                 self._store._connection,
                 user_id,
@@ -62,9 +63,6 @@ class NotificationStore:
                 files,
                 request_key,
                 fingerprint,
-            )
-            self._store.support.handoffs.notified(
-                user_id, conversation_id, tool_run_id, notification_id, support_ids
             )
             return notification_id
 
@@ -100,7 +98,6 @@ class NotificationStore:
         read: bool = False,
     ) -> notifications.NotificationItem:
         with self._store._transaction():
-            self._store.support.handoffs.delivery(notification_id, "read" if read else "received")
             return notifications.acknowledge(
                 self._store._connection,
                 (device_id, user_id, conversation_id),
@@ -128,12 +125,23 @@ class NotificationStore:
             if item["expires_at"] and item["expires_at"] <= stamp:
                 raise ValueError("Notification expired")
             seq = item["seq"]
+            notifications.record_read(db, device_id, seq, stamp)
             previous = db.execute(
                 "SELECT action,schedule_id FROM notification_actions "
                 "WHERE device_id=? AND notification_seq=?",
                 (device_id, seq),
             ).fetchone()
-            if action == "undo":
+            if item["confirmed"]:
+                if action == "undo":
+                    # Older clients could confirm separately on multiple devices.
+                    db.execute(
+                        "DELETE FROM notification_actions WHERE notification_seq=? "
+                        "AND action='confirm'",
+                        (seq,),
+                    )
+                elif action != "confirm":
+                    raise ValueError("Notification already confirmed")
+            elif action == "undo":
                 if previous and previous["schedule_id"]:
                     # Only undo a pending reminder created by this device's card.
                     if not db.execute(
@@ -152,14 +160,18 @@ class NotificationStore:
             else:
                 schedule_id = None
                 if action in ("snooze10", "snooze30"):
-                    files = [
-                        notifications.FileSnapshot(*row)
-                        for row in db.execute(
-                            "SELECT name,content_type,data FROM notification_files "
-                            "WHERE notification_seq=? ORDER BY seq",
-                            (seq,),
-                        )
-                    ]
+                    files = (
+                        [
+                            notifications.FileSnapshot(*row)
+                            for row in db.execute(
+                                "SELECT name,content_type,data FROM notification_files "
+                                "WHERE notification_seq=? ORDER BY seq",
+                                (seq,),
+                            )
+                        ]
+                        if item["is_target"]
+                        else []
+                    )
                     expires = item["expires_at"]
                     key = "snooze:" + uuid4().hex
                     plan = store.schedules._schedule_notification(
@@ -181,8 +193,9 @@ class NotificationStore:
                     "INSERT INTO notification_actions VALUES(?,?,?,?)",
                     (device_id, seq, action, schedule_id),
                 )
-            store.support.handoffs.delivery(notification_id, "read")
-            return notifications.acknowledge(db, scope, notification_id, stamp, True)
+            return notifications.card(
+                db, notifications.delivery(db, scope, notification_id), stamp
+            )
 
     def notification_file(
         self,

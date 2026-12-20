@@ -26,12 +26,6 @@ class HistoryReference(BaseModel):
     history_file_id: Annotated[str, Field(min_length=1, max_length=256)]
 
 
-class SupportAttachment(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    support_id: Annotated[str, Field(min_length=1, max_length=128)]
-    artifact_id: Annotated[str, Field(min_length=1, max_length=128)]
-
-
 type RelativePath = Annotated[str, Field(min_length=1, max_length=1024)]
 type DeviceTitle = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=questions.MAX_TITLE_LEN)
@@ -49,11 +43,11 @@ type DeviceTargets = Annotated[
 class NotificationFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
     targets: DeviceTargets = Field(default_factory=list)
-    attachments: list[RelativePath | HistoryReference | SupportAttachment] = Field(
+    attachments: list[RelativePath | HistoryReference] = Field(
         default_factory=list,
         max_length=notifications.MAX_FILES,
         description=(
-            "工作目录相对路径、history_file_id 或已接纳的 support_id + artifact_id。"
+            "工作目录相对路径或 history_file_id。"
             "最多 4 个，单个 8 MiB，合计 16 MiB。"
         ),
     )

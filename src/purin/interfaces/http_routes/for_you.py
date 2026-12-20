@@ -72,7 +72,7 @@ async def focus(request: web.Request) -> web.Response:
     interface = request.app[HTTP_INTERFACE]
     binding = _client(request)
     try:
-        interface.gateway.store.support.change_published_focus(
+        interface.gateway.store.for_you.change_followup(
             binding.user_id,
             binding.conversation_id,
             request.match_info["id"],

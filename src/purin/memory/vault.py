@@ -28,6 +28,7 @@ from purin.memory.security import (
     MAX_FILE_BYTES,
     SHARED_BLACKBOARD_PATH,
     SNAPSHOT_AREAS,
+    SUPPORT_PLAN_PATH,
     MemoryActor,
     MemoryContentError,
     check_write_permission,
@@ -77,7 +78,8 @@ def _refresh_updated_at(text: str, today: date) -> str:
     return match.group(1) + header + match.group(3) + text[match.end() :]
 
 
-def _apply_edits(original: str, edits: Sequence[tuple[str, str]]) -> str:
+def apply_edits(original: str, edits: Sequence[tuple[str, str]]) -> str:
+    """Apply unique, non-overlapping replacements against one document snapshot."""
     if not edits:
         raise ValueError("edit requires at least one replacement")
     normalized = original.replace("\r\n", "\n")
@@ -450,14 +452,16 @@ class MemoryVault:
         self._notes[path] = stamp, metadata
         return metadata
 
-    def note_metadata(self) -> list[tuple[str, MemoryMetadata]]:
+    def note_metadata(self, *, include_archived: bool = False) -> list[tuple[str, MemoryMetadata]]:
         with self._thread_lock:
             files = dict(self._walk("note", 5))
             for removed in self._notes.keys() - files.keys():
                 del self._notes[removed]
         notes = []
         for path, info in files.items():
-            if path.startswith("note/archive/") or not stat.S_ISREG(info.st_mode):
+            if not stat.S_ISREG(info.st_mode) or (
+                not include_archived and path.startswith("note/archive/")
+            ):
                 continue
             # Release the shared write lock between cold reads on large vaults.
             with self._thread_lock:
@@ -687,7 +691,7 @@ class MemoryVault:
             destination: Path | None = None
             detail = ""
             if action == "edit":
-                after = _apply_edits(before, edits)
+                after = apply_edits(before, edits)
             elif action == "replace":
                 if (
                     old_text
@@ -696,7 +700,7 @@ class MemoryVault:
                 ):
                     after = before.replace(old_text, new_text, 1)
                 else:
-                    after = _apply_edits(before, ((old_text, new_text),))
+                    after = apply_edits(before, ((old_text, new_text),))
             elif action == "insert":
                 after = self._insert(before, content, position, anchor)
             elif action in {"rename", "delete"}:
@@ -858,6 +862,25 @@ class MemoryVault:
             content=content,
             expected_hash=expected_hash,
         )
+
+    def initialize_support_plan(self) -> None:
+        """Keep one editable plan. Retire old projections without losing local edits."""
+        with self._thread_lock:
+            target = self.resolve(SUPPORT_PLAN_PATH)
+            if not target.exists():
+                try:
+                    _atomic_write(target, "# 支援计划\n".encode(), overwrite=False)
+                    self._changed(SUPPORT_PLAN_PATH)
+                except FileExistsError:
+                    pass
+            trash = self.root / ".trash"
+            if _is_link(trash):
+                raise ValueError("Trash must not be a symlink or junction")
+            for path in ("support/focus.md", "support/strategy.md", "support/history"):
+                legacy = self.resolve(path)
+                if legacy.exists():
+                    legacy.rename(trash / f"{uuid4().hex}__{path.replace('/', '__')}")
+                    self._changed(path)
 
     def retire_generated_activity(self) -> None:
         """Retire the program-generated profile when upgrading an existing vault."""

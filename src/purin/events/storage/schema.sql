@@ -587,7 +587,8 @@ CREATE TABLE session_context_failures (
 CREATE TABLE session_history (
     seq INTEGER PRIMARY KEY,
     conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id),
-    run_id TEXT UNIQUE NOT NULL REFERENCES dispatch_jobs(job_id)
+    run_id TEXT UNIQUE NOT NULL REFERENCES dispatch_jobs(job_id),
+    summaries TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX history_order ON session_history(conversation_id,seq);

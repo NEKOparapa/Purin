@@ -118,15 +118,15 @@
         </label>
         <label>
           <input type="checkbox" name="support" value="1"{% if support %} checked{% endif %}>
-          <span>生活支援<small>根据对话、日程和记忆维护关注事项，后台生成练习与清单。需要长期记忆和额外模型额度。</small></span>
+          <span>支援 Agent<small>从近期对话中发现你可能需要的帮助，整理资料放到「为你」。需要长期记忆和额外模型额度。</small></span>
         </label>
         <label>
           <input type="checkbox" name="support_perception" value="1"{% if support_perception %} checked{% endif %}>
-          <span>允许支援使用感知<small>包含阅读进度与应用使用变化。默认不提供位置。</small></span>
+          <span>允许支援使用感知<small>包含阅读进度、应用名和筛选后的窗口标题。默认不提供位置。</small></span>
         </label>
         <label>
           <input type="checkbox" name="proactive" value="1"{% if proactive %} checked{% endif %}>
-          <span>允许主 Agent 主动联系<small>把支援材料交给主会话评估，默认每天最多主动联系两次。关闭时只在后台准备。</small></span>
+          <span>允许主 Agent 主动联系<small>主 Agent 评估是否联系你，遵守免打扰时段和联系间隔。关闭后仍可静默投递资料到「为你」。</small></span>
         </label>
       </fieldset>
       <div class="actions">

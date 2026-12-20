@@ -99,6 +99,14 @@ class RoleActivity:
             self._active[runner].phase = "running"
             self._record("model_end", turn, status=status)
 
+    def summary(self, runner: object, turn: int, status: str) -> None:
+        if status == "running":
+            self._active[runner].phase = "model"
+            self._record("summary_start", turn)
+        else:
+            self._active[runner].phase = "running"
+            self._record("summary_end", turn, status="error" if status == "failed" else status)
+
     def tool_started(self, runner: object, turn: int, name: str) -> None:
         self._active[runner] = _Run("tool", name)
         self._record("tool_start", turn, name)

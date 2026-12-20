@@ -63,18 +63,27 @@ def model_history_end(messages: tuple[Message, ...], read_prefix: int | None) ->
     return read_prefix
 
 
+# Old transcripts also contain the retired reader. Leave raw query results in the
+# audit log only, including when resuming a conversation created before event_query.
+_HISTORY_QUERIES = {"perception_read", "event_query"}
+
+
 def _project_history(
     messages: tuple[Message, ...], visible: list[Message], omitted: list[int],
 ) -> None:
     for index, message in enumerate(messages, start=len(visible) + len(omitted)):
         if (
             isinstance(message, UserMessage) and message.source == "timeline"
-            or isinstance(message, ToolResultMessage) and message.name == "perception_read"
+            or (isinstance(message, ToolResultMessage)
+                and message.name in _HISTORY_QUERIES)
         ):
             omitted.append(index)
             continue
         if isinstance(message, AssistantMessage):
-            calls = tuple(call for call in message.tool_calls if call.name != "perception_read")
+            calls = tuple(
+                call for call in message.tool_calls
+                if call.name not in _HISTORY_QUERIES
+            )
             if len(calls) != len(message.tool_calls):
                 if not calls and not message.text:
                     omitted.append(index)

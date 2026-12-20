@@ -1,7 +1,9 @@
 """保留原始历史，以增量摘要和最近完整消息块构建模型上下文。"""
 
 import asyncio
+import logging
 from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from typing import Literal
@@ -17,6 +19,7 @@ from purin.agent.context.types import (
     Summarizer,
     SummaryError,
     SummaryRequest,
+    SummaryTrace,
     TokenCounter,
 )
 from purin.agent.core.errors import AgentBusyError
@@ -80,6 +83,7 @@ class SummaryContextManager:
         self.summarizer = summarizer
         self.token_counter = token_counter if token_counter is not None else EstimatedTokenCounter()
         self.role = role
+        self.summary_observer: Callable[[SummaryTrace], None] | None = None
         self._state = ContextState()
         self._prefix = HistoryPrefix()
         self._window_checkpoint: ContextCheckpoint | None = None
@@ -208,6 +212,16 @@ class SummaryContextManager:
             "Fixed context and required original messages leave no room for a summary"
         )
 
+    def _notify_summary(self, trace: SummaryTrace) -> None:
+        if self.summary_observer is not None:
+            try:
+                self.summary_observer(trace)
+            except Exception as exc:
+                # A diagnostic write must not interrupt a real chat or scheduled task.
+                logging.getLogger(__name__).warning(
+                    "摘要节点写入失败", extra={"error_type": type(exc).__name__}
+                )
+
     async def prepare(
         self, context: AgentContext, *, protected_from: int | None = None
     ) -> ManagedContext:
@@ -259,20 +273,44 @@ class SummaryContextManager:
 
         if tokens > self.budget.input_limit:
             cut, summary_limit = self._retention_cut(context, allowed_cuts, previous_cut)
-            request = SummaryRequest(
-                deepcopy(context.messages[previous_cut:cut]), summary, summary_limit, self.role
+            trace = SummaryTrace(
+                cut - previous_cut, self._prefix.count + cut, summary_limit,
+                "UTF-8 字节" if type(self.token_counter) is EstimatedTokenCounter else "计数单位",
             )
-            summary = await self.summarizer.summarize(request)
-            if not isinstance(summary, str) or not summary.strip():
-                raise SummaryError("Summarizer must return nonempty text")
-            if self._check_count(self.token_counter.count_text(summary)) > summary_limit:
-                raise SummaryError("Summary exceeds the requested token budget")
-            projection = self._project(context, cut, summary)
-            tokens = self._count(projection)
-            if tokens > self.budget.input_limit:
-                raise ContextLimitError(
-                    "Summary and retained context still exceed the input budget"
-                )
+            request = SummaryRequest(
+                deepcopy(context.messages[previous_cut:cut]), summary, summary_limit, self.role,
+                trace=trace,
+            )
+            self._notify_summary(trace)
+            try:
+                summary = await self.summarizer.summarize(request)
+                if not isinstance(summary, str) or not summary.strip():
+                    raise SummaryError("Summarizer must return nonempty text")
+                trace.text = summary
+                trace.used = self._check_count(self.token_counter.count_text(summary))
+                if trace.used > summary_limit:
+                    trace.error = "摘要超过本次预算，未采用"
+                    raise SummaryError("Summary exceeds the requested token budget")
+                projection = self._project(context, cut, summary)
+                tokens = self._count(projection)
+                if tokens > self.budget.input_limit:
+                    raise ContextLimitError(
+                        "Summary and retained context still exceed the input budget"
+                    )
+                trace.status = "completed"
+            except asyncio.CancelledError:
+                trace.status = "cancelled"
+                raise
+            except Exception as exc:
+                trace.status = "failed"
+                trace.error = trace.error or {
+                    TimeoutError: "摘要请求超时",
+                    SummaryError: "模型未返回可用的完整摘要",
+                    ContextLimitError: "摘要输入或保留的上下文超过预算",
+                }.get(type(exc), type(exc).__name__)
+                raise
+            finally:
+                self._notify_summary(trace)
             compacted = True
 
         # 摘要器可能在返回前请求取消；接受取消后再决定是否提交，避免污染缓存。

@@ -11,7 +11,6 @@ interface Props {
   agent: Agent
   agents: Agent[]
   stale: boolean
-  canHandoff: boolean
   onInspect: (node: GraphNode) => void
   onAgent: (id: string) => void
   onStructure: () => void
@@ -21,7 +20,7 @@ const labels = {
   prompt: '查看提示词', tools: '查看工具', runtime: '查看近期活动', model: '查看模型', blackboard: '预览共享黑板',
 }
 
-function roleLayout({ agent, agents, canHandoff, onInspect, onAgent }: Props): FlowLayout {
+function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
   function inspect(node: GraphNode) {
     return <button type="button" onClick={() => onInspect(node)}>
       {labels[node]}<ArrowRight size={14} aria-hidden />
@@ -47,8 +46,7 @@ function roleLayout({ agent, agents, canHandoff, onInspect, onAgent }: Props): F
       steps: [
         {
           id: 'inbox', title: '会话入口', label: '交流层 · 通知层', icon: Inbox,
-          detail: '用户消息、到期日程和子任务结果按所属会话进入调度队列。' +
-            (canHandoff ? '支援材料也经通知层交给主 Agent，由它决定是否跟进。' : ''), action: events,
+          detail: '用户消息、到期日程和子任务结果按所属会话进入调度队列。', action: events,
         },
         {
           id: 'context', title: '组装上下文', icon: Layers3,
@@ -155,7 +153,7 @@ function roleLayout({ agent, agents, canHandoff, onInspect, onAgent }: Props): F
         },
         {
           id: 'lookup', title: '记忆工具', icon: Wrench, direction: 'both',
-          detail: '主 Agent 可以按需查找和读取记忆文件，并在权限允许时修改记忆。', action: visit('main'),
+          detail: '主 Agent 按需查找和读取记忆文件。记忆 Agent 负责整理和更新长期记忆。', action: visit('main'),
         },
       ],
       loops: [{

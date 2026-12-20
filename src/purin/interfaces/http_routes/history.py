@@ -26,10 +26,12 @@ def history_page(request: web.Request, user_id: str, conversation_id: str) -> we
         limit = int(query.get("limit", "50"))
         history = interface.gateway.store.history
         # Read before the page: a concurrent new marker is discovered on the next poll.
-        version = (
+        version: dict[str, object] = (
             {"latest_trigger_id": history.latest_perception_trigger(user_id)}
             if query.get("view") == "perception" and "cursor" not in query else {}
         )
+        if query.get("view") == "chat" and "cursor" not in query:
+            version["current_summary"] = history.current_summary(user_id, conversation_id)
         page, cursor = history.browse_history(
             user_id=user_id,
             conversation_id=conversation_id,
@@ -50,6 +52,10 @@ def history_page(request: web.Request, user_id: str, conversation_id: str) -> we
             "occurred_at": item.occurred_at,
             "text": item.text,
             **item.transcript,
+            **(
+                {"answer_to": item.answer_to, "answer_status": item.answer_status}
+                if item.answer_to else {}
+            ),
             **({"run": item.run} if item.run is not None else {}),
             "files": [f for event in item.media for f in interface.history_files.describe(event)],
             **({"raw": item.raw.model_dump(mode="json")} if item.raw is not None else {}),

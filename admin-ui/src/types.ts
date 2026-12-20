@@ -84,6 +84,16 @@ export interface HistoryItem {
   tool_calls?: { id: string; name: string; arguments: Record<string, unknown> }[]
   tool_call_id?: string
   tool_name?: string
+  summary?: {
+    status: 'running' | 'completed' | 'failed' | 'cancelled'
+    added?: number
+    covered?: number
+    used?: number | null
+    limit?: number
+    unit?: string
+    retries?: number[]
+    error?: string | null
+  }
   is_error?: boolean
   raw?: Record<string, unknown>
   filter_result?: 'filtered' | 'partial' | 'kept' | 'pending' | 'unprojected'
@@ -104,6 +114,7 @@ export interface HistoryPage {
   items: HistoryItem[]
   next_cursor: string | null
   latest_trigger_id?: number
+  current_summary?: { text: string; covered: number; compactions: number } | null
 }
 
 export interface PerceptionRunActivities {

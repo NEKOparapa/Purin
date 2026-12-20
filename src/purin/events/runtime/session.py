@@ -60,9 +60,10 @@ class SessionRun:
             reply_task=self._reply_task,
             model_read_count=self._read_count,
             record_model_read=self._record_model_read,
+            record_summary=partial(store.sessions.record_summary, run_id, owner_id=owner_id),
             compactable_inbox_boundary=self._compactable_inbox_boundary,
-            allow_tool=partial(store.support.handoffs.allow_tool, run_id)
-            if store.support.users
+            allow_tool=partial(store.schedules.allow_tool, run_id)
+            if store.schedules.support_only(run_id)
             else None,
         )
 

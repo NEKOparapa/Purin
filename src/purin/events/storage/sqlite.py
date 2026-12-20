@@ -282,9 +282,7 @@ class SQLiteStore:
             if event.layer != "conversation":
                 raise EventError("Chat images require a user message")
             event.payload["image_hashes"] = [sha256(image).hexdigest() for image in images]
-        if event.type == "support.handoff" or event.device_id.startswith(
-            ("purin:internal:support:", "purin:internal:schedule:")
-        ):
+        if event.device_id.startswith("purin:internal:schedule:"):
             raise EventError("Reserved internal event")
         self._check_event_size(event)
         with self._transaction():
@@ -429,22 +427,6 @@ class SQLiteStore:
                         job_id,
                         record.device_id,
                     ),
-                )
-            if (
-                record.type == "schedule.due"
-                and record.layer == "notification"
-                and record.device_id.startswith("purin:internal:schedule:")
-                and record.correlation_id
-                and initial_status == "queued"
-            ):
-                self.support.signal(
-                    record.user_id,
-                    record.conversation_id,
-                    "schedule.due",
-                    "event:" + record.event_id,
-                    record.occurred_at.timestamp(),
-                    {"schedule_id": record.correlation_id},
-                    expires_at_ts,
                 )
         elif record.layer == "perception":
             state_key, value = record.payload.get("state_key"), record.payload.get("value")

@@ -1,4 +1,4 @@
-"""感知 Agent 的独立水位、显著性积分桶持久化与只读活动检索。"""
+"""感知 Agent 的独立水位与显著性积分桶持久化。"""
 
 import asyncio
 import sqlite3
@@ -7,10 +7,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING
-from zoneinfo import ZoneInfo
 
-from purin.events.core.activity import AUDIO_RECORDING_STATE_KEY, ActivityItem, timeline_line
-from purin.events.core.perception_rules import SHORT_DWELL_SECONDS, perception_line
+from purin.events.core.activity import ActivityItem
+from purin.events.core.perception_rules import SHORT_DWELL_SECONDS
 from purin.events.core.presentation import timestamp_text
 from purin.events.core.salience import (
     BUCKET_THRESHOLD,
@@ -336,68 +335,3 @@ class PerceptionAgentStore:
             "pending_since=NULL,last_run_at=? WHERE user_id=? AND scored_seq=?",
             (self._store._now().timestamp(), user_id, through_seq),
         )
-
-    async def search_activities(
-        self,
-        user_id: str,
-        *,
-        timezone: str,
-        minutes_ago: int | None = None,
-        query: str | None = None,
-        limit: int = 30,
-    ) -> tuple[IndexedActivity, ...]:
-        """供感知和记忆 Agent 按时间窗或关键词检索独立的原始感知活动明细。"""
-        self._store._ensure_open()
-        zone = ZoneInfo(timezone)
-        params: list[object] = [user_id]
-        where = "user_id=?"
-        if minutes_ago is not None:
-            cutoff = self._store._now().timestamp() - minutes_ago * 60.0
-            where += " AND occurred_at>=?"
-            params.append(cutoff)
-        limit = self._store._limit(limit)
-        needle = query.strip().casefold() if query else ""
-        items: list[IndexedActivity] = []
-        before = ""
-        cursor: tuple[float, int] | tuple[()] = ()
-        while len(items) < limit:
-            rows = self._store._connection.execute(
-                f"SELECT seq,occurred_at,data FROM activity_items WHERE {where}{before} "
-                "ORDER BY occurred_at DESC,seq DESC LIMIT ?",
-                (*params, *cursor, _SCAN_PAGE_SIZE),
-            ).fetchall()
-            for entry in self._render_rows(rows, zone):
-                if not needle or needle in entry.line.casefold():
-                    items.append(entry)
-                    if len(items) == limit:
-                        break
-            if len(rows) < _SCAN_PAGE_SIZE:
-                break
-            before = " AND (occurred_at,seq)<(?,?)"
-            cursor = (rows[-1]["occurred_at"], rows[-1]["seq"])
-            await asyncio.sleep(0)
-        return tuple(reversed(items))
-
-    def _render_rows(
-        self, rows: list[sqlite3.Row], zone: ZoneInfo
-    ) -> tuple[IndexedActivity, ...]:
-        results: list[IndexedActivity] = []
-        for row in rows:
-            seq = int(row["seq"])
-            item = ActivityItem.model_validate_json(row["data"])
-            if item.event_type == AUDIO_RECORDING_STATE_KEY:
-                line = timeline_line(item, zone=zone)
-            else:
-                source = (
-                    self._store.get_event(item.source_event_ids[0])
-                    if item.event_type == "desktop.visual" and isinstance(item.content, str)
-                    else None
-                )
-                line = perception_line(item, source, zone=zone)
-            if not line.strip():
-                continue
-            stamp = item.occurred_at.astimezone(zone).strftime("%Y-%m-%d %H:%M:%S")
-            results.append(
-                IndexedActivity(seq=seq, item=item, line=f"[{stamp} | {item.device_id}] {line}")
-            )
-        return tuple(results)

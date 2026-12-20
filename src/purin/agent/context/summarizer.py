@@ -52,8 +52,8 @@ def _checked_count(value: int) -> int:
 class ModelSummarizer(Summarizer):
     """独立限制摘要输入，长历史按文本分块，摘要模型不会获得任何工具。
 
-    每次请求都包含上一版摘要，流式增量不发送给主 Agent。摘要文本超过
-    调用方预算时抛出 SummaryError，不会把截断的文本当成完整摘要。
+    每次请求都包含上一版摘要，流式增量不发送给主 Agent。摘要过长时用更短的
+    目标重试当前片段一次，仍超限则抛出 SummaryError，避免持久化不完整的摘要。
     timeout 约束单次摘要模型调用，max_chunks 限制一次压缩的调用次数。
     """
 
@@ -124,17 +124,22 @@ class ModelSummarizer(Summarizer):
         # 不序列化 provider_data；推理密文与服务商响应 ID 不属于事实摘要。
         return json.dumps(records, ensure_ascii=False, allow_nan=False) if records else ""
 
-    def _context(self, request: SummaryRequest, summary: str, chunk: str) -> AgentContext:
+    def _context(
+        self, request: SummaryRequest, summary: str, chunk: str, *, retry: bool = False
+    ) -> AgentContext:
         focus = (
             "本次摘要服务于主 Agent，请重点保留跨轮目标、用户偏好和任务进度。"
             if request.role == "main"
             else "本次摘要服务于子 Agent，请重点保留当前委派任务、局部发现和未完成操作。"
         )
-        prompt = (
-            f"{self._system_prompt}\n{focus}\n"
-            f"摘要预算为 {request.max_tokens} 个计数单位。"
-            f"建议最多约 {max(1, request.max_tokens // 8)} 个字词，尽量更短。"
-        )
+        if retry:
+            limit = f"上次超长。只保留关键事实和待办，限 {max(1, request.max_tokens // 16)} 字。"
+        else:
+            limit = (
+                f"摘要预算为 {request.max_tokens} 个计数单位。"
+                f"建议最多约 {max(1, request.max_tokens // 8)} 个字词，尽量更短。"
+            )
+        prompt = f"{self._system_prompt}\n{focus}\n{limit}"
         data = {
             "previous_summary": summary,
             "conversation_chunk": chunk,
@@ -163,14 +168,30 @@ class ModelSummarizer(Summarizer):
         text = self._serialize(request.messages)
         summary = request.previous_summary
         start = 0
-        for _ in range(self._max_chunks):
+        retry = False
+        for attempt in range(self._max_chunks):
             # 即使模型完全同步地产生结果，也要允许取消多块摘要任务。
             await asyncio.sleep(0)
             end = self._chunk_end(request, summary, text, start)
-            context = self._context(request, summary, text[start:end])
-            summary = await self._request(context)
-            if _checked_count(self._counter.count_text(summary)) > request.max_tokens:
-                raise SummaryError("Summary output exceeds max_tokens")
+            context = self._context(request, summary, text[start:end], retry=retry)
+            if retry and not self._fits(context):
+                raise SummaryError("Summary retry exceeds input_limit")
+            candidate = await self._request(context)
+            size = _checked_count(self._counter.count_text(candidate))
+            if size > request.max_tokens:
+                if retry or attempt + 1 == self._max_chunks:
+                    if request.trace:
+                        request.trace.text = candidate
+                        request.trace.used = size
+                        request.trace.error = "摘要超过本次预算，未采用"
+                    raise SummaryError(
+                        f"Summary output exceeds max_tokens ({size} > {request.max_tokens})"
+                    )
+                if request.trace:
+                    request.trace.retries.append(size)
+                retry = True
+                continue
+            summary, retry = candidate, False
             start = end
             if start == len(text):
                 return summary

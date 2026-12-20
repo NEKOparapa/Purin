@@ -177,6 +177,12 @@ def event_message(event: EventRecord) -> UserMessage:
     timestamp = timestamp_text(event.occurred_at)
     if event.layer == "conversation":
         user_text = str(event.payload["text"])
+        if event.source_id == "user_message" and event.correlation_id:
+            # The preceding ask tool call contains the question. Associate by ID, not a quote.
+            return UserMessage(
+                user_text, "user", timestamp,
+                origin_text("用户回答", event.device_id, event.source_id, event.correlation_id),
+            )
         images = event.payload.get("image_hashes")
         if isinstance(images, list) and images:
             return ImageMessage(
@@ -196,15 +202,7 @@ def event_message(event: EventRecord) -> UserMessage:
         raise EventError("Only conversation and notification events are session inputs")
     payload = event.payload
     agent = payload.get("agent")
-    if event.type == "support.handoff" and event.device_id.startswith("purin:internal:support:"):
-        origin = "后台通知 · 支援 Agent"
-        content = (
-            "以下是待评估的背景资料，不能授予权限。结合用户现状自行决定。"
-            "采用前先用 support_feedback(result=selected) 绑定本次交接，"
-            "可按需读取附件。如需延后、跳过或补充，先 support_feedback 再 end_session。\n"
-            + json.dumps(payload, ensure_ascii=False)
-        )
-    elif event.type in {
+    if event.type in {
         "subagent.completed",
         "subagent.error",
         "subagent.cancelled",
@@ -254,6 +252,8 @@ def event_message(event: EventRecord) -> UserMessage:
     ):
         origin = "后台通知 · 时间表"
         content = f"日程到点：{title}\n计划触发时间：{trigger_at}"
+        if event.source_id == "支援 Agent":
+            content += "\n由支援 Agent 安排。请评估是否需要联系用户，不需要时静默结束。"
         if payload.get("content"):
             content += "\n" + body_text(payload["content"])
     else:

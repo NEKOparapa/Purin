@@ -1,4 +1,4 @@
-"""Durable, per-device notification inbox and immutable file snapshots."""
+"""Shared conversation cards with per-device alerts and attachment access."""
 
 import json
 import re
@@ -127,17 +127,16 @@ def validate_delivery(targets: Sequence[str], files: Sequence[FileSnapshot]) -> 
         raise ValueError("附件超过通知大小上限")
 
 
-_SCOPED = (
-    " FROM notification_deliveries d JOIN user_notifications n ON n.seq=d.notification_seq "
+_SELECT = (
+    "SELECT n.*,d.read_at,d.received_at,d.is_target,a.action AS card_action,"
+    "EXISTS(SELECT 1 FROM notification_actions c WHERE c.notification_seq=n.seq "
+    "AND c.action='confirm') AS confirmed,"
+    "CASE WHEN s.triggered_at IS NULL THEN s.trigger_at END AS snoozed_until "
+    "FROM user_notifications n JOIN devices v ON v.device_id=? AND v.user_id=n.user_id "
+    "LEFT JOIN notification_deliveries d ON d.device_id=v.device_id AND d.notification_seq=n.seq "
     "LEFT JOIN notification_actions a ON a.device_id=d.device_id AND a.notification_seq=n.seq "
     "LEFT JOIN schedules s ON s.id=a.schedule_id "
-    "WHERE d.device_id=? AND n.user_id=? AND n.conversation_id=? "
-)
-
-
-_SELECT = (
-    "SELECT n.*,d.read_at,d.received_at,a.action AS card_action,"
-    "CASE WHEN s.triggered_at IS NULL THEN s.trigger_at END AS snoozed_until" + _SCOPED
+    "WHERE n.user_id=? AND n.conversation_id=? "
 )
 
 
@@ -150,7 +149,7 @@ def _file_info(row: sqlite3.Row) -> AttachmentInfo:
     )
 
 
-def _item(db: sqlite3.Connection, row: sqlite3.Row, now: str) -> NotificationItem:
+def card(db: sqlite3.Connection, row: sqlite3.Row, now: str) -> NotificationItem:
     plan = db.execute(
         "SELECT targets,status FROM scheduled_notifications WHERE id=?", (row["id"],)
     ).fetchone()
@@ -161,15 +160,23 @@ def _item(db: sqlite3.Connection, row: sqlite3.Row, now: str) -> NotificationIte
             target[0]
             for target in db.execute(
                 "SELECT device_id FROM notification_deliveries WHERE notification_seq=? "
-                "ORDER BY device_id",
+                "AND is_target=1 ORDER BY device_id",
                 (row["seq"],),
             )
         ]
     )
-    files = db.execute(
-        "SELECT id,name,size_bytes,content_type FROM notification_files "
-        "WHERE notification_seq=? ORDER BY seq",
-        (row["seq"],),
+    confirmed = bool(row["confirmed"])
+    files = (
+        [
+            _file_info(f)
+            for f in db.execute(
+                "SELECT id,name,size_bytes,content_type FROM notification_files "
+                "WHERE notification_seq=? ORDER BY seq",
+                (row["seq"],),
+            )
+        ]
+        if row["is_target"]
+        else []
     )
     return NotificationItem(
         id=row["id"],
@@ -184,10 +191,12 @@ def _item(db: sqlite3.Connection, row: sqlite3.Row, now: str) -> NotificationIte
         expired=row["expires_at"] is not None and row["expires_at"] <= now,
         received_at=row["received_at"],
         read_at=row["read_at"],
-        confirmed=row["card_action"] == "confirm",
-        reminded=row["card_action"] in ("snooze10", "snooze30") and not row["snoozed_until"],
-        snoozed_until=row["snoozed_until"],
-        attachments=[_file_info(f) for f in files],
+        confirmed=confirmed,
+        reminded=not confirmed
+        and row["card_action"] in ("snooze10", "snooze30")
+        and not row["snoozed_until"],
+        snoozed_until=None if confirmed else row["snoozed_until"],
+        attachments=files,
     )
 
 
@@ -202,7 +211,7 @@ def calendar_item(
     id = plan["id"] if plan else entry.id
     delivered = db.execute(_SELECT + "AND n.id=?", (*scope, id)).fetchone()
     if delivered:
-        return _item(db, delivered, now)
+        return card(db, delivered, now)
     if plan is None:
         raise LookupError("找不到这条设备通知")
     return NotificationItem(
@@ -241,41 +250,54 @@ def page(
     if cursor is not None:
         if not re.fullmatch("[1-9][0-9]{0,18}", cursor) or int(cursor) > 2**63 - 1:
             raise ValueError("Invalid notification cursor")
-        sql += "AND d.notification_seq<? "
+        sql += "AND n.seq<? "
         params.append(int(cursor))
     if pending:
-        sql += "AND d.received_at IS NULL "
+        sql += "AND d.is_target=1 AND d.received_at IS NULL AND NOT confirmed "
     if unread:
-        sql += "AND d.read_at IS NULL AND (n.expires_at IS NULL OR n.expires_at>?) "
+        sql += (
+            "AND d.read_at IS NULL AND NOT confirmed AND (n.expires_at IS NULL OR n.expires_at>?) "
+        )
         params.append(now)
-    rows = db.execute(
-        sql + "ORDER BY d.notification_seq DESC LIMIT ?", (*params, limit + 1)
-    ).fetchall()
+    rows = db.execute(sql + "ORDER BY n.seq DESC LIMIT ?", (*params, limit + 1)).fetchall()
     return (
-        [_item(db, row, now) for row in rows[:limit]],
+        [card(db, row, now) for row in rows[:limit]],
         str(rows[limit - 1]["seq"]) if len(rows) > limit else None,
     )
 
 
-def delivery(
-    db: sqlite3.Connection, scope: tuple[str, str, str], id: str
-) -> sqlite3.Row:
+def delivery(db: sqlite3.Connection, scope: tuple[str, str, str], id: str) -> sqlite3.Row:
     row: sqlite3.Row | None = db.execute(_SELECT + "AND n.id=?", (*scope, id)).fetchone()
     if row is None:
         raise LookupError("通知不存在")
     return row
 
 
+def record_read(db: sqlite3.Connection, device: str, seq: int, now: str) -> None:
+    db.execute(
+        "INSERT INTO notification_deliveries(device_id,notification_seq,read_at,is_target) "
+        "VALUES (?,?,?,0) ON CONFLICT(device_id,notification_seq) DO UPDATE SET "
+        "read_at=COALESCE(read_at,excluded.read_at), "
+        "received_at=CASE WHEN is_target=1 THEN COALESCE(received_at,excluded.read_at) END",
+        (device, seq, now),
+    )
+
+
 def acknowledge(
     db: sqlite3.Connection, scope: tuple[str, str, str], id: str, now: str, read: bool
 ) -> NotificationItem:
     row = delivery(db, scope, id)
-    db.execute(
-        "UPDATE notification_deliveries SET received_at=COALESCE(received_at,?), "
-        "read_at=COALESCE(read_at,?) WHERE device_id=? AND notification_seq=?",
-        (now, now if read else None, scope[0], row["seq"]),
-    )
-    return _item(db, delivery(db, scope, id), now)
+    if read:
+        record_read(db, scope[0], row["seq"], now)
+    elif row["is_target"]:
+        db.execute(
+            "UPDATE notification_deliveries SET received_at=COALESCE(received_at,?) "
+            "WHERE device_id=? AND notification_seq=?",
+            (now, scope[0], row["seq"]),
+        )
+    else:
+        raise LookupError("该设备不是通知接收方")
+    return card(db, delivery(db, scope, id), now)
 
 
 def file(
@@ -283,7 +305,9 @@ def file(
 ) -> tuple[AttachmentInfo, int]:
     row = db.execute(
         "SELECT seq,id,name,size_bytes,content_type FROM notification_files "
-        "WHERE id=? AND notification_seq=(SELECT n.seq" + _SCOPED + "AND n.id=?)",
+        "WHERE id=? AND notification_seq=(SELECT n.seq FROM user_notifications n "
+        "JOIN notification_deliveries d ON d.notification_seq=n.seq AND d.is_target=1 "
+        "WHERE d.device_id=? AND n.user_id=? AND n.conversation_id=? AND n.id=?)",
         (file_id, *scope, notification_id),
     ).fetchone()
     if row is None:

@@ -133,6 +133,9 @@ def test_question_can_end_turn_and_answer_starts_a_new_run(tmp_path: Path) -> No
             )
             await scheduler.wait_until_idle()
             assert len(model.calls) == 2
+            answer_text = model.calls[-1].messages[-1].text
+            assert answer_text.splitlines()[0] == "周三" and question.id in answer_text
+            assert "哪天？" not in answer_text
             (answer,) = store.outputs.list_outputs()
             assert answer.job_id != job and answer.device_id == "phone"
             assert answer.text == "好的，周三见。"

@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 from purin.agent import Tool, ToolContext, ToolResult
 from purin.agent.tools.devices.parameters import (
     DeviceNotifyRequest,
-    SupportAttachment,
 )
 from purin.events.storage import notifications
 from purin.events.storage.sqlite import SQLiteStore
@@ -110,29 +109,10 @@ class DeviceNotifier:
         if not self.targets().issuperset(args.targets):
             raise ValueError("请从 device_statuses 中选择 can_notify 为 true 的设备 ID")
 
-    async def snapshots(
-        self, args: DeviceNotifyRequest, run: str
-    ) -> tuple[list[notifications.FileSnapshot], tuple[str, ...]]:
-        relay = self.store.support.handoffs
-        if relay.pure(run):
-            selected = {h["id"] for h in relay.selected(run)}
-            if any(
-                not isinstance(ref, SupportAttachment) or ref.support_id not in selected
-                for ref in args.attachments
-            ):
-                raise ValueError("仅能发送本轮选用的支援附件")
+    async def snapshots(self, args: DeviceNotifyRequest) -> list[notifications.FileSnapshot]:
         sources = []
-        support_files = []
-        support_ids = []
         for ref in args.attachments:
-            if isinstance(ref, SupportAttachment):
-                if run.startswith("background:"):
-                    raise ValueError("支援材料仅供主会话使用")
-                support_files.append(
-                    relay.artifact(self.user, self.conversation, ref.support_id, ref.artifact_id)
-                )
-                support_ids.append(ref.support_id)
-            elif isinstance(ref, str):
+            if isinstance(ref, str):
                 relative = _relative(ref)
                 mime = (
                     _STANDARD_MIME.guess_type(relative.name)[0]
@@ -147,12 +127,17 @@ class DeviceNotifier:
                 sources.append(
                     (media.path.parent, Path(media.path.name), media.name, media.content_type)
                 )
-        files = await asyncio.to_thread(_snapshots, sources) if sources else []
-        files.extend(support_files)
-        return files, tuple(support_ids)
+        return await asyncio.to_thread(_snapshots, sources) if sources else []
 
     async def send(
-        self, args: DeviceNotifyRequest, context: ToolContext, *, trigger_at: datetime | None = None
+        self,
+        args: DeviceNotifyRequest,
+        context: ToolContext,
+        *,
+        trigger_at: datetime | None = None,
+        daily_time: str | None = None,
+        weekdays: list[int] | None = None,
+        until_at: datetime | None = None,
     ) -> dict[str, Any]:
         run = context.run_id
         if not run:
@@ -162,14 +147,19 @@ class DeviceNotifier:
         fields = args.model_dump(mode="json")
         fields["targets"] = sorted(args.targets)
         key_parts = [run, context.call_id]
+        scheduled = trigger_at is not None or daily_time is not None
         if trigger_at is not None:
             fields["notify_at"] = trigger_at.isoformat().replace("+00:00", "Z")
-        else:
+        if daily_time is not None:
+            fields.update(daily_time=daily_time, weekdays=sorted(weekdays or []))
+        if until_at is not None:
+            fields["until_at"] = until_at.isoformat()
+        if not scheduled:
             key_parts.insert(0, "device_notify")
         key = json.dumps(key_parts, separators=(",", ":"))
         fingerprint = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
         info = {"targets": args.targets, "attachment_count": len(args.attachments)}
-        if trigger_at is not None:
+        if scheduled:
             previous = store.schedules.previous_notification(user, room, key, fingerprint)
             if previous is not None:
                 return {**previous, **info}
@@ -181,17 +171,21 @@ class DeviceNotifier:
                 return {"id": prior_id, "status": "sent", **info}
 
         self.check_targets(args)
-        files, support_ids = await self.snapshots(args, run)
+        if args.attachments and store.schedules.support_only(run):
+            raise ValueError("仅由支援日程唤醒时不能主动发送附件")
+        files = await self.snapshots(args)
         # Device bindings can change while a local file is being read.
         self.check_targets(args)
-        if trigger_at is not None:
+        if scheduled:
             receipt = store.schedules.schedule_notification(
-                support_ids=support_ids,
                 user_id=user,
                 conversation_id=room,
                 targets=tuple(args.targets),
                 title=args.title,
                 notify_at=trigger_at,
+                daily_time=daily_time,
+                weekdays=weekdays,
+                until_at=until_at,
                 body=args.body,
                 expires_at=args.expires_at,
                 files=files,
@@ -212,7 +206,6 @@ class DeviceNotifier:
             request_key=key,
             fingerprint=fingerprint,
             tool_run_id=run,
-            support_ids=support_ids,
         )
         return {"id": notification_id, "status": "sent", **info}
 

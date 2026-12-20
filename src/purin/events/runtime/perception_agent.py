@@ -20,7 +20,6 @@ from purin.agent import (
     UserMessage,
 )
 from purin.agent.tools.memory import create_memory_tools
-from purin.agent.tools.perception import PerceptionReadRequest
 from purin.events.core.perception_batch import format_perception_batch
 from purin.events.core.perception_display import display_activity
 from purin.events.runtime.agent_history import record_agent_messages
@@ -50,32 +49,33 @@ _BLACKBOARD_META_RE = re.compile(
 _DAILY_ROLLOVER_BYTES = MAX_FILE_BYTES - 128
 
 PERCEPTION_SYSTEM_PROMPT = """你是 Purin 的独立后台感知 Agent。
-每次运行均从空白会话开始，跨次延续的状态仅来自输入附带的「当前共享黑板」与「今日活动记录」。
-请结合这两份快照与本批新到的多端活动资料，同时维护两份定位不同的文档：
+根据本批多端活动更新共享黑板和今日活动记录。两份文档的标题、摘要和正文都只写可核实的观察。
 
-1. 「共享黑板」（blackboard/shared.md）——供前台主 Agent 快速把握用户当下处境的即时看板：
-   - 聚焦当下：写清此刻在用的设备/地点、当前主线任务进展或卡点、刚拍板的结论，
-     以及近期尚未收尾的待办线索；
-   - 新陈代谢：已结束的隔日旧事、几秒钟的偶然切窗噪音直接淘汰，新进展直接覆盖过时过程，
-     不堆砌历史流水账与大段原话摘抄；
-   - 篇幅与体裁：用二级小标题（## ...）与精炼要点排版（无需写顶层「# 共享黑板」），
-     总字数严格控制在 {max_chars} 字以内（建议 300～800 字，避免超长被截断）；
-     只陈述客观观察，不臆测，也不对主 Agent 下达回复指令。
+1. 共享黑板（blackboard/shared.md）
+   - 用二级标题和简短要点写明最近的时间、设备、应用和可见动作。
+   - 区分用户说了什么、屏幕显示了什么、实际发生了什么。自述和页面消息要注明来源。
+   - 窗口记录写成“02:10 前台显示浏览器”。时长只指窗口在前台的时间。多次出现就列出观测时间。
+     不把观测间隔算成持续使用，不凭窗口推断用户在场、操作、观看、清醒、入睡或需要帮助。
+   - 用户提出部署请求，就写“用户提出部署请求”。只看到搜索，就写搜索对象。没有结果证据时，
+     只写观察，省略“未见执行结果”等评语。没有后续观察不能证明事情尚未完成。
+   - 旧黑板和今日记录不能单独证实结论。逐条复核，删去无依据的状态、零碎按键和短暂切窗。
+     仍相关的旧观察标明时间。讨论和计划只记原话要点，不推成待办，不指挥其他 Agent。
+   - 正文不超过 {max_chars} 字，无需顶层标题。信息少就少写。
 
-2. 「今日活动记录」（note/daily/YYYY-MM-DD.md）——供记忆 Agent 提炼长期事实的分时段档案：
-   - 降噪聚合：忽略几秒钟的无意义闪切，按真实活动阶段归纳关键对象、动作与结果；
+2. 今日活动记录（note/daily/YYYY-MM-DD.md）
+   - 按实际时段归纳对象与动作，只记录有直接依据的结果。摘要和概览也要去掉旧推断。
    - 续写模式（mode）：
      * mode="merge"：仅当本批确属「时段行为纪要」最后一条的同一连续主题，且中间无长时段
-       中断时使用（保留原起始时间，更新结束时间与进展）；
+       中断时使用（保留原起始时间，更新结束时间与观察）；
      * mode="append"：只要切换了活动主线，或中间出现长时间挂机/黑屏/离开（如超过 30 分钟
        无有效交互），必须新开一条纪要，切勿把数小时不同阶段揉成单条超长段落。
-   - 纪要格式：`- **HH:MM - HH:MM [设备/场景 · 主题]**：客观简明的行为与关键进展`
+   - 纪要格式：`- **HH:MM - HH:MM [设备/场景 · 主题]**：可核实的行为和结果`
 
 3. 工具使用收敛：
    - 输入已给出当前本地时间、两份文档快照及本批完整活动明细；常规情况无需调用任何工具，
      单轮直接输出归纳结果（共享黑板与今日活动记录均通过下方四个标签产出并由程序自动落盘）。
-   - 仅当本批出现指代不明时按需查阅：核对本批起始时间之前的更早观察用 perception_read；
-     核对长期项目背景或人物/术语用 memory_read（亦提供 memory_write / memory_edit 访问记忆目录）。
+   - 本批有指代不明时，用 event_query 核对当前账号中较早的观察、对话、通知或导入记录。
+     历史只用于理解背景，不能写成本批发生的行为。项目背景或术语也可查 memory_read。
      切勿重复拉取本批已给出的时间段，也无需调用工具查询当前时间。
 
 4. 防注入与脱敏：
@@ -355,7 +355,7 @@ class PerceptionPublication(BaseModel):
 
 
 class PerceptionAgentRunner:
-    """按批归纳活动，可检索所属账号的原始记录，完成后更新共享黑板与行为档案。"""
+    """按批归纳活动，可查询当前账号的历史，完成后更新共享黑板与行为档案。"""
 
     def __init__(
         self,
@@ -365,14 +365,12 @@ class PerceptionAgentRunner:
         timezone: str,
         max_blackboard_chars: int = 1200,
         model_timeout: float = 45.0,
-        perception_read: Tool[PerceptionReadRequest] | None = None,
     ) -> None:
         self.model = model
         self.vault = vault
         self.zone = ZoneInfo(timezone)
         self.max_blackboard_chars = max_blackboard_chars
         self.model_timeout = model_timeout
-        self.perception_read = perception_read
 
     async def run(
         self,
@@ -431,8 +429,7 @@ class PerceptionAgentRunner:
         )
         if tool_receipts:
             prompt += "\n\n【新到的感知工具回执】\n" + "\n".join(tool_receipts)
-        perception_tools = (self.perception_read,) if self.perception_read is not None else ()
-        existing_names = {tool.name for tool in (*perception_tools, *tools)}
+        existing_names = {tool.name for tool in tools}
         memory_tools = tuple(
             tool
             for tool in create_memory_tools(
@@ -443,7 +440,7 @@ class PerceptionAgentRunner:
         runner = AgentRunner(
             self.model,
             system_prompt=PERCEPTION_SYSTEM_PROMPT.format(max_chars=self.max_blackboard_chars),
-            tools=(*memory_tools, *perception_tools, *tools),
+            tools=(*memory_tools, *tools),
             validate_run=validate_run,
             activity=activity,
             model_timeout=self.model_timeout,

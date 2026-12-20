@@ -43,7 +43,7 @@ if TYPE_CHECKING:
         ContextState,
         ManagedContext,
     )
-    from purin.agent.context.types import HistoryPrefix
+    from purin.agent.context.types import HistoryPrefix, SummaryTrace
     from purin.agent.core.activity import RoleActivity
 
 _MEMORY_TRUNCATION_NOTICE = (
@@ -84,6 +84,7 @@ class RunControl:
     # the summary if necessary. The latest batch and durable read cursor are preserved.
     compactable_inbox_boundary: Callable[[], int] | None = None
     allow_tool: Callable[[str], bool] | None = None
+    record_summary: Callable[[int, "SummaryTrace"], None] | None = None
     # Store final chat messages and the whole terminal tool batch together.
     finish_with_replies: Callable[[tuple[ToolResultMessage, ...], tuple[str, ...]], None] | None = (
         None
@@ -425,7 +426,23 @@ class AgentRunner:
             if prompt is not None:
                 await self._append(prompt)
             if control is not None:
-                return await self._controlled_loop(control, start)
+                from purin.agent.context import SummaryContextManager
+
+                manager = self._context_manager
+                if not isinstance(manager, SummaryContextManager) or manager.role != "main":
+                    return await self._controlled_loop(control, start)
+
+                def observe_summary(trace: "SummaryTrace") -> None:
+                    if self._activity is not None:
+                        self._activity.summary(self, self._turn, trace.status)
+                    if control.record_summary is not None:
+                        control.record_summary(len(self._messages) - start, trace)
+
+                manager.summary_observer = observe_summary
+                try:
+                    return await self._controlled_loop(control, start)
+                finally:
+                    manager.summary_observer = None
             # 排队的后续消息可以继续已有回答的会话。
             if (
                 self._record_history

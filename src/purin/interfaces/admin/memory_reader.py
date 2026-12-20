@@ -8,7 +8,7 @@ from markupsafe import Markup
 
 from purin.events.runtime.perception_agent import parse_blackboard_text
 from purin.memory.frontmatter import daily_reference, parse_frontmatter, split_frontmatter
-from purin.memory.security import SHARED_BLACKBOARD_PATH
+from purin.memory.security import SHARED_BLACKBOARD_PATH, SUPPORT_PLAN_PATH
 from purin.memory.vault import MemoryVault
 
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).disable("image")
@@ -16,7 +16,13 @@ _NAMES = {
     "agent-character/character.md": "角色设定",
     "about-user/profile.md": "用户画像",
     SHARED_BLACKBOARD_PATH: "共享黑板",
+    SUPPORT_PLAN_PATH: "支援计划",
 }
+
+
+def render_markdown(body: str) -> Markup:
+    """Render a complete document with the same HTML and image policy as memory."""
+    return Markup(_MARKDOWN.render(body))
 
 
 def display_title(item: dict[str, object]) -> str:

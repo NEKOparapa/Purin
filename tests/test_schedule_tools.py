@@ -18,7 +18,10 @@ def test_schedule_read_write_edit_three_tools_and_schemas(tmp_path) -> None:
     edit_schema = ScheduleEditRequest.model_json_schema()
 
     assert "required" not in read_schema
-    assert sorted(write_schema["required"]) == ["title", "trigger_at"]
+    assert write_schema["required"] == ["title"]
+    assert {"recipient", "trigger_at", "daily_time", "weekdays"} <= write_schema[
+        "properties"
+    ].keys()
     assert "id" not in write_schema["properties"]
     assert edit_schema["required"] == ["id"]
 

@@ -66,8 +66,7 @@ class OutputStore:
         ).fetchall()
         return tuple(
             OutputRecord(**dict(row)) for row in rows
-            if row["status"] != "pending" or not self._store.support.users
-            or self._store.support.handoffs.deliverable(row["output_id"])
+            if row["status"] != "pending" or self._store.schedules.allow_contact(row["job_id"])
         )
 
     def pending_outputs(
@@ -80,8 +79,6 @@ class OutputStore:
     def mark_output_delivered(self, output_id: str) -> None:
         with self._store._transaction():
             self.get_output(output_id)
-            if self._store.support.users:
-                self._store.support.handoffs.delivery(output_id, "delivered")
             self._store._connection.execute(
                 "UPDATE outputs SET status='delivered',error=NULL WHERE output_id=?", (output_id,)
             )
@@ -89,7 +86,6 @@ class OutputStore:
     def mark_output_failed(self, output_id: str, error: str) -> None:
         with self._store._transaction():
             self.get_output(output_id)
-            self._store.support.handoffs.delivery(output_id,"delivery_failed")
             self._store._connection.execute(
                 "UPDATE outputs SET error=? WHERE output_id=? AND status='pending'",
                 (error, output_id),

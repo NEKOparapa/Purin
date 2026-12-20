@@ -26,6 +26,8 @@ from purin.agent.context import (
     ContextLimitError,
     EstimatedTokenCounter,
     MainContextManager,
+    ModelSummarizer,
+    SummaryError,
     SummaryRequest,
 )
 from purin.agent.context.types import HistoryPrefix, history_digest
@@ -54,6 +56,33 @@ class _Model:
         budget = ContextBudget(1250, reserve_tokens=100, keep_recent_tokens=360,
                                max_summary_tokens=70)
         return AgentRunner(self, context_manager=MainContextManager(budget, self))
+
+
+def test_oversized_summary_retries_only_compression_with_original_history() -> None:
+    class VerboseModel(_Model):
+        async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
+            self.requests.append(context)
+            yield AssistantMessage("太长" * 200 if len(self.requests) == 1 else "用户想设提醒")
+
+    model = VerboseModel()
+    manager = MainContextManager(
+        ContextBudget(1250, reserve_tokens=100, keep_recent_tokens=360, max_summary_tokens=70),
+        ModelSummarizer(model, input_limit=4000),
+    )
+    due = UserMessage("日程到点，记录提醒")
+    history = AgentContext("system", (UserMessage("旧消息" * 160), due), ())
+    result = asyncio.run(manager.prepare(history, protected_from=1))
+    assert result.context.messages[-1] == due
+    assert manager.state.summary == "用户想设提醒" and manager.state.compactions == 1
+    original, retry = model.requests
+    assert original.messages == retry.messages and not retry.tools
+    assert "上次超长" in retry.system_prompt
+
+    verbose = _Model()
+    request = SummaryRequest((UserMessage("old"),), "before", 16, "main")
+    with pytest.raises(SummaryError, match="exceeds max_tokens"):
+        asyncio.run(ModelSummarizer(verbose, input_limit=4000).summarize(request))
+    assert len(verbose.requests) == 2
 
 
 def test_incremental_digest_matches_existing_json_format() -> None:

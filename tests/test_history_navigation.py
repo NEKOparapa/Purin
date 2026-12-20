@@ -14,7 +14,8 @@ from purin.interfaces.http import HTTPInterface
 def test_history_navigation(tmp_path: Path) -> None:
     navigation = [
         ("设备绑定", "/admin/devices"), ("模型密钥", "/admin/keys"),
-        ("事件记录", "/admin/events"), ("Agent 架构", "/admin/agents"),
+        ("事件记录", "/admin/events"), ("调度中心", "/admin/dispatch"),
+        ("Agent 架构", "/admin/agents"),
         ("Agent运行", "/admin/agent-runs"), ("Agent记忆", "/admin/memory"),
         ("其他设置", "/admin/settings"),
     ]

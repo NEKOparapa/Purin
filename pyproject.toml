@@ -1,6 +1,6 @@
 [project]
 name = "purin"
-version = "0.1.2"
+version = "0.1.3"
 description = "Reusable agent runtime for Purin."
 readme = "README.md"
 requires-python = ">=3.12"

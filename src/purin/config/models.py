@@ -323,18 +323,9 @@ class SupportAgentSettings(_Settings):
     model: ModelSettings | None = None
     mode: Literal["observe", "prepare_only", "proactive"] = "proactive"
     poll_interval: PositiveNumber = 15
-    max_turns: PositiveInt = 8
+    max_turns: PositiveInt = 16
     model_timeout: PositiveNumber = 60
     max_rules: PositiveInt = 20
-    max_rules_per_focus: PositiveInt = 3
-    max_runs_per_day: PositiveInt = 12
-    max_model_requests_per_day: PositiveInt = 96
-    max_input_tokens_per_day: PositiveInt | None = None
-    max_main_wakes_per_day: NonnegativeInt = 6
-    handoff_wake_policies: list[Literal["when_idle", "piggyback"]] = Field(
-        default=["when_idle", "piggyback"], min_length=1
-    )
-    max_contacts_per_day: NonnegativeInt = 2
     min_contact_interval_s: NonnegativeInt = 10800
     quiet_hours: SupportHours = Field(default_factory=SupportHours)
     allow_perception: bool = False
@@ -343,6 +334,23 @@ class SupportAgentSettings(_Settings):
     merge_seconds: NonnegativeNumber = 30
     dialogue_delay: NonnegativeNumber = 90
     max_concurrency: PositiveInt = 2
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_legacy_limits(cls, value: Any) -> Any:
+        # Settings saved by previous releases include these fields even at defaults.
+        if not isinstance(value, dict):
+            return value
+        retired = {
+            "handoff_wake_policies",
+            "max_rules_per_focus",
+            "max_runs_per_day",
+            "max_model_requests_per_day",
+            "max_input_tokens_per_day",
+            "max_main_wakes_per_day",
+            "max_contacts_per_day",
+        }
+        return {k: v for k, v in value.items() if k not in retired}
 
 
 class EventSettings(_Settings):

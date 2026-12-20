@@ -530,7 +530,7 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
         {agent.kind === 'perception' && selected === 'prompt' &&
           <p>共享黑板与今日活动记录随任务输入提供，系统提示词全文不包含这两项。</p>}
         {agent.kind === 'support' && selected === 'prompt' &&
-          <p>每次启动由固定系统提示词与简单文本格式的「支援工作资料」（运行环境与唤醒、事项与规则、会话动态与信号、长期记忆与黑板）拼接输入，不使用 JSON 封装。</p>}
+          <p>基础提示词后依次提供用户画像、记忆概览、本次唤醒、共享黑板全文、支援计划全文和「为你」最近事项。需要时再回查聊天和感知记录。</p>}
       </>}
     </div>}
     {selected === 'blackboard' && <p className="agent-source">
@@ -567,6 +567,9 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
 function eventText(event: AgentEvent) {
   switch (event.type) {
     case 'agent_start': return '开始运行'
+    case 'summary_start': return '生成上下文摘要'
+    case 'summary_end': return event.status === 'error' ? '摘要生成失败'
+      : event.status === 'cancelled' ? '摘要生成已取消' : '摘要生成完成'
     case 'model_start': return '请求模型'
     case 'model_end': return event.status === 'error' ? '模型请求失败'
       : event.status === 'cancelled' ? '模型请求已取消' : '模型请求结束'
@@ -605,7 +608,7 @@ const mainRelations = {
   memory: '长期记忆', perception: '共享黑板', subagent: '任务委派', support: '支援通知',
 }
 const otherRelations = {
-  memory: '记忆使用方', perception: '黑板使用方', subagent: '任务来源', support: '交接对象',
+  memory: '记忆使用方', perception: '黑板使用方', subagent: '任务来源', support: '日程协作',
 }
 
 function Relations({ agent, agents, onVisit }: {
@@ -730,7 +733,6 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
         {agent.kind === 'support'
           ? <SupportFlow config={config} active={!stale && agent.runtime.active_count > 0} />
           : <RoleFlow key={agent.id} agent={agent} agents={snapshot.agents} stale={stale}
-              canHandoff={config.mode === 'proactive'}
               onInspect={node => inspect(node, true)} onStructure={() => reveal(workbench.current)}
               onAgent={visitAgent} />}
       </div>
@@ -777,5 +779,3 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
 
 const root = document.getElementById('agent-browser')
 if (root) createRoot(root).render(<AgentBrowser config={root.dataset} />)
-const flow = document.getElementById('support-flow')
-if (flow) createRoot(flow).render(<SupportFlow config={flow.dataset} overview />)

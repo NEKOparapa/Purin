@@ -166,6 +166,192 @@ def test_reminder_read_filter_edit_cancel_and_dispatch(tmp_path: Path) -> None:
         assert [e.type for e in events] == ["schedule.due", "device_notification.result"]
 
 
+def test_daily_reminder_restarts_with_independent_cards_and_attachments(tmp_path: Path) -> None:
+    now = NOW  # 09:00 local
+    path = tmp_path / "agenda.txt"
+    path.write_bytes(b"agenda")
+    plan = dict(
+        title="Morning",
+        content="Take notes",
+        targets=["phone"],
+        attachments=[path.name],
+        action="notify_device",
+        daily_time="08:30",
+        until_at="2026-12-22T08:30:00+08:00",
+    )
+    with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+        read, write, _ = create_schedule_tools(
+            store, "chat", "Asia/Shanghai", notifier=bind(store, tmp_path)
+        )
+        first = invoke(write, "daily", **plan)
+        sid = first["schedule_id"]
+        assert first["item"]["trigger_at"] == "2026-12-20T08:30:00+08:00"
+        assert first["item"]["recipient"] is None
+        assert store.notifications.list_user_notifications(**PHONE) == ([], None)
+        assert not store.schedules.dispatch_due_schedules()
+        path.unlink()
+        assert invoke(write, "daily", **plan) == first
+    with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+        read, write, _ = create_schedule_tools(
+            store, "chat", "Asia/Shanghai", notifier=bind(store, tmp_path)
+        )
+        now = datetime.fromisoformat(first["item"]["trigger_at"]).astimezone(UTC)
+        for day in range(2):
+            assert (
+                store.schedules.dispatch_due_schedules(notification_targets=lambda *_: ("phone",))
+                == 1
+            )
+            assert store.schedules.dispatch_due_schedules() == 0
+            cards, _ = store.notifications.list_user_notifications(**PHONE)
+            assert len(cards) == day + 1
+            assert all(c["attachments"][0]["name"] == path.name for c in cards)
+            if not day:
+                assert cards[0]["id"] == first["notification_id"]
+                store.notifications.card_action(
+                    **PHONE, notification_id=cards[0]["id"], action="confirm"
+                )
+                item = invoke(read, "query", id=sid)["item"]
+                assert item["trigger_at"] == "2026-12-21T08:30:00+08:00"
+                assert item["notification_id"] != first["notification_id"]
+                assert item["delivery_status"] == "scheduled"
+                assert item["last_result"] == "sent"
+                assert invoke(write, "daily", **plan)["schedule_id"] == sid
+            rows, _ = store.schedules.calendar_page(
+                **SCOPE,
+                start=NOW,
+                end=NOW + timedelta(days=4),
+                limit=10,
+                cursor=None,
+                inbox_device="phone",
+            )
+            assert len(rows) == 2
+            assert [n["confirmed"] for _, n in rows] == [True, False]
+            assert [n["status"] for _, n in rows] == ["sent", "sent" if day else "scheduled"]
+            assert len({n["id"] for _, n in rows}) == 2
+            now += timedelta(days=1)
+        assert not store.schedules.dispatch_due_schedules()
+        assert invoke(read, "end", id=sid)["item"]["status"] == "triggered"
+        assert not store._connection.execute(
+            "SELECT 1 FROM scheduled_notification_files"
+        ).fetchone()
+        assert [e.type for e in store.list_events("notification", user_id="u")] == [
+            "device_notification.result",
+            "device_notification.result",
+        ]
+
+
+def test_recurring_device_edits_missed_slots_and_failure_recovery(tmp_path: Path) -> None:
+    now = NOW
+    with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+        read, write, edit = create_schedule_tools(
+            store, "chat", "Asia/Shanghai", notifier=bind(store, tmp_path)
+        )
+        plan = dict(title="Call", content="Meet", targets=["phone"], action="notify_device")
+        first = invoke(write, "weekday", daily_time="09:00", weekdays=[3, 1], **plan)
+        sid = first["schedule_id"]
+        assert first["item"]["trigger_at"] == "2026-12-21T09:00:00+08:00"
+        assert invoke(edit, "pause", id=sid, pause=True)["item"]["status"] == "paused"
+        now += timedelta(days=2)
+        assert not store.schedules.dispatch_due_schedules()
+        assert not store.schedules.calendar_page(
+            **SCOPE,
+            start=NOW,
+            end=now + timedelta(days=2),
+            limit=10,
+            cursor=None,
+            inbox_device="phone",
+        )[0]
+        assert (
+            invoke(edit, "resume", id=sid, pause=False)["item"]["trigger_at"]
+            == "2026-12-23T09:00:00+08:00"
+        )
+        now += timedelta(days=9, minutes=10)
+        assert (
+            store.schedules.dispatch_due_schedules(notification_targets=lambda *_: ("phone",)) == 1
+        )
+        assert store.notifications.list_user_notifications(**PHONE) == ([], None)
+        item = invoke(read, "missed", id=sid)["item"]
+        assert item["last_result"] == "stale"
+        assert item["trigger_at"] == "2027-01-04T09:00:00+08:00"
+        now = datetime.fromisoformat(item["trigger_at"]).astimezone(UTC)
+        assert store.schedules.dispatch_due_schedules(notification_targets=lambda *_: ()) == 1
+        assert invoke(read, "failed", id=sid)["item"]["last_result"] == "failed"
+        now += timedelta(days=2)
+        assert (
+            store.schedules.dispatch_due_schedules(notification_targets=lambda *_: ("phone",)) == 1
+        )
+        assert len(store.notifications.list_user_notifications(**PHONE)[0]) == 1
+        single = invoke(edit, "once", id=sid, trigger_at=(now + timedelta(minutes=1)).isoformat())
+        assert single["item"]["daily_time"] is None and single["item"]["weekdays"] is None
+        updated = invoke(edit, "again", id=sid, daily_time="09:05")
+        assert updated["item"]["trigger_at"] == "2027-01-06T09:05:00+08:00"
+        invoke(edit, "cancel", id=sid, delete=True)
+        now += timedelta(days=1)
+        assert not store.schedules.dispatch_due_schedules()
+        assert len(store.notifications.list_user_notifications(**PHONE)[0]) == 1
+
+
+def test_recurring_partial_delivery_admin_control_and_expiry(tmp_path: Path) -> None:
+    now = NOW
+    with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+        bind(store, tmp_path)
+        store.register_device(Device(device_id="pc", user_id="u"))
+        schedules = store.schedules
+        args = dict(
+            **SCOPE,
+            title="Wake",
+            body="Morning",
+            daily_time="09:05",
+            targets=("pc", "phone"),
+            files=[],
+            expires_at=now + timedelta(days=2, minutes=5),
+            request_key="weekday",
+            fingerprint="weekday",
+        )
+        with pytest.raises(ValueError, match="截止"):
+            schedules.schedule_notification(**args, until_at=now + timedelta(minutes=5))
+        plan = schedules.schedule_notification(**args)
+        sid = plan["schedule_id"]
+        schedules.control("u", "chat", sid, 1, "pause")
+        with pytest.raises(ValueError, match="USER_LOCKED"):
+            schedules.update_schedule(**SCOPE, id=sid, pause=False)
+        schedules.control("u", "chat", sid, 2, "resume")
+        now += timedelta(minutes=5)
+        assert schedules.dispatch_due_schedules(notification_targets=lambda *_: ("phone",)) == 1
+        now += timedelta(days=1)
+        assert (
+            schedules.dispatch_due_schedules(notification_targets=lambda *_: ("phone", "pc")) == 1
+        )
+        cards, _ = store.notifications.list_user_notifications(**PHONE)
+        assert {card["status"] for card in cards} == {"sent", "partial"}
+        assert all(set(card["targets"]) == {"pc", "phone"} for card in cards)
+        assert schedules.get_schedule(**SCOPE, id=sid).status == "triggered"
+        stop = schedules.schedule_notification(
+            **(args | {"request_key": "stop", "expires_at": None})
+        )
+        schedules.control("u", "chat", stop["schedule_id"], 1, "retire")
+        now += timedelta(days=1)
+        assert not schedules.dispatch_due_schedules()
+
+
+def test_past_one_shot_does_not_block_repeating_device_reminder(tmp_path: Path) -> None:
+    now = NOW
+    with SQLiteStore(tmp_path / "db", clock=lambda: now) as store:
+        _, write, _ = create_schedule_tools(
+            store, "chat", "Asia/Shanghai", notifier=bind(store, tmp_path)
+        )
+        plan = dict(title="Note", content="Look", targets=["phone"], action="notify_device")
+        invoke(write, "past", trigger_at=(now - timedelta(hours=2)).isoformat(), **plan)
+        invoke(write, "daily", daily_time="09:01", **plan)
+        for expected in (1, 2):
+            assert (
+                store.schedules.dispatch_due_schedules(notification_targets=lambda *_: ("phone",))
+                == 1
+            )
+            assert len(store.notifications.list_user_notifications(**PHONE)[0]) == expected
+            now += timedelta(minutes=1)
+
+
 def test_existing_reminder_replay_and_unbound_device(tmp_path: Path) -> None:
     now = NOW
     due = NOW + timedelta(minutes=1)
@@ -237,7 +423,12 @@ def test_user_question_returns_to_the_asking_conversation(tmp_path: Path, dismis
             store.questions.dismiss(**PHONE, id=asked["id"])
         else:
             store.questions.answer(**PHONE, id=asked["id"], selected_options=["Mon", "Tue"])
-        (event,) = store.list_events("notification", user_id="u")
+        layer = "notification" if dismiss else "conversation"
+        (event,) = store.list_events(layer, user_id="u")
         assert event.source_id == "user_message"
         assert event.correlation_id == asked["id"]
-        assert event.type == ("question.dismissed" if dismiss else "question.answered")
+        assert event.type == ("question.dismissed" if dismiss else "user.message")
+        if not dismiss:
+            assert not store.list_events("notification", user_id="u")
+            assert event.payload["text"] == "Mon、Tue"
+            assert "question" not in event.payload

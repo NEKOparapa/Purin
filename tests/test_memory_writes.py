@@ -267,6 +267,8 @@ def test_runner_persists_direct_writes_and_checks_diary_coverage(
         async def stream(self, context):
             self.turn += 1
             if self.turn == 1:
+                names = [tool.name for tool in context.tools]
+                assert names.count("event_query") == 1 and "perception_read" not in names
                 call = ToolCall("find", "memory_read", {"path": "note/miss.md"})
             elif self.turn == 2:
                 call = ToolCall("create", "memory_write", {"path": target, "content": "初始草稿"})
@@ -299,7 +301,7 @@ def test_runner_persists_direct_writes_and_checks_diary_coverage(
         model,
         vault,
         MemorySettings(),
-        perception_read=Tool("perception_read", "test", EmptyArgs, unused),
+        event_query=Tool("event_query", "test", EmptyArgs, unused),
     )
     task = runner.run("maintenance", "整理", today=date(2026, 12, 8), validate_before_commit=check)
     if covered:

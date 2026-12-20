@@ -73,24 +73,30 @@ class ForYouStore:
         summary: str,
         content: str,
         expires_at: float | None = None,
-        source_focus_id: str | None = None,
         key: str | None = None,
+        deduplicate: bool = False,
     ) -> str:
         now = self._begin_delivery(user, room, expires_at)
         key = key or "mat_" + uuid4().hex
         raw = content.encode()
+        digest = sha256(raw).hexdigest()
+        if deduplicate and self._db.execute(
+            f"SELECT 1 FROM user_materials WHERE {_VISIBLE} "
+            "AND (name=? COLLATE NOCASE OR digest=?) LIMIT 1",
+            (user, room, now, name, digest),
+        ).fetchone():
+            raise ValueError("同名或相同内容的资料已存在。请先查看，只有新进展才补充原文。")
         self._db.execute(
-            "INSERT INTO user_materials(id,user_id,conversation_id,source_focus_id,"
-            "name,summary,data,digest,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO user_materials(id,user_id,conversation_id,"
+            "name,summary,data,digest,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?)",
             (
                 key,
                 user,
                 room,
-                source_focus_id,
                 name,
                 summary,
                 raw,
-                sha256(raw).hexdigest(),
+                digest,
                 now,
                 expires_at,
             ),
@@ -101,7 +107,6 @@ class ForYouStore:
         self,
         user: str,
         room: str,
-        source: str | None,
         *,
         title: str,
         next_step: str,
@@ -111,9 +116,9 @@ class ForYouStore:
         now = self._begin_delivery(user, room, expires_at)
         key = key or "follow_" + uuid4().hex
         self._db.execute(
-            "INSERT INTO user_followups(id,user_id,conversation_id,source_focus_id,"
-            "title,next_step,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?)",
-            (key, user, room, source, title, next_step, now, expires_at),
+            "INSERT INTO user_followups(id,user_id,conversation_id,"
+            "title,next_step,updated_at,expires_at) VALUES(?,?,?,?,?,?,?)",
+            (key, user, room, title, next_step, now, expires_at),
         )
         return key
 
@@ -140,11 +145,9 @@ class ForYouStore:
                 )
             ]
             focuses = [
-                {k: row[k] for k in row.keys() if k != "standalone"}
-                | ({"standalone": True} if row["standalone"] else {})
+                {**dict(row), "standalone": True}
                 for row in self._db.execute(
-                    "SELECT id,title AS goal,next_step,status,version,"
-                    "source_focus_id IS NULL AS standalone FROM user_followups "
+                    "SELECT id,title AS goal,next_step,status,version FROM user_followups "
                     f"WHERE {_VISIBLE} AND status!='closed' ORDER BY updated_at DESC,id",
                     scope,
                 )
@@ -237,44 +240,21 @@ class ForYouStore:
         return version + 1
 
     def change_followup(
-        self, user: str, room: str, key: str, version: int, status: str
-    ) -> str | None:
-        row = self._db.execute(
-            "SELECT source_focus_id,status,version FROM user_followups "
-            f"WHERE {_VISIBLE} AND id=? AND status!='closed'",
-            (user, room, self._store.now_utc().timestamp(), key),
-        ).fetchone()
-        if row is None:
-            raise LookupError
-        if version != row["version"] or status == row["status"]:
-            raise ValueError("Follow-up changed")
-        if row["source_focus_id"] is None:
+        self, user: str, room: str, key: str, version: int, action: str
+    ) -> None:
+        status = {"pause": "paused", "resume": "active"}[action]
+        with self._store._transaction():
+            now = self._store.now_utc().timestamp()
+            row = self._db.execute(
+                f"SELECT status,version FROM user_followups WHERE {_VISIBLE} AND id=? "
+                "AND status!='closed'",
+                (user, room, now, key),
+            ).fetchone()
+            if row is None:
+                raise LookupError
+            if version != row["version"] or status == row["status"]:
+                raise ValueError("Follow-up changed")
             self._db.execute(
                 "UPDATE user_followups SET status=?,updated_at=?,version=version+1 WHERE id=?",
-                (status, self._store.now_utc().timestamp(), key),
-            )
-            return None
-        return str(row["source_focus_id"])
-
-    def limit_followup_expiry(self, user: str, room: str, source: str, expires_at: float) -> None:
-        # A card cannot offer controls beyond the work it controls.
-        self._db.execute(
-            "UPDATE user_followups SET expires_at=min(expires_at,?) "
-            "WHERE user_id=? AND conversation_id=? AND source_focus_id=?",
-            (expires_at, user, room, source),
-        )
-
-    def set_followup_status(self, user: str, room: str, source: str, status: str) -> None:
-        self._db.execute(
-            "UPDATE user_followups SET status=?,updated_at=?,version=version+1 "
-            "WHERE user_id=? AND conversation_id=? AND source_focus_id=?",
-            (status, self._store.now_utc().timestamp(), user, room, source),
-        )
-
-    def set_blocked(self, user: str, room: str, source: str, blocked: bool) -> None:
-        for table in ("user_materials", "user_followups"):
-            self._db.execute(
-                f"UPDATE {table} SET blocked=? "
-                "WHERE user_id=? AND conversation_id=? AND source_focus_id=?",
-                (blocked, user, room, source),
+                (status, now, key),
             )

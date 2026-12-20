@@ -41,6 +41,16 @@
 .log-row[data-kind=notification] { --marker: var(--notification); }
 .log-row[data-kind=failed] { --marker: var(--error); }
 .log-row[data-kind=failed] .log-marker { background: var(--marker); border-radius: 2px; transform: rotate(45deg); }
+.log-row[data-kind=summary] { --marker: var(--primary); }
+.log-row[data-kind=summary] .log-marker { border-radius: 2px; transform: rotate(45deg); }
+.log-current-summary { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.log-current-summary summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.log-current-summary summary span { margin-left: 6px; font-weight: 400; font-size: 12px; color: var(--quiet); }
+.log-current-summary[open] .log-text { margin-top: 10px; }
+.log-summary { border-left: 3px solid var(--marker); padding: 8px 12px; background: var(--grouped); border-radius: 4px; }
+.log-summary header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.log-summary strong { color: var(--marker); }
+.log-summary-error { margin: 4px 0 0; color: var(--error); font-size: 13px; }
 .log-body { min-width: 0; padding-left: 4px; }
 .log-body > header, .log-tool-details header {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; line-height: 21px;

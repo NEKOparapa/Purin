@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -20,6 +21,23 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 _TOOL_RUN_PREFIX = "background:"
+
+
+def _history_receipt(content: str) -> str:
+    """Keep counts, never duplicate personal excerpts or validation errors in the audit log."""
+    try:
+        result = json.loads(content)
+        return encode_json(
+            {
+                **{layer + "_hits": len(result.get(layer, []))
+                   for layer in ("conversation", "perception", "notification", "record")},
+                "chat_context": sum(
+                    len(item.get("following", [])) for item in result.get("conversation", [])
+                ),
+            }
+        )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return "[历史查询结果已隐藏]"
 
 
 class AgentRun:
@@ -56,7 +74,8 @@ class AgentRun:
                 "JOIN agent_runs current ON current.user_id=original.user_id "
                 "AND current.agent=original.agent "
                 "WHERE current.id=? AND current.status='running' AND t.delivered_to IS NULL "
-                "ORDER BY t.id LIMIT 8", (self._id,),
+                "AND (current.agent!='support' OR json_extract(t.content,'$.conversation_id')=?) "
+                "ORDER BY t.id LIMIT 8", (self._id, source_conversation),
             ).fetchall()
             for row in rows:
                 if row["agent"] == "memory":
@@ -117,7 +136,11 @@ class AgentRun:
             data["perception_batch_text"] = perception_batch_text
         if data.get("name") == "user_inbox_read" and not data.get("is_error"):
             data["content"] = "[为你查询结果已隐藏]"
+        if data.get("name") == "event_query":
+            data["content"] = _history_receipt(data["content"])
         for call in data.get("tool_calls", ()):
+            if call["name"] == "event_query":
+                call["arguments"] = {"query": "[历史查询参数已隐藏]"}
             if call["name"] in {"user_inbox_write", "user_inbox_edit"} and (
                 "content" in call["arguments"]
             ):

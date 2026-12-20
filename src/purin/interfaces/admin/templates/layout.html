@@ -21,10 +21,10 @@
       <a href="/admin/devices"{% if page == 'devices' %} aria-current="page"{% endif %}>设备绑定</a>
       <a href="/admin/keys"{% if page == 'keys' %} aria-current="page"{% endif %}>模型密钥</a>
       {{ record_link('/admin/events') }}
+      <a href="/admin/dispatch{% if conversation %}?{{ {'conversation': conversation}|urlencode }}{% endif %}"{% if page == 'dispatch' %} aria-current="page"{% endif %}>调度中心</a>
       <a href="/admin/agents"{% if page == 'agents' %} aria-current="page"{% endif %}>Agent 架构</a>
       {{ record_link('/admin/agent-runs') }}
       <a href="/admin/memory"{% if page == 'memory' %} aria-current="page"{% endif %}>Agent记忆</a>
-      {% if has_support %}<a href="/admin/support"{% if page == 'support' %} aria-current="page"{% endif %}>生活支援</a>{% endif %}
       <a href="/admin/settings"{% if page == 'settings' %} aria-current="page"{% endif %}>其他设置</a>
     </nav>
     <form class="signout" method="post" action="/admin/logout">

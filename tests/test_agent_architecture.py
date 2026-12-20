@@ -6,7 +6,7 @@ from unittest.mock import patch
 import aiohttp
 import pytest
 
-from purin.agent import AgentContext, AssistantMessage, ModelEvent
+from purin.agent import AgentContext, AssistantMessage, ModelEvent, UserMessage
 from purin.application.models import ModelSet
 from purin.application.service import ConversationService
 from purin.config.models import AppConfig
@@ -14,6 +14,16 @@ from purin.events.core import Device
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import build_memory_prompt
 from purin.memory.prompt import memory_sections
+
+SUPPORT_SECTIONS = [
+    "support-base",
+    "support-memory",
+    "support-notes",
+    "support-wake",
+    "support-blackboard",
+    "support-plan",
+    "support-inbox",
+]
 
 
 class EchoModel:
@@ -105,24 +115,20 @@ def test_admin_agent_snapshot(
                 if with_vault:
                     memory_tool_names = {tool["name"] for tool in rows["memory"]["tools"]}
                     perception_tool_names = {tool["name"] for tool in rows["perception"]["tools"]}
-                    assert {
-                        "memory_read",
-                        "memory_write",
-                        "memory_edit",
-                        "perception_read",
-                    } <= memory_tool_names
-                    assert {
-                        "memory_read",
-                        "memory_write",
-                        "memory_edit",
-                        "perception_read",
-                    } <= perception_tool_names
-                    assert {
-                        "memory_read",
-                        "memory_write",
-                        "memory_edit",
-                        "perception_read",
-                    } <= dynamic_tool_names
+                    writers = {"memory_write", "memory_edit"}
+                    assert {"event_query", "memory_read"} <= main_preview_tools
+                    assert not writers & main_preview_tools
+                    assert {"event_query", "memory_read", *writers} <= memory_tool_names
+                    assert {"event_query", "memory_read", *writers} <= perception_tool_names
+                    assert not {"Mcp", "ConnectorList", "schedule_write", "schedule_edit"} & (
+                        perception_tool_names
+                    )
+                    assert {"memory_read", *writers} <= dynamic_tool_names
+                    for agent in rows.values():
+                        assert "perception_read" not in {tool["name"] for tool in agent["tools"]}
+                        assert "perception_read" not in agent["assembled_prompt"]
+                    assert all(n not in rows["main"]["assembled_prompt"] for n in writers)
+                    assert "event_query" in rows["memory"]["assembled_prompt"]
                     assert not ({"read", "write", "edit", "exec"} & memory_tool_names)
                     assert not ({"read", "write", "edit", "exec"} & perception_tool_names)
                 assert rows["main"]["system_prompt"] == "main base"
@@ -148,21 +154,17 @@ def test_admin_agent_snapshot(
                         "continuity-blackboard",
                         "continuity-daily",
                     ]
-                    assert [s["id"] for s in rows["support"]["prompt_sections"]] == [
-                        "support-base",
-                        "support-wake",
-                        "support-state",
-                        "support-signals",
-                        "support-memory",
-                    ]
-                    assert "========== [系统提示词 · system_prompt] ==========" in (
-                        rows["support"]["assembled_prompt"]
+                    assert [s["id"] for s in rows["support"]["prompt_sections"]] == SUPPORT_SECTIONS
+                    assert (
+                        "========== [系统提示词 · system_prompt] =========="
+                        in (rows["support"]["assembled_prompt"])
                     )
-                    assert "========== [启动拼接输入 · 支援工作资料] ==========" in (
-                        rows["support"]["assembled_prompt"]
+                    assert (
+                        "========== [启动拼接输入 · 支援工作资料] =========="
+                        in (rows["support"]["assembled_prompt"])
                     )
-                    assert "## 一、运行环境与本次唤醒" in rows["support"]["assembled_prompt"]
-                    assert "## 四、长期记忆与共享黑板" in rows["support"]["assembled_prompt"]
+                    assert "## 四、本次唤醒" in rows["support"]["assembled_prompt"]
+                    assert "## 二、用户画像" in rows["support"]["assembled_prompt"]
                 else:
                     assert [s["id"] for s in rows["main"]["prompt_sections"]] == ["base"]
                     assert rows["main"]["assembled_prompt"] == "main base"
@@ -288,20 +290,19 @@ def test_admin_agent_snapshot(
                     ) as resp:
                         assert resp.status == 200
                         support_preview = await resp.json()
-                    assert [s["id"] for s in support_preview["prompt_sections"]] == [
-                        "support-base",
-                        "support-wake",
-                        "support-state",
-                        "support-signals",
-                        "support-memory",
-                    ]
-                    assert "用户输入 #1" in support_preview["assembled_prompt"]
-                    assert "private chat" not in str(support_preview)
+                    assert [s["id"] for s in support_preview["prompt_sections"]] == SUPPORT_SECTIONS
+                    assert "manual.md" in support_preview["prompt_sections"][2]["content"]
+                    assert "private chat" not in support_preview["assembled_prompt"]
+                    assert "正在审查架构" in support_preview["prompt_sections"][4]["content"]
+                    assert "another private chat" not in str(support_preview)
+                    assert "运行结构已隐藏" not in str(support_preview)
+                    async with client.get(f"{base}/agents/activity", headers=headers) as resp:
+                        assert "private chat" not in str(await resp.json())
                 else:
                     assert main["system_prompt"] == "main base"
                 assert main["runtime"]["phase"] == "idle"
                 assert main["runtime"]["events"][0]["type"] == "agent_end"
-                assert "private chat" not in str(actual)
+                assert "private chat" not in str(main)
                 assert {t["name"] for t in main["tools"]} == descriptors.keys()
 
     asyncio.run(run())
@@ -321,8 +322,9 @@ def test_support_startup_plain_text_and_actual_run_preview(
             self.inputs: list[str] = []
 
         async def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
+            assert isinstance(context.messages[0], UserMessage)
             self.inputs.append(context.messages[0].text)
-            yield AssistantMessage(text="已完成巡检，暂无新增事项。")
+            yield AssistantMessage(text="暂无新增事项。")
 
     password = "local-test-admin-password"
     monkeypatch.setenv("PURIN_ADMIN_PASSWORD", password)
@@ -359,39 +361,52 @@ def test_support_startup_plain_text_and_actual_run_preview(
 
                 support = service.scheduler.support_worker
                 assert support is not None
+                plan = service.scheduler.memory_vaults["local"].resolve("support/plan.md")
+                plan.write_text("# 支援计划\n\n- 继续查 USB 故障", encoding="utf-8")
                 with store._transaction():
                     store.support.enqueue(
                         "local",
                         "room",
                         "discovery",
-                        "每日巡检测试",
+                        "自主发现测试",
                         store.support.now() - 1,
                         store.support.now() + 3600,
                     )
                 await support.work("local", owner_id=service.scheduler._owner_id)
                 assert len(support_model.inputs) == 1
                 raw_input = support_model.inputs[0]
-                assert "secret dialogue line" in raw_input
+                assert "secret dialogue line" not in raw_input
                 assert not raw_input.lstrip().startswith("{")
                 assert "\n{" not in raw_input
-                assert "## 一、运行环境与本次唤醒" in raw_input
-                assert "## 二、关注事项、规则与支援进展" in raw_input
-                assert "## 三、会话动态与支援信号" in raw_input
-                assert "## 四、长期记忆与共享黑板" in raw_input
+                assert "## 四、本次唤醒" in raw_input
+                assert "## 七、最近事项" in raw_input
+                assert "## 三、记忆概览" in raw_input
+                assert "## 二、用户画像" in raw_input
 
                 assert service.http is not None and service.http.agent_architecture is not None
                 snap = await service.http.agent_architecture.snapshot(details=True)
                 support_row = next(a for a in snap["agents"] if a["id"] == "support")
+                main_row = next(a for a in snap["agents"] if a["id"] == "main")
+                for role in (main_row, support_row):
+                    names = {t["name"] for t in role["tools"]}
+                    assert {"schedule_write", "schedule_edit", "schedule_read"} <= names
+                    assert "event_query" in names
+                    assert (
+                        not {"support_message", "support_artifact_read", "support_history"} & names
+                    )
+                    assert "support_message" not in role["assembled_prompt"]
                 assert support_row["request"] is not None
                 assert support_row["request"]["conversation"] == "room"
-                assert [s["id"] for s in support_row["prompt_sections"]] == [
-                    "support-base",
-                    "support-wake",
-                    "support-state",
-                    "support-signals",
-                    "support-memory",
-                ]
-                assert "每日巡检测试" in support_row["assembled_prompt"]
-                assert "secret dialogue line" not in str(support_row)
+                assert [s["id"] for s in support_row["prompt_sections"]] == SUPPORT_SECTIONS
+                assert "自主发现测试" in support_row["assembled_prompt"]
+                assert raw_input in support_row["assembled_prompt"]
+                assert "继续查 USB 故障" in support_row["prompt_sections"][5]["content"]
+                plan.write_text("# 新计划", encoding="utf-8")
+                assert "运行结构已隐藏" not in str(support_row)
+                pinned = await service.http.agent_architecture.inspect(
+                    "support", request_id=support_row["request"]["id"], conversation=None
+                )
+                assert pinned["assembled_prompt"] == support_row["assembled_prompt"]
+                assert pinned["prompt_sections"] == support_row["prompt_sections"]
 
     asyncio.run(run())

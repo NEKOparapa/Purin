@@ -469,10 +469,16 @@ class RecordStore:
         ).fetchone()
         if row is None:
             raise LookupError("Unknown record item")
-        if row["payload_path"] is None:
-            raw = row["payload_json"]
+        return self.read_payload(row["payload_json"], row["payload_path"])
+
+    def read_payload(self, inline: str | None, relative: str | None) -> RecordContent:
+        """Read an already scoped row, without using the SQLite connection from a worker thread."""
+        if relative is None:
+            if inline is None:
+                raise EventError("Missing record content")
+            raw = inline
         else:
-            path = payload_path(self.directory, row["payload_path"])
+            path = payload_path(self.directory, relative)
             with path.open("rb") as source:
                 data = source.read(MAX_BATCH_BYTES + 1)
             if (

@@ -1,13 +1,12 @@
 import {
-  Bell, BrainCircuit, HandHeart, ListFilter, MessagesSquare, Radio, UserRound,
+  CalendarDays, FileText, HandHeart, Inbox, ListFilter, MessagesSquare, Radio,
 } from 'lucide-react'
 import { AgentFlow, FlowLink, type FlowLayout } from './agent-flow'
 
 const modes = { observe: '仅观察', prepare_only: '仅准备', proactive: '主动支援' }
 
-export function SupportFlow({ config, overview = false, active }: {
+export function SupportFlow({ config, active }: {
   config: DOMStringMap
-  overview?: boolean
   active?: boolean
 }) {
   const mode = config.mode as keyof typeof modes
@@ -19,52 +18,42 @@ export function SupportFlow({ config, overview = false, active }: {
   const layout: FlowLayout = {
     steps: [
       {
-        id: 'source', title: '信号来源', label: perception ? '交流、日程、感知、时间' : '交流 · 日程 · 时间', icon: Radio,
-        detail: '对话结束、日程到期、定时巡检和事项复查都能产生机会。' +
-          (perception ? '已启用阅读进度和应用变化。' : '当前未授权感知信号。') +
-          (location ? '可使用到达与离开信号。' : ''),
+        id: 'source', title: '近期线索', label: '黑板 · 笔记 · 计划', icon: Radio,
+        detail: '结合共享黑板、笔记概览、支援计划和「为你」最近事项，按需回查当前账号的交流、获准感知、通知和导入记录。' +
+          (perception ? '参考阅读进度、应用名和筛选后的窗口标题。' : '当前未授权感知信号。') +
+          (perception && location ? '可使用到达与离开信号。' : ''),
       },
       {
-        id: 'trigger', title: '触发器', label: '匹配、去重与冷却', icon: ListFilter,
-        detail: '按账号和会话匹配事件、时刻和时间窗口。去重、冷却和检查预算后才安排支援运行。覆盖不足时保留未知。',
+        id: 'trigger', title: '唤醒条件', label: '新动态 · 日程', icon: ListFilter,
+        detail: observe ? '仅记录已有支援日程的触发情况。' :
+          '本会话有新动态时，距启用或上次自主发现至少 4 小时再检查。安排给支援 Agent 的日程到点时也会唤醒。',
       },
       {
-        id: 'support', title: '支援 Agent', label: '评估与准备', icon: HandHeart,
-        detail: '结合触发原因、关注事项和近期反馈判断能做什么。它可以准备练习或清单，只有主 Agent 可以决定如何联系用户。', inactive: observe,
+        id: 'support', title: '支援 Agent', label: '发现问题 · 查资料', icon: HandHeart,
+        detail: observe ? '仅观察已有支援日程，不运行支援模型。' :
+          '主动查证还没解决的问题，把可行的办法放进「为你」。近期进展和下一步写进支援计划，详细资料记入笔记。通过日程表给自己或主 Agent 安排单次、每天或每周的工作。', inactive: observe,
       },
       {
-        id: 'notification', title: '通知层', label: '信息与附件清单', icon: Bell,
-        detail: '支援材料统一通过 support.handoff 交接。可以在主会话空闲时唤醒，也可以等待下次会话。附件按授权和有效期读取。', inactive: localOnly,
+        id: 'material', title: '整理资料', label: '步骤 · 验证 · 来源', icon: FileText,
+        detail: '授权联网后可搜索公开信息、查阅原文。已有同题资料时，先读原文，再补充新发现。', inactive: observe,
       },
       {
-        id: 'main', title: '主 Agent', label: '决定是否推进', icon: MessagesSquare,
-        detail: '选用、延后、要求补充或静默跳过。选用后才可主动回复或安排设备通知，发送前再次核对事项、免打扰时段和预算。', inactive: localOnly,
-      },
-    ],
-    peers: [
-      {
-        id: 'memory', title: '支援记忆', icon: BrainCircuit, direction: 'both', inactive: observe,
-        detail: '保存目标、复查时间、规则版本和行动记录。每次唤醒只加载相关上下文，反馈会更新原来的行动记录。',
-      },
-      {
-        id: 'user', title: '用户', icon: UserRound, direction: 'both', inactive: localOnly,
-        detail: '通过主会话接收回复，或通过已授权设备接收文件。可以要求稍后再看、停止某件事，或在生活支援页暂停全部支援。',
+        id: 'inbox', title: '为你', label: '静默投递', icon: Inbox,
+        detail: '资料进入当前会话的「为你」，不会额外发送消息或提醒。关闭主动联系后仍可使用。', inactive: observe,
       },
     ],
-    loops: [
+    branch: [
       {
-        id: 'rules', title: '维护规则', path: 'rules', inactive: observe,
-        detail: '支援 Agent 查询信号目录，先用近七天样本试跑，再发布新版本。它可以收窄、暂停或停用自己的规则，用户暂停的规则须由用户恢复。',
+        id: 'schedule', title: '日程表', label: '安排主 Agent 跟进', icon: CalendarDays,
+        detail: '支援 Agent 可以给主 Agent 安排工作，日程到点后由主 Agent 处理。', inactive: localOnly,
       },
       {
-        id: 'feedback', title: '决定 · 回执 · 用户反馈', path: 'feedback', inactive: localOnly,
-        detail: '主 Agent 的决定、设备回执和用户意愿分别记账。已读不代表认可。支援 Agent 复查时会依据反馈调整下一步。',
+        id: 'main', title: '主 Agent', label: '决定是否联系你', icon: MessagesSquare,
+        detail: '主 Agent 根据你的偏好、免打扰时段和联系间隔决定是否跟进。', inactive: localOnly,
       },
     ],
   }
   return <AgentFlow name="支援 Agent" support layout={layout} inactive={paused} active={active}
     badge={<span className="sf-mode">{paused ? '已暂停' : modes[mode]}</span>}
-    link={<FlowLink href={overview ? '/admin/agents#support' : '/admin/support'}>
-      {overview ? '查看模型与工具' : '管理生活支援'}
-    </FlowLink>} />
+    link={<FlowLink href="/admin/dispatch">查看调度中心</FlowLink>} />
 }

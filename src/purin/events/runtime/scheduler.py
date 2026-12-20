@@ -147,19 +147,11 @@ class RunScheduler:
         self._reply_device: ContextVar[str | None] = ContextVar(
             f"purin-reply-device-{id(self)}", default=None
         )
-        self._memory_character_write: ContextVar[bool] = ContextVar(
-            f"purin-character-write-{id(self)}", default=False
-        )
 
     @property
     def reply_device_id(self) -> str | None:
         """当前运行的回复设备。它启动的后台任务也会继承同一目标。"""
         return self._reply_device.get()
-
-    @property
-    def memory_character_write_allowed(self) -> bool:
-        """Only a foreground user conversation may act on an explicit character instruction."""
-        return self._memory_character_write.get()
 
     def subscribe(self, listener: RuntimeListener) -> Callable[[], None]:
         """订阅带有会话 ID 的文本增量、工具和运行事件。"""
@@ -176,8 +168,6 @@ class RunScheduler:
         self._changed.set()
 
     def _wake_consumer(self, source: WakeSource, user_id: str | None) -> None:
-        if self.support_worker and source in ("conversation", "notification", "perception"):
-            self.support_worker.wakeup(user_id)
         if source == "perception":
             if self.perception_worker is not None and user_id is not None:
                 self.perception_worker.wakeup(user_id)
@@ -344,11 +334,13 @@ class RunScheduler:
 
     def _dispatch_ready(self, loop: asyncio.AbstractEventLoop) -> None:
         self._settle_pending_failures()
-        self.store.schedules.dispatch_due_schedules(
+        dispatched = self.store.schedules.dispatch_due_schedules(
             limit=32,
             owner_id=self._owner_id,
             notification_targets=self.notification_targets,
         )
+        if dispatched and self.support_worker:
+            self.support_worker.wakeup(None)
         if self.store.sessions.expire_unread_jobs(owner_id=self._owner_id):
             self._changed.set()
         for run_id, signal in self._input_signals.items():
@@ -512,7 +504,6 @@ class RunScheduler:
             await asyncio.sleep(0)
             logger.info("事件任务开始")
             event = self.store.get_event(job.event_id)
-            self._memory_character_write.set(event.layer == "conversation")
             # 当前 worker 只运行一个 job。后台工具创建的任务会继承这个目标。
             self._reply_device.set(event.reply_device_id)
             vault = self.memory_vaults.get(event.user_id)
@@ -574,7 +565,6 @@ class RunScheduler:
             self._workers.pop(job.job_id, None)
             self._active_conversations.discard(job.conversation_id)
             self._managed.reset(token)
-            self._memory_character_write.set(False)
             self.wakeup()
 
     def _commit_failure(self, job_id: str, failure: _PendingFailure) -> None:

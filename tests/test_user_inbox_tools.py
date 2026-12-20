@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from purin.agent import Tool, ToolContext
+from purin.agent import Tool, ToolContext, ToolResult
 from purin.agent.tools.support import SupportSession
 from purin.agent.tools.user_inbox import create_user_inbox_tools
 from purin.config.models import SupportAgentSettings
@@ -23,15 +23,18 @@ type Tools = tuple[Tool[Any], ...]
 
 def call(tools: Tools, tool_name: str, *, run_id: str | None = None, **args: Any) -> Any:
     tool = next(t for t in tools if t.name == tool_name)
-    result = asyncio.run(
-        tool.execute(tool.parameters.model_validate(args, strict=True), ToolContext("c", 1, run_id))
-    )
+
+    async def execute() -> ToolResult:
+        validated = tool.parameters.model_validate(args, strict=True)
+        return await tool.execute(validated, ToolContext("c", 1, run_id))
+
+    result = asyncio.run(execute())
     if result.is_error:
         raise ValueError(result.content)
     return json.loads(result.content)
 
 
-def test_shared_tools_staged_edits_and_user_state() -> None:
+def test_shared_tools_immediate_edits_and_user_state() -> None:
     with SQLiteStore(clock=lambda: NOW) as store:
         store.register_conversation("room", "u")
         main = create_user_inbox_tools(store, "u", "room")
@@ -42,12 +45,12 @@ def test_shared_tools_staged_edits_and_user_state() -> None:
         )
         mid = paper["id"]
         assert not paper["staged"] and paper["version"] == 1
-        assert not store.support.rows("SELECT * FROM support_artifacts")
+        assert not store.support.rows("PRAGMA table_info(support_artifacts)")
         store.support.configure(SupportAgentSettings(enabled=True, mode="prepare_only"), {"u"})
 
         def worker() -> SupportSession:
             r = store.support
-            return SupportSession(r, "u", "room", "batch", r.state("u")["policy_epoch"])
+            return SupportSession(r, "u", "room", r.state("u")["policy_epoch"])
 
         stage = worker()
         tools = stage.tools()
@@ -59,11 +62,11 @@ def test_shared_tools_staged_edits_and_user_state() -> None:
         assert not store.for_you.overview("u", "room")["materials"][0]["read"]
         call(tools, "user_inbox_edit", id=mid, expected_version=1, content="y")
         second = call(tools, "user_inbox_write", name="two.txt", summary="Two", content="2")
-        assert second["staged"]
+        assert not second["staged"]
         call(tools, "user_inbox_edit", id=second["id"], expected_version=1, summary="Second")
         assert call(tools, "user_inbox_read", id=second["id"])["summary"] == "Second"
-        assert call(main, "user_inbox_read")["total"] == 1
-        assert call(main, "user_inbox_read", id=mid) == first
+        assert call(main, "user_inbox_read")["total"] == 2
+        assert call(main, "user_inbox_read", id=mid)["content"] == "y"
         with store._transaction():
             stage.commit()
         assert call(main, "user_inbox_read", id=mid)["content"] == "y"
@@ -74,11 +77,16 @@ def test_shared_tools_staged_edits_and_user_state() -> None:
 
         stale = worker()
         call(stale.tools(), "user_inbox_write", name="extra.md", summary="Extra", content="3")
-        call(stale.tools(), "user_inbox_edit", id=mid, expected_version=2, content="old")
+        with pytest.raises(ValueError, match="已归档"):
+            call(stale.tools(), "user_inbox_edit", id=mid, expected_version=2, content="old")
+        call(main, "user_inbox_edit", id=second["id"], expected_version=2, content="new")
+        with pytest.raises(ValueError, match="VERSION_CONFLICT"):
+            call(
+                stale.tools(), "user_inbox_edit", id=second["id"], expected_version=2, content="old"
+            )
+        assert call(main, "user_inbox_read")["total"] == 2
+        assert call(main, "user_inbox_read", id=second["id"])["content"] == "new"
         call(main, "user_inbox_edit", id=mid, expected_version=2, summary="Final")
-        with pytest.raises(ValueError, match="VERSION_CONFLICT"), store._transaction():
-            stale.commit()
-        assert call(main, "user_inbox_read")["total"] == 1
         saved = call(main, "user_inbox_read", id=mid)
         assert saved["version"] == 3 and saved["summary"] == "Final" and saved["content"] == "y"
         assert saved["read"] and saved["archived"] and saved["expires_at"] is None
@@ -142,12 +150,12 @@ def test_independent_followup_needs_user_request_and_respects_pause() -> None:
         job = store.sessions.claim_next()
         assert job
         fid = call(main, "user_inbox_write", run_id=job.job_id, **fields)["id"]
-        assert not store.support.rows("SELECT * FROM support_focus")
+        assert not store.support.rows("PRAGMA table_info(support_focus)")
         assert call(main, "user_inbox_read", view="focuses")["focuses"][0]["standalone"]
-        store.support.change_published_focus("u", "room", fid, 1, "pause")
+        store.for_you.change_followup("u", "room", fid, 1, "pause")
         with pytest.raises(ValueError, match="USER_LOCKED"):
             call(main, "user_inbox_edit", id=fid, expected_version=2, title="Ignore")
-        store.support.change_published_focus("u", "room", fid, 2, "resume")
+        store.for_you.change_followup("u", "room", fid, 2, "resume")
         call(main, "user_inbox_edit", id=fid, expected_version=3, next_step="Chapter 2")
         assert call(main, "user_inbox_read", id=fid)["next_step"] == "Chapter 2"
 

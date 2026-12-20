@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
 from purin.agent import AgentContext, Model, ModelEvent, ToolResultMessage
-from purin.agent.tools.perception import create_perception_read_tool
+from purin.agent.tools.event_query import create_event_query_tool
 from purin.events.core.salience import evaluate_bucket
 from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import prepare_background_tools
@@ -188,16 +188,15 @@ class PerceptionWorker:
                             model, self.vaults[user], timezone=self.timezone,
                             max_blackboard_chars=self.settings.max_blackboard_chars,
                             model_timeout=self.settings.model_timeout,
-                            perception_read=create_perception_read_tool(
-                                self.store, user, self.timezone, on_result=model.stage_tool_result
-                            ),
                         )
                         with log_context(user_id=user, conversation_id=room):
                             await agent.run(
                                 activities,
                                 now=self.store.now_utc(),
                                 run_id=run.tool_run_id,
-                                tools=tools,
+                                tools=(*tools, create_event_query_tool(
+                                    self.store, user, on_result=model.stage_tool_result
+                                )),
                                 tool_receipts=receipts,
                                 on_batch_input=model.stage_batch,
                                 record_message=run.append,

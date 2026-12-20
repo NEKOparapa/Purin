@@ -97,6 +97,8 @@ def validate_plan(
     row = db.execute(
         "SELECT id,targets,expires_at FROM scheduled_notifications WHERE schedule_id=?", (entry.id,)
     ).fetchone()
+    if entry.until_at and entry.trigger_at >= entry.until_at:
+        raise ValueError("截止前没有可执行的日程")
     if row["expires_at"] and schedules.stamp(entry.trigger_at) >= row["expires_at"]:
         raise ValueError("通知时间必须早于过期时间")
     if len(entry.content) > 4000:
@@ -153,6 +155,13 @@ def _result_event(
     )
 
 
+def finish(db: sqlite3.Connection, schedule_id: str, status: str) -> None:
+    db.execute(
+        "UPDATE scheduled_notifications SET status=? WHERE schedule_id=?", (status, schedule_id)
+    )
+    db.execute("DELETE FROM scheduled_notification_files WHERE schedule_id=?", (schedule_id,))
+
+
 def dispatch(
     db: sqlite3.Connection,
     entry: ScheduleEntry,
@@ -160,10 +169,12 @@ def dispatch(
     conversation: str,
     now: datetime,
     current_targets: NotificationTargets,
-) -> tuple[EventInput, str | None, str | None]:
-    plan = db.execute(
-        "SELECT * FROM scheduled_notifications WHERE schedule_id=?", (entry.id,)
-    ).fetchone()
+    plan: sqlite3.Row,
+    *,
+    repeat: bool,
+) -> EventInput:
+    # Each occurrence has its own inbox identity. Keep the tool request key on the plan.
+    key = "occurrence:" + plan["id"] if entry.daily_time else plan["request_key"]
     targets: list[str] = json.loads(plan["targets"])
     now_text = schedules.stamp(now)
     failures: dict[str, list[str]] = {}
@@ -189,7 +200,7 @@ def dispatch(
                 now_text,
                 plan["expires_at"],
                 [],
-                plan["request_key"],
+                key,
                 plan["fingerprint"],
                 notification_id=plan["id"],
                 notify_at=schedules.stamp(entry.trigger_at),
@@ -211,7 +222,25 @@ def dispatch(
         db.execute("RELEASE device_inbox")
 
     status = "partial" if sent and failures else "sent" if sent else "failed"
-    db.execute("UPDATE scheduled_notifications SET status=? WHERE id=?", (status, plan["id"]))
-    db.execute("DELETE FROM scheduled_notification_files WHERE schedule_id=?", (entry.id,))
-    event = _result_event(entry, user, conversation, now, plan["id"], status, sent, failures)
-    return event, plan["tool_run_id"], plan["tool_call_id"]
+    if repeat:
+        db.execute(
+            "UPDATE scheduled_notifications SET id=? WHERE schedule_id=?",
+            ("ntf_" + uuid4().hex, entry.id),
+        )
+        if sent:
+            # Detached receipts keep the original targets and result on historical cards.
+            db.execute(
+                "INSERT INTO scheduled_notifications(id,user_id,conversation_id,request_key,"
+                "fingerprint,targets,expires_at,status) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    plan["id"],
+                    user,
+                    conversation,
+                    key,
+                    plan["fingerprint"],
+                    plan["targets"],
+                    plan["expires_at"],
+                    status,
+                ),
+            )
+    return _result_event(entry, user, conversation, now, plan["id"], status, sent, failures)

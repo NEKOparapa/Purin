@@ -120,7 +120,9 @@ def test_offline_reader_books_and_bucket_anchor() -> None:
             assert len(store.list_states(user_id="local", conversation_id="main")) == 3
             state = await repository.refresh_bucket("local", threshold=3, routine_batch_cap=3)
             assert state.bucket_score == 3
-            activities = await repository.search_activities("local", timezone="UTC")
+            _, activities = repository.pending_page(
+                "local", after_seq=0, through_seq=state.scored_seq
+            )
             anchor = next(a.seq for a in activities if a.item.occurred_at.hour == 10)
             assert repository.threshold_anchor(state, 3) == anchor
             # More credit during debounce must not move the original crossing.
