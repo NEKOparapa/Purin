@@ -13,8 +13,11 @@ export interface AgentEvent {
   prompt_chars?: number | null
 }
 
-export interface AgentBlackboard {
+export interface AgentBackground {
   enabled: boolean
+  injection_enabled: boolean
+  truncated: boolean
+  limit: number | null
   path: string
   updated_at: string | null
   chars: number
@@ -56,7 +59,8 @@ export interface Agent {
   prompt_sections: AgentPromptSection[]
   tools: { name: string; description: string; parameters: Record<string, unknown> }[]
   source: string
-  blackboard: AgentBlackboard | null
+  blackboard: AgentBackground | null
+  support_plan: AgentBackground | null
   runtime: {
     active_count: number
     model_count: number

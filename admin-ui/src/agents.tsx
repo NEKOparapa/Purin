@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity, BookOpen, Boxes, ChevronRight, ClipboardList,
-  Cpu, FileText, GitBranch, HandHeart, Layers3, Radio, RefreshCw, Wrench,
+  Cpu, FileText, GitBranch, HandHeart, Layers3, ListTodo, Radio, RefreshCw, Wrench,
 } from 'lucide-react'
 import { AgentGraph, type GraphNode } from './agent-graph'
 import { RoleFlow } from './role-flow'
@@ -11,7 +11,7 @@ import {
   useInspection,
   useAgentSnapshot,
   type Agent,
-  type AgentBlackboard,
+  type AgentBackground,
   type AgentEvent,
   type AgentPromptSection,
   type RequestSummary,
@@ -19,8 +19,8 @@ import {
 
 const roleIcons = { main: Layers3, perception: Radio, memory: BookOpen, support: HandHeart, subagent: GitBranch }
 const phases = { idle: '空闲', running: '运行中', model: '请求模型', tool: '执行工具' }
-const nodeLabels = { prompt: '系统提示词', blackboard: '当前动态', model: '模型配置', tools: '工具清单' }
-const nodeIcons = { prompt: FileText, blackboard: ClipboardList, model: Cpu, tools: Wrench }
+const nodeLabels = { prompt: '系统提示词', blackboard: '当前动态', support_plan: '支援计划', model: '模型配置', tools: '工具清单' }
+const nodeIcons = { prompt: FileText, blackboard: ClipboardList, support_plan: ListTodo, model: Cpu, tools: Wrench }
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 })
@@ -383,23 +383,31 @@ function PromptSections({
   </div>
 }
 
-function BlackboardPanel({ blackboard, injected }: { blackboard: AgentBlackboard | null; injected: boolean }) {
-  if (!blackboard || !blackboard.enabled) {
-    return <p className="muted">当前未启用记忆目录，主 Agent 未挂载当前动态。</p>
-  }
+function backgroundSummary(data: AgentBackground | null) {
+  if (!data?.enabled) return '未启用'
+  if (!data.injection_enabled) return '仅预览'
+  if (!data.rendered) return '暂无内容'
+  return data.chars.toLocaleString('zh-CN') + ' 字符' + (data.truncated ? ' · 已截断' : '')
+}
+
+function BackgroundPanel({ data, label }: { data: AgentBackground | null; label: string }) {
+  if (!data?.enabled) return <p className="muted">当前没有可用的记忆目录。</p>
+  const mode = !data.injection_enabled ? '仅预览，当前未启用注入'
+    : data.rendered ? '每次运行时附在本轮输入前，不写入会话历史' : '已启用，正文为空时跳过'
   return <div className="agent-tool-section">
     <dl className="agent-fields">
-      <div><dt>文件路径</dt><dd><code>{blackboard.path}</code></dd></div>
-      <div><dt>注入方式</dt><dd>{injected
-        ? <>尾部瞬态背景（<code>tail_references</code>），不固化进会话历史</>
-        : '感知 Agent 未启用，当前内容仅供预览。'}</dd></div>
-      <div><dt>最后更新</dt><dd>{blackboard.updated_at
-        ? new Date(blackboard.updated_at).toLocaleString('zh-CN') : '暂无记录'}</dd></div>
+      <div><dt>文件路径</dt><dd><a href={`/admin/memory?path=${encodeURIComponent(data.path)}`}>
+        <code>{data.path}</code></a></dd></div>
+      <div><dt>注入方式</dt><dd>{mode}</dd></div>
+      {data.limit && <div><dt>正文上限</dt><dd>{data.limit.toLocaleString('zh-CN')} 字符
+        {data.truncated && ' · 已截断，可点击文件路径查看全文'}</dd></div>}
+      <div><dt>最后更新</dt><dd>{data.updated_at
+        ? new Date(data.updated_at).toLocaleString('zh-CN') : '暂无记录'}</dd></div>
     </dl>
-    <div className="agent-field-label">当前动态预览（独立于历史请求）</div>
-    {blackboard.rendered
-      ? <pre className="agent-prompt" aria-label="当前动态全文">{blackboard.rendered}</pre>
-      : <p className="muted">当前动态为空。</p>}
+    <div className="agent-field-label">{label}预览（独立于历史请求）</div>
+    {data.rendered
+      ? <pre className="agent-prompt" aria-label={`${label}预览`}>{data.rendered}</pre>
+      : <p className="muted">{label}暂无可注入的内容。</p>}
   </div>
 }
 
@@ -457,14 +465,13 @@ function InputInspector({ agent, selected, conversations, defaultConversation, r
   </div>
 }
 
-function Inspector({ agent, selected, fullPreview = false, blackboardActive = false }: {
-  blackboardActive?: boolean
+function Inspector({ agent, selected, fullPreview = false }: {
   agent: Agent
   selected: Exclude<GraphNode, 'runtime'>
   fullPreview?: boolean
 }) {
   const Icon = nodeIcons[selected]
-  const bbChars = agent.blackboard?.chars ?? 0
+  const background = selected === 'blackboard' || selected === 'support_plan' ? agent[selected] : undefined
   const sections = agent.prompt_sections ?? []
   const assembled = agent.assembled_prompt ?? agent.system_prompt
   const showParts = selected === 'prompt' && !fullPreview && sections.length > 1
@@ -497,8 +504,8 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
         )}
         {fullPreview && <span className="agent-count">{Array.from(assembled).length.toLocaleString('zh-CN')} 字符</span>}
         {selected === 'tools' && <span className="agent-count">{agent.tools.length}</span>}
-        {selected === 'blackboard' && agent.blackboard?.enabled && <span className="agent-count">
-          {bbChars.toLocaleString('zh-CN')} 字符
+        {background?.enabled && <span className="agent-count">
+          {background.chars.toLocaleString('zh-CN')} 字符
         </span>}
       </div>
       {selected === 'tools' && agent.tools.length > 0 && (
@@ -527,12 +534,17 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
         <p>每个角色仅保留本次服务启动以来最近 8 次请求。{agent.source}</p>
       </> : <>
         <p>按当前配置预览，实际内容可能受任务和上下文预算影响。{agent.source}</p>
+        {agent.kind === 'main' && selected === 'prompt' &&
+          <p>当前动态和支援计划随本轮输入提供。可在架构图的对应节点查看最新内容。</p>}
         {agent.kind === 'perception' && selected === 'prompt' &&
           <p>当前动态与今日活动记录随任务输入提供，系统提示词全文不包含这两项。</p>}
         {agent.kind === 'support' && selected === 'prompt' &&
           <p>启动资料包含用户档案、活跃笔记概览、唤醒原因、支援计划、工作经验和「为你」最近事项。允许感知时还会提供当前动态。</p>}
       </>}
     </div>}
+    {selected === 'support_plan' && <p className="agent-source">
+      支援 Agent 在这里记录目标和下一步。主 Agent 按需核实进度，工作经验和其他支援文件不自动注入。
+    </p>}
     {selected === 'blackboard' && <p className="agent-source">
       由感知 Agent 持续刷新，供主 Agent 理解用户当下处境与指代背景。
     </p>}
@@ -547,7 +559,7 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
           onToggle={id => toggleSet(setOpenPrompts, id)}
         />
       )}
-      {selected === 'blackboard' && <BlackboardPanel blackboard={agent.blackboard} injected={blackboardActive} />}
+      {background !== undefined && <BackgroundPanel data={background} label={headingLabel} />}
       {selected === 'tools' && (
         <ToolList
           agent={agent}
@@ -605,10 +617,10 @@ function RecentActivity({ agent }: { agent: Agent }) {
 }
 
 const mainRelations = {
-  memory: '长期记忆', perception: '日常记录', subagent: '任务委派', support: '支援工作',
+  memory: '长期记忆', perception: '日常记录', subagent: '任务委派', support: '支援计划',
 }
 const otherRelations = {
-  memory: '记忆使用方', perception: '动态使用方', subagent: '任务来源', support: '日程协作',
+  memory: '记忆使用方', perception: '动态使用方', subagent: '任务来源', support: '计划与日程',
 }
 
 function Relations({ agent, agents, onVisit }: {
@@ -655,16 +667,11 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
     const chars = Array.from(prompt).length.toLocaleString('zh-CN') + ' 字符'
     return sectionCount > 1 ? `${sectionCount} 部分 · ${chars}` : chars
   }, [prompt, sectionCount])
-  const blackboardActive = Boolean(snapshot?.agents.some(a => a.kind === 'perception' && a.enabled))
-  const blackboardSummary = useMemo(() => {
-    if (agent?.kind !== 'main') return undefined
-    if (!agent.blackboard?.enabled) return '未启用'
-    if (!blackboardActive) return '未注入 · 仅预览'
-    return agent.blackboard.chars > 0
-      ? agent.blackboard.chars.toLocaleString('zh-CN') + ' 字符'
-      : '暂无内容'
-  }, [agent, blackboardActive])
-  const activeNode: GraphNode = selectedNode === 'blackboard' && agent?.kind !== 'main'
+  const background = agent?.kind === 'main' ? {
+    blackboard: backgroundSummary(agent.blackboard),
+    support_plan: backgroundSummary(agent.support_plan),
+  } : undefined
+  const activeNode: GraphNode = (selectedNode === 'blackboard' || selectedNode === 'support_plan') && !background
     ? 'runtime' : selectedNode
   const stale = Boolean(error)
   useEffect(() => {
@@ -755,7 +762,7 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
           <AgentGraph icon={roleIcons[agent.kind]} name={agent.name} model={agent.model}
             promptTitle={agent.kind === 'support' ? '提示词与启动拼接' : undefined}
             promptSummary={promptSummary}
-            blackboardSummary={blackboardSummary}
+            background={background}
             toolCount={agent.tools.length} statusLabel={statusText(agent, stale)}
             activity={stale || !agent.enabled ? 'unknown' : agent.runtime.phase}
             modelActive={!stale && agent.enabled && agent.runtime.model_count > 0}
@@ -771,7 +778,7 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
           ? <InputInspector key={agent.id + activeNode} agent={agent} selected={activeNode}
               conversations={snapshot.conversations} defaultConversation={snapshot.default_conversation}
               revision={snapshot.revision} />
-          : <Inspector key={agent.id} agent={agent} selected={activeNode} blackboardActive={blackboardActive} />}
+          : <Inspector key={agent.id} agent={agent} selected={activeNode} />}
       </div>
     </>}
   </div>

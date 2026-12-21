@@ -7,6 +7,7 @@ from typing import TypedDict
 from markdown_it import MarkdownIt
 from markupsafe import Markup
 
+from purin.events.runtime.context import SUPPORT_PLAN_CHARS
 from purin.events.runtime.perception_agent import parse_blackboard_text
 from purin.memory.frontmatter import daily_reference, split_frontmatter
 from purin.memory.security import CURRENT_PATH, SUPPORT_EXPERIENCE_PATH, SUPPORT_PLAN_PATH
@@ -90,6 +91,11 @@ def read_document(vault: MemoryVault, file: dict[str, object]) -> MemoryDocument
     if path == CURRENT_PATH:
         body = parse_blackboard_text(content).body
         title = _NAMES[CURRENT_PATH]
+    elif path == SUPPORT_PLAN_PATH:
+        info.append((
+            "主 Agent 临时背景",
+            f"主会话每次最多读取 {SUPPORT_PLAN_CHARS} 字正文。空计划跳过，不写入会话历史。",
+        ))
     elif path.startswith("perception/"):
         body = daily_reference(body)
     tokens = _MARKDOWN.parse(body)

@@ -18,6 +18,7 @@ interface Props {
 
 const labels = {
   prompt: '查看提示词', tools: '查看工具', runtime: '查看近期活动', model: '查看模型', blackboard: '预览当前动态',
+  support_plan: '预览支援计划',
 }
 
 function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
@@ -40,7 +41,10 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
 
   if (agent.kind === 'main') {
     const hasVault = agent.blackboard?.enabled
-    const blackboard = hasVault && perception
+    const inputs = [
+      agent.blackboard?.injection_enabled && '当前动态',
+      agent.support_plan?.injection_enabled && '支援计划',
+    ].filter(Boolean)
     const subagents = agents.filter(a => a.kind === 'subagent')
     return {
       steps: [
@@ -50,10 +54,11 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
         },
         {
           id: 'context', title: '组装上下文', icon: Layers3,
-          label: blackboard ? '历史 · 记忆 · 动态' : hasVault ? '历史与长期记忆' : '历史与当前输入',
+          label: inputs.length ? '历史 · 记忆 · 临时背景' : hasVault ? '历史与长期记忆' : '历史与当前输入',
           detail: '恢复当前会话的历史与待处理输入。' +
             (hasVault ? '按预算加载角色、用户档案和笔记索引，按需只读查阅全部工作区。' : '当前预览没有可用的记忆目录。') +
-            (blackboard ? '当前动态作为临时背景附在末尾。' : ''), action: inspect('prompt'),
+            (inputs.length ? `每次运行在本轮输入前附上${inputs.join('和')}，不写入历史。` : ''),
+          action: <>{inspect('prompt')}{agent.support_plan?.enabled && inspect('support_plan')}</>,
         },
         {
           id: 'main', title: agent.name, label: '理解与决策', icon: MessagesSquare,

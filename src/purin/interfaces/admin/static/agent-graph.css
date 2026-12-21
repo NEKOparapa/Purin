@@ -70,8 +70,18 @@
 }
 .agent-node:focus-visible { outline: 2px solid #dbedff; outline-offset: 4px; }
 .agent-node-prompt { grid-area: 1 / 1 / 3 / 2; }
-.agent-graph-has-blackboard .agent-node-prompt { grid-area: 1 / 1 / 2 / 2; }
-.agent-node-blackboard { grid-area: 2 / 1 / 3 / 2; }
+.agent-graph-has-context {
+  grid-template-rows: repeat(6, minmax(0, 1fr));
+  height: 18rem;
+}
+.agent-graph-has-context .agent-wire-input,
+.agent-graph-has-context .agent-wire-output,
+.agent-graph-has-context .agent-node-runtime { grid-row: 1 / 7; }
+.agent-graph-has-context .agent-node-prompt { grid-area: 1 / 1 / 3 / 2; }
+.agent-node-blackboard { grid-area: 3 / 1 / 5 / 2; }
+.agent-node-support_plan { grid-area: 5 / 1 / 7 / 2; }
+.agent-graph-has-context .agent-node-model { grid-row: 1 / 4; }
+.agent-graph-has-context .agent-node-tools { grid-row: 4 / 7; }
 .agent-node-runtime { grid-area: 1 / 3 / 3 / 4; }
 .agent-node-model { grid-area: 1 / 5 / 2 / 6; }
 .agent-node-tools { grid-area: 2 / 5 / 3 / 6; }
@@ -87,6 +97,7 @@
 }
 .agent-node-prompt .agent-node-icon { background: #3d375a; color: #d8c7ff; }
 .agent-node-blackboard .agent-node-icon { background: #4a3b28; color: #ffd9a0; }
+.agent-node-support_plan .agent-node-icon { background: #203f53; color: #96e1fb; }
 .agent-node-tools .agent-node-icon { background: #24464e; color: #a5e6d9; }
 .agent-node-copy { display: grid; min-width: 0; gap: 0.18rem; }
 .agent-node strong { font-size: 0.89rem; font-weight: 620; overflow-wrap: anywhere; }
@@ -162,8 +173,24 @@
   .agent-wire-output { grid-area: 4 / 1 / 5 / 3; }
   .agent-node { width: min(11rem, calc(100% - 0.45rem)); min-height: 3.6rem; }
   .agent-node-prompt { grid-area: 1 / 1 / 2 / 3; }
-  .agent-graph-has-blackboard .agent-node-prompt { grid-area: 1 / 1 / 2 / 2; }
-  .agent-node-blackboard { grid-area: 1 / 2 / 2 / 3; }
+  .agent-graph-has-context { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .agent-graph-has-context .agent-wire-input { grid-area: 2 / 1 / 3 / 7; }
+  .agent-graph-has-context .agent-wire-output { grid-area: 4 / 1 / 5 / 7; }
+  .agent-graph-has-context .agent-node-prompt { grid-area: 1 / 1 / 2 / 3; }
+  .agent-node-blackboard { grid-area: 1 / 3 / 2 / 5; }
+  .agent-node-support_plan { grid-area: 1 / 5 / 2 / 7; }
+  .agent-graph-has-context .agent-node-runtime { grid-area: 3 / 1 / 4 / 7; }
+  .agent-graph-has-context .agent-node-model { grid-area: 5 / 1 / 6 / 4; }
+  .agent-graph-has-context .agent-node-tools { grid-area: 5 / 4 / 6 / 7; }
+  .agent-graph-has-context :is(.agent-node-prompt, .agent-node-blackboard, .agent-node-support_plan) {
+    flex-direction: column;
+    align-self: stretch;
+    gap: 0.3rem;
+    padding: 0.5rem 0.12rem;
+    text-align: center;
+  }
+  .agent-graph-has-context .agent-node-copy { max-width: 100%; }
+  .agent-graph-has-context .agent-node strong { font-size: clamp(0.7rem, 4cqi, 0.89rem); }
   .agent-node-runtime {
     grid-area: 3 / 1 / 4 / 3;
     flex-direction: row;

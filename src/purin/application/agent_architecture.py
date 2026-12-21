@@ -17,6 +17,7 @@ from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.support import SupportSession
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
+from purin.events.runtime.context import SUPPORT_PLAN_CHARS, TransientInput
 from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.memory_diaries import today_record
 from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
@@ -26,7 +27,7 @@ from purin.events.runtime.support_worker import (
 )
 from purin.memory.frontmatter import daily_reference
 from purin.memory.prompt import build_memory_prompt, memory_sections
-from purin.memory.security import CURRENT_PATH, MemoryActor, redact
+from purin.memory.security import CURRENT_PATH, SUPPORT_PLAN_PATH, MemoryActor, redact
 from purin.memory.vault import FileStamp
 
 if TYPE_CHECKING:
@@ -60,7 +61,7 @@ class AgentArchitecture:
                 "main",
                 "主 Agent",
                 "main",
-                "处理会话和设备回复，按需只读查阅全部记忆。",
+                "处理会话和设备回复，按配置读取当前动态和支援计划，按需查阅各工作区。",
                 True,
                 cfg.model,
                 cfg.agent.system_prompt,
@@ -91,7 +92,7 @@ class AgentArchitecture:
                         "support",
                         "支援 Agent",
                         "support",
-                        "维护支援计划与工作经验，仅写入 support/，通过日程和「为你」跟进。",
+                        "自主发现需求，维护支援计划与工作经验，通过日程和「为你」跟进。",
                         True,
                         cfg.events.support_agent.model,
                         SUPPORT_SYSTEM_PROMPT,
@@ -155,11 +156,9 @@ class AgentArchitecture:
                 row["requests"] = [item.summary() for item in history]
                 row["configured_prompt"] = role.system_prompt
                 if role.kind == "main":
-                    row["blackboard"] = await asyncio.to_thread(
-                        self._blackboard_detail, scope, user
-                    )
+                    row.update(await self._transient_inputs(user))
                 else:
-                    row["blackboard"] = None
+                    row["blackboard"] = row["support_plan"] = None
             agents.append(row)
         result: dict[str, Any] = {
             "observed_at": store.now_utc().isoformat(), "revision": revision, "agents": agents,
@@ -195,6 +194,7 @@ class AgentArchitecture:
             return ()
         row = self.service.gateway.store._connection.execute(
             "SELECT "
+            "(SELECT coalesce(sum(paused),0) FROM support_state),"
             "(SELECT coalesce(max(rowid),0) FROM schedules),"
             "(SELECT sum(revision) FROM schedules),"
             "(SELECT count(*) FROM support_candidates WHERE state IN ('pending','running')),"
@@ -236,36 +236,41 @@ class AgentArchitecture:
                     self._external_revision += 1
             self._check_after = monotonic() + 15
 
-    def _blackboard_detail(
-        self, scope: tuple[str, str] | None, vault_user: str | None
-    ) -> dict[str, Any]:
-        user = scope[0] if scope else vault_user
-        vault = self.service.scheduler.memory_vaults.get(user) if user is not None else None
-        if vault is None:
+    async def _transient_inputs(self, user: str | None) -> dict[str, Any]:
+        scheduler = self.service.scheduler
+        vault = scheduler.memory_vaults.get(user) if user is not None else None
+        assembler = scheduler.assembler
+        perception = scheduler.perception_worker
+
+        def preview(
+            snapshot: TransientInput, path: str, active: bool, limit: int | None = None,
+        ) -> dict[str, Any]:
             return {
-                "enabled": False,
-                "path": CURRENT_PATH,
-                "updated_at": None,
-                "chars": 0,
-                "body": "",
-                "rendered": "",
+                "enabled": vault is not None,
+                "injection_enabled": active and vault is not None,
+                "path": path,
+                "updated_at": snapshot.updated_at.isoformat() if snapshot.updated_at else None,
+                "chars": len(snapshot.body),
+                "body": snapshot.body,
+                "rendered": snapshot.rendered,
+                "truncated": snapshot.truncated,
+                "limit": limit,
             }
-        try:
-            raw_text, modified = vault.read_blackboard()
-            parsed = parse_blackboard_text(raw_text)
-        except (OSError, ValueError):
-            raw_text, modified = "", None
-            parsed = parse_blackboard_text("")
-        body = redact(parsed.body)
-        updated_at = parsed.updated_at or modified
-        rendered_msg = self.service.scheduler.assembler.render_shared_blackboard(vault)
+
+        current = plan = TransientInput()
+        if vault is not None:
+            current = await asyncio.to_thread(assembler.current_activity, vault)
+            plan = await asyncio.to_thread(assembler.support_plan, vault)
         return {
-            "enabled": True,
-            "path": CURRENT_PATH,
-            "updated_at": updated_at.isoformat() if updated_at is not None else None,
-            "chars": len(body),
-            "body": body,
-            "rendered": rendered_msg.text if rendered_msg is not None else "",
+            "blackboard": preview(
+                current, CURRENT_PATH,
+                perception is not None and perception.settings.enabled
+                and user in perception.vaults,
+            ),
+            "support_plan": preview(
+                plan, SUPPORT_PLAN_PATH,
+                user is not None and assembler.support_plan_enabled(user), SUPPORT_PLAN_CHARS,
+            ),
         }
 
     def _prompt_breakdown(

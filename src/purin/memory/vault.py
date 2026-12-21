@@ -951,12 +951,16 @@ class MemoryVault:
 
     def read_blackboard(self) -> tuple[str, datetime | None]:
         """读取当前动态 Markdown（perception/current.md）及其最后修改时间。"""
+        return self.read_with_mtime(CURRENT_PATH)
+
+    def read_with_mtime(self, path: str) -> tuple[str, datetime | None]:
+        """在同一把锁下读取文件和修改时间，缺失时返回空快照。"""
         with self._thread_lock:
-            target = self.resolve(CURRENT_PATH)
+            target = self.resolve(path)
             if not target.is_file():
                 return "", None
             modified = datetime.fromtimestamp(target.stat().st_mtime, self.zone)
-            return self.read_text(CURRENT_PATH), modified
+            return self.read_text(path), modified
 
     async def write_perception_markdown(
         self,

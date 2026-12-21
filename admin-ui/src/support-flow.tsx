@@ -35,8 +35,11 @@ export function SupportFlow({ config, active }: {
       },
       {
         id: 'material', title: '支援工作', label: '计划 · 工作经验', icon: FileText,
-        detail: 'support/plan.md 保存下一步，support/experience.md 记录经验证的方法、失败原因和适用条件。候选清单、任务记录和资料可自行归类。其他工作区只读。',
-        action: <FlowLink href="/admin/memory?path=support/experience.md">查看工作经验</FlowLink>, inactive: observe,
+        detail: '支援运行时，主 Agent 每次读取 support/plan.md 中的最新计划作为临时背景。support/experience.md 保存工作经验，主 Agent 按需查阅。',
+        action: <>
+          <FlowLink href="/admin/memory?path=support/plan.md">查看支援计划</FlowLink>
+          <FlowLink href="/admin/memory?path=support/experience.md">查看工作经验</FlowLink>
+        </>, inactive: observe,
       },
       {
         id: 'inbox', title: '为你', label: '静默投递', icon: Inbox,
