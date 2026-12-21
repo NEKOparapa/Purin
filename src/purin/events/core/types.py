@@ -250,10 +250,8 @@ def event_message(event: EventRecord) -> UserMessage:
         and isinstance(title := payload.get("title"), str)
         and isinstance(trigger_at := payload.get("trigger_at"), str)
     ):
-        origin = "后台通知 · 时间表"
+        origin = f"后台通知 · {event.source_id}"
         content = f"日程到点：{title}\n计划触发时间：{trigger_at}"
-        if event.source_id == "支援 Agent":
-            content += "\n由支援 Agent 安排。请评估是否需要联系用户，不需要时静默结束。"
         if payload.get("content"):
             content += "\n" + body_text(payload["content"])
     else:

@@ -8,7 +8,6 @@ if TYPE_CHECKING:
     from purin.events.storage.repositories.support import SupportStore
 
 
-_DISCOVERY_INTERVAL = 4 * 3600
 _DISCOVERY_SIGNALS = (
     "conversation.settled",
     "desktop.window_span",
@@ -25,11 +24,7 @@ class Discovery:
 
     def _discover(self, u: str, rooms: tuple[str, ...], state: sqlite3.Row, now: float) -> None:
         r = self.r
-        if (
-            now - state["coverage"] < _DISCOVERY_INTERVAL
-            or r.cfg.mode == "observe"
-            or not r.active(u)
-        ):
+        if r.cfg.mode == "observe" or not r.active(u):
             return
 
         signals = [name for name in _DISCOVERY_SIGNALS if name in r.catalog]
@@ -56,8 +51,6 @@ class Discovery:
                     if previous["started_at"]
                     else previous["ready"]
                 )
-            if now - last < _DISCOVERY_INTERVAL:
-                continue
 
             # Unscoped device activity can only be attributed to a single conversation.
             changed = r.one(
@@ -85,20 +78,41 @@ class Discovery:
                     now + 10800,
                 )
 
+    def receipt_rooms(self, u: str) -> set[str]:
+        return {
+            row["room"]
+            for row in self.r.rows(
+                "SELECT DISTINCT json_extract(t.content,'$.conversation_id') AS room "
+                "FROM agent_tool_receipts t JOIN agent_runs o ON o.id=t.origin_run_id "
+                "WHERE o.user_id=? AND o.agent='support' AND t.delivered_to IS NULL",
+                u,
+            )
+        }
+
     def scan(self, u: str) -> None:
         r = self.r
         state = r.state(u)
         now = r.now()
         rooms = r.store.user_conversation_ids(u)
-        for receipt in r.rows(
-            "SELECT DISTINCT coalesce(json_extract(t.content,'$.conversation_id'),'') AS room "
-            "FROM agent_tool_receipts t JOIN agent_runs o ON o.id=t.origin_run_id "
-            "WHERE o.user_id=? AND o.agent='support' AND t.delivered_to IS NULL",
+        # A receipt wake is a notification, not a second owner of the results.
+        # Reuse a running or retrying wake, even after its initial attempt.
+        needed = self.receipt_rooms(u).intersection(rooms)
+        for wake in r.rows(
+            "SELECT id,room,state FROM support_candidates WHERE user_id=? AND kind='receipt' "
+            "AND (state='running' OR (state='pending' AND expires>?)) "
+            "ORDER BY state='running' DESC, attempts DESC, rowid",
             u,
+            now,
         ):
-            target = receipt["room"]
-            if target in rooms:
-                r.enqueue(u, target, "receipt", "工具或设备执行回执已到达", now, now + 86400)
+            room = wake["room"]
+            if room in needed:
+                needed.remove(room)
+            elif wake["state"] == "pending":
+                r.db.execute(
+                    "UPDATE support_candidates SET state='cancelled' WHERE id=?", (wake["id"],)
+                )
+        for target in sorted(needed):
+            r.enqueue(u, target, "receipt", "工具或设备执行回执已到达", now, now + 86400)
         self._discover(u, rooms, state, now)
         # Retention is local housekeeping, independent of model wakeups.
         if now >= self._next_cleanup.get(u, 0):

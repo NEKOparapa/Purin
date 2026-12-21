@@ -12,10 +12,9 @@ if TYPE_CHECKING:
 
 
 def prepare_background_tools(
-    run: "AgentRun", user: str, room: str | None, factory: "BackgroundToolFactory | None",
+    run: "AgentRun", user: str, factory: "BackgroundToolFactory | None",
 ) -> tuple[tuple[Tool[Any], ...], tuple[str, ...]]:
-    room, receipts = run.pending_tool_receipts(room)
-    return (factory(user, room) if factory else ()), receipts
+    return (factory(user) if factory else ()), run.pending_tool_receipts()
 
 
 @contextmanager

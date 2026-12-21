@@ -6,6 +6,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from purin.agent import AgentContext, Model, ModelEvent, ToolResultMessage
+from purin.agent.core.balance import BalanceAwareModel
 from purin.agent.tools.event_query import create_event_query_tool
 from purin.events.core.salience import evaluate_bucket
 from purin.events.runtime.account_worker import AccountWorkerLoop
@@ -75,7 +76,7 @@ class PerceptionWorker:
     ) -> None:
         self.store = store
         self.vaults = dict(vaults)
-        self.model = model
+        self.model = BalanceAwareModel.wrap(model)
         self.settings = settings
         self.timezone = timezone
         self.prompt_budgets = prompt_budgets
@@ -98,6 +99,8 @@ class PerceptionWorker:
         if user not in self.vaults:
             return False, 0.0
         async with self._locks[user]:
+            if self.model.paused:
+                return False, self.settings.poll_interval
             repository = self.store.perception_agent
             pending = repository.pending_publication(user)
             if pending is not None:
@@ -150,7 +153,7 @@ class PerceptionWorker:
                         rooms = {activity.item.conversation_id for activity in activities}
                         room = next(iter(rooms)) if len(rooms) == 1 else None
                         tools, receipts = prepare_background_tools(
-                            run, user, room, self.tool_factory
+                            run, user, self.tool_factory
                         )
                         model = _PerceptionRunModel(self.model, run)
 

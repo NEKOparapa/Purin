@@ -70,17 +70,6 @@ class ScheduleStore:
                 json.dumps(entry.weekdays) if entry.weekdays else None,
             ):
                 raise ValueError("DUPLICATE 已有相同日程")
-            if (
-                entry.created_by == "support"
-                and r.fetch(
-                    "SELECT count(*) FROM schedules WHERE user_id=? AND created_by='support' "
-                    "AND id!=? AND triggered_at IS NULL",
-                    user,
-                    entry.id,
-                )[0]
-                >= r.cfg.max_rules
-            ):
-                raise ValueError("支援日程数量已达上限")
 
     def _first_slot(
         self, trigger_at: datetime | None, daily_time: str | None, weekdays: list[int] | None
@@ -538,49 +527,6 @@ class ScheduleStore:
             return str(recent[0])
         active = [device for device, enabled in devices.items() if enabled]
         return str(active[0]) if len(active) == 1 else None
-
-    def support_only(self, run: str) -> bool:
-        # Only support-to-main calendar occurrences store a dispatch job as candidate.
-        return (
-            self._store.support.one(
-                "SELECT 1 FROM schedule_runs WHERE candidate=? AND NOT EXISTS("
-                "SELECT 1 FROM dispatch_jobs j WHERE j.input_run_id=? AND NOT EXISTS("
-                "SELECT 1 FROM schedule_runs s WHERE s.candidate=j.job_id))",
-                run,
-                run,
-            )
-            is not None
-        )
-
-    def allow_tool(self, run: str, name: str) -> bool:
-        if not self.support_only(run):
-            return True
-        if name in {"user_message", "device_notify"}:
-            return self.allow_contact(run)
-        return True
-
-    def allow_contact(self, run: str, *, reserve: bool = False) -> bool:
-        if not self.support_only(run):
-            return True
-        r = self._store.support
-        row = r.fetch("SELECT user_id,expires FROM schedule_runs WHERE candidate=?", run)
-        user = row["user_id"]
-        if not r.active(user) or r.cfg.mode != "proactive" or row["expires"] <= r.now():
-            return False
-        clock = self._store.now_utc().astimezone(r.zone).strftime("%H:%M")
-        quiet = r.cfg.quiet_hours
-        if quiet.start <= clock < quiet.end or (
-            quiet.start > quiet.end and (clock >= quiet.start or clock < quiet.end)
-        ):
-            return False
-        if r.one("SELECT 1 FROM outputs WHERE job_id=? AND text!=''", run):
-            return True
-        if (r.state(user)["last_contact"] or 0) + r.cfg.min_contact_interval_s > r.now():
-            return False
-        if reserve:
-            r.bump(user, "contacts")
-            r.db.execute("UPDATE support_state SET last_contact=? WHERE user_id=?", (r.now(), user))
-        return True
 
     def _slots(self, entry: ScheduleEntry, now: datetime) -> tuple[datetime, datetime | None]:
         zone = ZoneInfo(self._store.timezone)

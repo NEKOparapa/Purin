@@ -64,10 +64,7 @@ class OutputStore:
             f"SELECT {_OUTPUT_FIELDS} FROM outputs WHERE {clause} ORDER BY seq LIMIT ?",
             (*params, self._store._limit(limit)),
         ).fetchall()
-        return tuple(
-            OutputRecord(**dict(row)) for row in rows
-            if row["status"] != "pending" or self._store.schedules.allow_contact(row["job_id"])
-        )
+        return tuple(OutputRecord(**dict(row)) for row in rows)
 
     def pending_outputs(
         self, user_id: str | None = None, *, device_id: str | None = None

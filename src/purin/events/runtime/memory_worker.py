@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from purin.agent import Model, UserMessage
+from purin.agent.core.balance import BalanceAwareModel
 from purin.agent.tools.event_query import create_event_query_tool
 from purin.events.records.preprocess import aggregate, preprocess
 from purin.events.runtime.account_worker import AccountWorkerLoop
@@ -53,7 +54,7 @@ class MemoryWorker:
     ) -> None:
         self.store = store
         self.vaults = dict(vaults)
-        self.model = model
+        self.model = BalanceAwareModel.wrap(model)
         self.settings = settings
         self.zone = ZoneInfo(timezone)
         self.keep_active_daily_days = max(1, keep_active_daily_days)
@@ -86,7 +87,6 @@ class MemoryWorker:
         batch_key: str,
         room: str | None = None,
         owner_id: str | None,
-        allow_character_write: bool = False,
         start_progress: Callable[[], None] | None = None,
         commit_progress: Callable[[], None] | None = None,
     ) -> None:
@@ -107,7 +107,7 @@ class MemoryWorker:
             start_progress=start_progress,
             commit_progress=finish if channel == "maintenance" else commit_progress,
         ) as run, log_context(user_id=user, conversation_id=room):
-            tools, receipts = prepare_background_tools(run, user, room, self.tool_factory)
+            tools, receipts = prepare_background_tools(run, user, self.tool_factory)
             run.append(UserMessage(text, origin="整理资料"))
             receipt_messages = tuple(
                 UserMessage(f"【新到的记忆工具回执】\n{value}", origin="工具回执")
@@ -122,7 +122,6 @@ class MemoryWorker:
                 run_id=run.tool_run_id,
                 tools=tools,
                 tool_receipts=receipt_messages,
-                allow_character_write=allow_character_write,
                 record_message=run.append,
                 activity=self.activity,
                 validate_run=run.require_owner,
@@ -274,7 +273,6 @@ class MemoryWorker:
                     room=room,
                     batch_key=f"{state.cursor}:{batch_number}",
                     owner_id=owner_id,
-                    allow_character_write=True,
                     start_progress=consume if batch_number == 0 else None,
                 )
             except Exception:
@@ -325,6 +323,8 @@ class MemoryWorker:
 
     async def _next_check(self, user: str, owner_id: str | None) -> float:
         async with self._locks[user]:
+            if self.model.paused:
+                return self.settings.poll_interval
             self._clear_legacy_diaries(user, owner_id)
             plan = self.store.memory.schedule(user)
             now = self.store.now_utc()

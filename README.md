@@ -178,7 +178,7 @@ uv run --locked --extra openai --extra interfaces python -m purin init --no-star
 
 ### 让 Purin 主动跟进生活与学习
 
-配置了长期记忆目录的账号默认开启支援 Agent，允许通过主 Agent 主动联系。后台运行会消耗模型额度。已有实例请检查「模型密钥」中的支援 Agent 密钥。可在配置中设置 `events.support_agent.enabled` 为 `false` 关闭，详见[配置与排查](docs/support-agent-usage.md)。
+配置了长期记忆目录的账号默认开启支援 Agent，允许通过主 Agent 主动联系。支援任务不设模型轮数上限，持续调用会消耗模型额度。已有实例请检查「模型密钥」中的支援 Agent 密钥。可在配置中设置 `events.support_agent.enabled` 为 `false` 关闭，详见[唤醒方式与权限](docs/agent-architecture.md#唤醒方式与权限)。
 
 例如，你在聊天里提过 ESP32 烧录一直失败，最近又多次查看相关资料。主 Agent、感知 Agent 和支援 Agent 都能用 `event_query` 查当前账号的交流、获准感知、通知和导入记录。支援 Agent 可以跨设备和会话核对已经试过的办法。开启联网后，它可以查阅文档，把排查步骤和来源放进「为你」。如果问题还没解决，它可以把下一步写进支援计划，安排一次、每天或每周指定日的复查。两个 Agent 都能通过日程表给自己或对方安排工作。在「调度中心」查看日程和投递内容，在「Agent 记忆 → 支援工作」查看计划和自建资料，在「Agent 运行」查看执行记录。
 

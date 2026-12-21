@@ -28,7 +28,7 @@ from purin.events.integrations.connectors import ConnectorManager
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
 
-type BackgroundToolFactory = Callable[[str, str | None], tuple[Tool[Any], ...]]
+type BackgroundToolFactory = Callable[[str], tuple[Tool[Any], ...]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +137,6 @@ def create_conversation_tools(
 def create_background_tools(
     store: SQLiteStore,
     user_id: str,
-    conversation_id: str | None,
     *,
     timezone: str,
     workspace: Path,
@@ -148,15 +147,9 @@ def create_background_tools(
     builtin_tools: Sequence[Tool[Any]] = (),
     role: Literal["memory", "perception"] = "memory",
 ) -> tuple[Tool[Any], ...]:
-    """Bind fresh tools to a background run and its source conversation, when known."""
+    """Expose the same account-scoped tools for every perception or memory batch."""
     shared = _SharedTools(store, user_id, timezone, workspace, devices, connectors)
-    conversations: tuple[str, ...]
-    if conversation_id is not None:
-        if store.get_conversation_user(conversation_id) != user_id:
-            raise ValueError("来源会话不属于当前账号")
-        conversations = (conversation_id,)
-    else:
-        conversations = store.user_conversation_ids(user_id)
+    conversations = store.user_conversation_ids(user_id)
 
     @cache
     def tools_for(target: str | None) -> dict[str, Tool[Any]]:

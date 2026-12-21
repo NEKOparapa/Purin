@@ -42,9 +42,7 @@ def check_write_permission(
     path: str,
     *,
     actor: MemoryActor,
-    channel: str,
     action: str,
-    allow_character_write: bool,
 ) -> None:
     """One owner per top-level area, including both ends of a rename."""
     area, _, name = path.partition("/")
@@ -56,11 +54,8 @@ def check_write_permission(
         return
     if actor == "support_agent" and area == "support":
         return
-    if actor == "memory_agent":
-        if area in {"about-user", "note"}:
-            return
-        if area == "agent-character" and channel == "conversation" and allow_character_write:
-            return
+    if actor == "memory_agent" and area in {"agent-character", "about-user", "note"}:
+        return
     raise PermissionError(f"{actor} 无权在 {area}/ 执行 {action}")
 
 

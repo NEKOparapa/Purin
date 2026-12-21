@@ -1,4 +1,4 @@
-"""Select a background tool's conversation when its input spans several conversations."""
+"""Select the target of a background tool for accounts with multiple conversations."""
 
 from collections.abc import Callable, Mapping
 from typing import Any

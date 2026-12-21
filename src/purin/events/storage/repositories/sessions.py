@@ -668,8 +668,6 @@ class SessionStore:
             layer=job.layer,
             text=response,
         )
-        if response and not self._store.schedules.allow_contact(job.job_id, reserve=True):
-            return
         self._store._connection.execute(
             "INSERT INTO outputs(output_id,event_id,job_id,user_id,conversation_id,device_id,"
             "layer,text,is_final) VALUES(?,?,?,?,?,?,?,?,?)",

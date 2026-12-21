@@ -4,6 +4,8 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 
+from purin.agent.core.balance import BalancePausedError
+
 logger = logging.getLogger(__name__)
 
 _INITIAL_BACKOFF = 5.0
@@ -62,6 +64,9 @@ class AccountWorkerLoop:
                         pass
                 else:
                     await asyncio.sleep(0)
+            except BalancePausedError:
+                logger.warning("模型余额不足，后台调用已暂停", extra={"agent": self._name})
+                backoff = _INITIAL_BACKOFF
             except (Exception, asyncio.CancelledError) as exc:
                 if isinstance(exc, asyncio.CancelledError):
                     task = asyncio.current_task()

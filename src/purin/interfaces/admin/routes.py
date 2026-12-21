@@ -57,7 +57,7 @@ _MEMORY_AREAS = {
     "log": "审计日志",
 }
 _MEMORY_OWNERS = {
-    "agent-character": "记忆 Agent · 用户授权后维护",
+    "agent-character": "记忆 Agent 维护",
     "about-user": "记忆 Agent 维护",
     "perception": "感知 Agent 维护",
     "support": "支援 Agent 维护",
@@ -375,6 +375,15 @@ class AdminPanel:
             operation = form_value(form, "operation") or "update"
             if key_id not in usages_by_id:
                 error, status = "找不到这个模型密钥设置。", 404
+            elif operation == "resume" and credentials[key_id].balance_paused:
+                active_id = key_id
+                try:
+                    await asyncio.to_thread(registry.resume_balance, key_id)
+                except OSError:
+                    item_error, status = "恢复失败，请检查服务端存储。", 503
+                else:
+                    usages, credentials = await asyncio.to_thread(registry.admin_overview)
+                    item_notice = "已恢复使用此接口和密钥的模型调用。若余额仍不足，系统会再次暂停。"
             elif operation == "clear":
                 active_id = key_id
                 try:

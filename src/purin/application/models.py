@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from purin.agent import AgentContext, Model, ModelEvent, UserMessage
+from purin.agent.core.balance import BalanceAwareModel
 from purin.agent.core.types import ImageMessage
 from purin.config.api_keys import APIKeyRegistry, subagent_slot
 from purin.config.models import (
@@ -116,10 +117,15 @@ async def open_models(config: AppConfig, *, base_dir: str | Path = ".") -> Async
             if not keys.can_provision:
                 provider()  # 未启用后台时，仍需在启动阶段核实所有密钥。
             # 只有继承主模型的角色共享连接。每个适配器在请求时解析各自的密钥。
-            if settings is None:
-                return _adapter(main_client, config.model, provider)
-            client = await stack.enter_async_context(_client(settings))
-            return _adapter(client, settings, provider)
+            client = (
+                main_client
+                if settings is None
+                else await stack.enter_async_context(_client(settings))
+            )
+            resolved = settings or config.model
+            return BalanceAwareModel(
+                lambda key: _adapter(client, resolved, lambda: key), keys, slot
+            )
 
         main = await model_for(None, "main")
         subagents: dict[str, Model] = {}

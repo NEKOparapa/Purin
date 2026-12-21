@@ -4,6 +4,8 @@ from collections.abc import Callable
 from typing import Any
 
 from purin.agent import Tool, ToolContext, ToolResult
+from purin.agent.tools.connectors.mcp import McpRequest
+from purin.agent.tools.connectors.providers import RECEIPTS
 from purin.agent.tools.conversation.schedule import create_schedule_tools
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.user_inbox import create_user_inbox_tools
@@ -19,7 +21,7 @@ class SupportSession:
         self.room = room
         self.epoch = epoch
         self.validate_run: Callable[[], None] | None = None
-        self.saved = False
+        self.replay_safe = True
 
     def check_current(self) -> None:
         if self.validate_run:
@@ -36,11 +38,20 @@ class SupportSession:
                 self.check_current()
                 result = action()
         if write:
-            self.saved = True
+            self.replay_safe = False
         return result
 
     def inbox_transaction(self, action: Callable[[], object], write: bool) -> object:
         return self.transaction(action, write)
+
+    def connector_tool(self, tool: Tool[McpRequest]) -> Tool[McpRequest]:
+        async def execute(request: McpRequest, ctx: ToolContext) -> ToolResult:
+            # A remote action can take effect even when its response never arrives.
+            if request.action == "call" and request.provider != RECEIPTS.id:
+                self.replay_safe = False
+            return await tool.execute(request, ctx)
+
+        return Tool(tool.name, tool.description, tool.parameters, execute)
 
     def memory_tools(self, vault: MemoryVault) -> tuple[Tool[Any], ...]:
         read_tool, write_tool, edit_tool = create_memory_tools(
@@ -55,7 +66,7 @@ class SupportSession:
                     return ctx.error(redact(str(exc)))
                 result = await tool.execute(args, ctx)
                 if mutates and not result.is_error:
-                    self.saved = True
+                    self.replay_safe = False
                 return result
 
             return Tool(tool.name, tool.description, tool.parameters, execute)

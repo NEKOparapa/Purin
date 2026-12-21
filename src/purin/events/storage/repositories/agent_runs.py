@@ -48,6 +48,7 @@ class AgentRun:
         self._seq = 0
         self._read_position = 0
         self._receipt_ids: set[int] = set()
+        self._support_receipts = False
         self._publication: str | None = None
 
     @property
@@ -60,15 +61,14 @@ class AgentRun:
 
     def pending_tool_receipts(
         self, source_conversation: str | None = None,
-    ) -> tuple[str | None, tuple[str, ...]]:
-        """Read this agent's next results and resolve their shared conversation with the input."""
+    ) -> tuple[str, ...]:
+        """Read account-scoped results. Support receives results for its own room."""
         db = self._store._connection
         contents: list[str] = []
         with self._store._transaction():
             self.require_owner()
             rows = db.execute(
-                "SELECT t.id,t.content,json_extract(t.content,'$.conversation_id') AS room, "
-                "current.agent AS agent "
+                "SELECT t.id,t.content,current.agent AS agent "
                 "FROM agent_tool_receipts t "
                 "JOIN agent_runs original ON original.id=t.origin_run_id "
                 "JOIN agent_runs current ON current.user_id=original.user_id "
@@ -84,11 +84,10 @@ class AgentRun:
                         (self._id, self._id, row["id"]),
                     )
                 else:
+                    self._support_receipts = row["agent"] == "support"
                     self._receipt_ids.add(row["id"])
-                if row["room"] != source_conversation:
-                    source_conversation = None
                 contents.append(row["content"])
-        return source_conversation, tuple(contents)
+        return tuple(contents)
 
     def stage_perception_publication(self, document: str) -> None:
         self._publication = document
@@ -159,6 +158,18 @@ class AgentRun:
             )
             if not inserted.rowcount:
                 raise RuntimeError("Agent run has already finished")
+            # The first valid response proves the model received this exact snapshot.
+            # Commit with the transcript, before any subsequent tool can have effects.
+            acknowledge = self._support_receipts and isinstance(message, AssistantMessage)
+            if acknowledge:
+                self._store._connection.executemany(
+                    "UPDATE agent_tool_receipts SET first_reader=?,delivered_to=? "
+                    "WHERE id=? AND delivered_to IS NULL",
+                    ((self._id, self._id, receipt) for receipt in self._receipt_ids),
+                )
+        if acknowledge:
+            self._receipt_ids.clear()
+            self._support_receipts = False
         self._seq += 1
 
 

@@ -87,13 +87,12 @@ class ToolFactory:
         )
 
     def background(
-        self, devices: DeviceService, user: str, conversation: str | None,
+        self, devices: DeviceService, user: str,
         *, role: Literal["memory", "perception"],
     ) -> tuple[Tool[Any], ...]:
         return create_background_tools(
             self._scheduler.store,
             user,
-            conversation,
             role=role,
             timezone=self._timezone,
             workspace=self._workspace,

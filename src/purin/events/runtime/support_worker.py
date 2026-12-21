@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date
 from functools import partial
 from typing import Any
@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 from purin.agent import (
     AgentContext,
     AgentRunner,
-    MaxTurnsExceeded,
     Model,
     ModelEvent,
     Tool,
@@ -25,6 +24,7 @@ from purin.agent import (
 )
 from purin.agent.context.types import EstimatedTokenCounter
 from purin.agent.core.activity import RoleActivity
+from purin.agent.core.balance import BalanceAwareModel
 from purin.agent.tools.event_query import create_event_query_tool
 from purin.agent.tools.support import SupportSession
 from purin.events.runtime.account_worker import AccountWorkerLoop
@@ -186,15 +186,9 @@ class _SupportModel:
         self.r = r
         self.user = user
         self.validate = validate
-        self.turn = 0
 
     def stream(self, context: AgentContext) -> AsyncIterator[ModelEvent]:
         r, u = self.r, self.user
-        self.turn += 1
-        budget = f"本次第 {self.turn}/{r.cfg.max_turns} 轮，最终总结也占一轮。"
-        if self.turn == r.cfg.max_turns:
-            budget += "现在直接总结，不再调用工具。"
-        context = replace(context, system_prompt=f"{context.system_prompt}\n{budget}")
         estimated = EstimatedTokenCounter().count(context)
         with r.store._transaction():
             self.validate()
@@ -224,12 +218,11 @@ class SupportWorker:
         self.r = store.support
         self.vaults = dict(vaults)
         self.settings = self.r.cfg
-        self.model = model
+        self.model = BalanceAwareModel.wrap(model) if model is not None else None
         self.activity: RoleActivity | None = None
         self.tool_factory: Callable[[str, str], tuple[Tool[Any], ...]] | None = None
         self.scan_loop = AccountWorkerLoop(vaults, "support-scan", 60)
         self.work_loop = AccountWorkerLoop(vaults, "support-work", 600)
-        self.slots = asyncio.Semaphore(self.settings.max_concurrency)
         self.locks = {u: asyncio.Lock() for u in vaults}
 
     @property
@@ -260,7 +253,9 @@ class SupportWorker:
             "pending_candidates": r.fetch(
                 "SELECT count(*) FROM support_candidates WHERE state='pending'"
             )[0],
-            "blocked_reason": state[2],
+            "blocked_reason": (
+                "insufficient_balance" if self.model and self.model.paused else state[2]
+            ),
             "retrying": self.retrying,
         }
 
@@ -271,8 +266,7 @@ class SupportWorker:
         with self.store._transaction():
             self.store.sessions._require_scheduler(owner_id)
             self.r.db.execute(
-                "UPDATE support_candidates SET state=CASE WHEN attempts>=3 THEN 'failed' "
-                "ELSE 'pending' END,owner=NULL WHERE state='running'"
+                "UPDATE support_candidates SET state='pending',owner=NULL WHERE state='running'"
             )
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self.scan_loop.run(partial(self.scan, owner_id=owner_id)))
@@ -299,20 +293,16 @@ class SupportWorker:
             for h in self.r.rows(
                 "SELECT h.details FROM schedule_runs h JOIN schedules "
                 "r ON r.id=h.schedule_id AND r.revision=h.revision "
-                "WHERE h.candidate=? AND h.expires>? AND r.paused_by IS NULL "
-                "AND r.last_result IS NOT 'retired' ORDER BY h.created DESC LIMIT 8",
+                "WHERE h.candidate=? AND r.paused_by IS NULL "
+                "AND r.last_result IS NOT 'retired' ORDER BY h.created DESC",
                 b["id"],
-                self.r.now(),
             )
         ]
 
-    def valid(self, b: sqlite3.Row) -> bool:
-        u = b["user_id"]
-        return bool(
-            self.r.active(u)
-            and b["expires"] > self.r.now()
-            and (b["kind"] != "schedule" or self.details(b))
-        )
+    def schedule_current(self, b: sqlite3.Row) -> bool:
+        # Expiry gates admission. After startup only a cancelled or revised schedule
+        # can invalidate its occurrence, regardless of the time spent on tools.
+        return b["kind"] != "schedule" or bool(self.details(b))
 
     def profile(self, user: str) -> str:
         try:
@@ -457,8 +447,10 @@ class SupportWorker:
             tools.extend(stage.memory_tools(vault))
         if self.tool_factory:
             for tool in self.tool_factory(stage.u, stage.room):
-                if tool.name in {"time_query", "ConnectorList", "Mcp"}:
+                if tool.name in {"time_query", "ConnectorList"}:
                     tools.append(tool)
+                elif tool.name == "Mcp":
+                    tools.append(stage.connector_tool(tool))
                 elif self.settings.allow_web and tool.name in {"web_search", "web_fetch"}:
                     tools.append(_support_web(tool))
         return tuple(tools)
@@ -467,6 +459,8 @@ class SupportWorker:
         r = self.r
         async with self.locks[u]:
             if self.settings.mode == "observe" or not r.active(u):
+                return self.settings.poll_interval
+            if self.model and self.model.paused:
                 return self.settings.poll_interval
             b = r.one(
                 "SELECT * FROM support_candidates WHERE user_id=? "
@@ -479,24 +473,16 @@ class SupportWorker:
                     if b
                     else self.settings.poll_interval
                 )
-            if r.one(
-                "SELECT 1 FROM dispatch_jobs WHERE conversation_id=? AND layer='conversation' "
-                "AND status IN ('queued','running')",
-                b["room"],
+            if (
+                b["expires"] <= r.now()
+                or not self.schedule_current(b)
+                or (b["kind"] == "receipt" and b["room"] not in r.discovery.receipt_rooms(u))
             ):
-                return min(5, self.settings.poll_interval)
-            if not self.valid(b):
                 r.db.execute(
                     "UPDATE support_candidates SET state='cancelled' WHERE id=?", (b["id"],)
                 )
                 return 0
-            async with self.slots:
-                # A pause or a superseding revision may have arrived while waiting.
-                current = r.one(
-                    "SELECT * FROM support_candidates WHERE id=? AND state='pending'", b["id"]
-                )
-                if current and current["ready"] <= r.now() and self.valid(current):
-                    await self.decide(u, current, owner_id)
+            await self.decide(u, b, owner_id)
             self.wakeup(u)
             return 0
 
@@ -504,18 +490,6 @@ class SupportWorker:
         r = self.r
         key, room = b["id"], b["room"]
         stage = SupportSession(r, u, room, r.state(u)["policy_epoch"])
-
-        def last_input() -> int:
-            return int(
-                r.fetch(
-                    "SELECT coalesce(max(seq),0) FROM conversation_events "
-                    "WHERE user_id=? AND conversation_id=?",
-                    u,
-                    room,
-                )[0]
-            )
-
-        latest = last_input()
 
         def claim(run_id: int) -> None:
             if not r.db.execute(
@@ -532,12 +506,10 @@ class SupportWorker:
 
         def validate() -> None:
             self.store.sessions._require_scheduler(owner_id)
-            if not self.valid(b) or not r.one(
+            if not self.schedule_current(b) or not r.one(
                 "SELECT 1 FROM support_candidates WHERE id=? AND state='running'", key
             ):
                 raise ValueError("stale support run")
-            if last_input() != latest:
-                raise ValueError("New user input superseded support decision")
 
         stage.validate_run = validate
 
@@ -563,7 +535,7 @@ class SupportWorker:
                 log_context(user_id=u, conversation_id=room),
             ):
                 assert self.model
-                receipts = run.pending_tool_receipts(room)[1]
+                receipts = run.pending_tool_receipts(room)
                 memory = await asyncio.to_thread(
                     self._memory, u, self.store.now_utc().astimezone(self.r.zone).date()
                 )
@@ -573,25 +545,24 @@ class SupportWorker:
                     system_prompt=SUPPORT_SYSTEM_PROMPT,
                     tools=self.tools(stage),
                     activity=self.activity,
-                    max_turns=self.settings.max_turns,
-                    tool_timeout=30,
-                    model_timeout=self.settings.model_timeout,
-                    validate_run=run.require_owner,
+                    max_turns=None,
+                    validate_run=stage.check_current,
                 )
                 prompt = UserMessage(data, origin="支援工作资料")
                 with record_agent_messages(runner, run.append):
                     result = await runner.run(prompt, run_id=run.tool_run_id)
                 if result.response.finish_reason != "stop":
                     raise RuntimeError("Incomplete support run")
-        except Exception as exc:
+        except Exception:
             with self.store._transaction():
                 self.store.sessions._require_scheduler(owner_id)
-                # Retrying after a durable write risks a second delivery.
-                no_retry = stage.saved or isinstance(exc, MaxTurnsExceeded)
+                # Retry only while the task has no known or possible side effects.
+                retry = stage.replay_safe and (
+                    b["kind"] != "receipt" or room in r.discovery.receipt_rooms(u)
+                )
+                retry_at = r.now() + min(600, 5 * 2 ** min(b["attempts"], 7))
                 r.db.execute(
-                    "UPDATE support_candidates SET state=CASE WHEN "
-                    "? OR attempts>=3 THEN 'failed' ELSE 'pending' END,"
-                    "ready=? WHERE id=? AND state='running'",
-                    (no_retry, r.now() + 5 * 2 ** b["attempts"], key),
+                    "UPDATE support_candidates SET state=?,ready=? WHERE id=? AND state='running'",
+                    ("pending" if retry else "failed", retry_at, key),
                 )
             raise

@@ -26,12 +26,12 @@ export function SupportFlow({ config, active }: {
       {
         id: 'trigger', title: '唤醒条件', label: '新动态 · 日程', icon: ListFilter,
         detail: observe ? '仅记录已有支援日程的触发情况。' :
-          '本会话有新动态时，距启用或上次自主发现至少 4 小时再检查。安排给支援 Agent 的日程到点时也会唤醒。',
+          '本会话有新线索时，系统合并近期活动后唤醒支援 Agent。日程到点、工具回执到达也可唤醒。',
       },
       {
         id: 'support', title: '支援 Agent', label: '发现问题 · 查资料', icon: HandHeart,
         detail: observe ? '仅观察已有支援日程，不运行支援模型。' :
-          '自主查证和交付。仅写入 support/ 支援工作区，可自建子目录。用日程安排后续工作，把成果投递到「为你」。', inactive: observe,
+          '所有唤醒方式共用同一套工具，支援任务不限制模型轮数。仅维护 support/ 工作区，可安排日程和投递成果。', inactive: observe,
       },
       {
         id: 'material', title: '支援工作区', label: '计划 · 自建资料', icon: FileText,
@@ -41,7 +41,7 @@ export function SupportFlow({ config, active }: {
       },
       {
         id: 'inbox', title: '为你', label: '静默投递', icon: Inbox,
-        detail: '资料进入当前会话的「为你」，不会额外发送消息或提醒。关闭主动联系后仍可使用。', inactive: observe,
+        detail: '资料进入当前会话的「为你」，不会额外发送消息或提醒。仅准备模式下仍可使用。', inactive: observe,
       },
     ],
     branch: [
@@ -51,7 +51,7 @@ export function SupportFlow({ config, active }: {
       },
       {
         id: 'main', title: '主 Agent', label: '决定是否联系你', icon: MessagesSquare,
-        detail: '主 Agent 根据你的偏好、免打扰时段和联系间隔决定是否跟进。', inactive: localOnly,
+        detail: '主 Agent 结合你的偏好和会话内容决定是否联系你，可使用与日常对话相同的工具。', inactive: localOnly,
       },
     ],
   }

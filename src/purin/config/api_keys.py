@@ -1,6 +1,7 @@
 """服务持有的模型凭据。每项调用拥有独立密钥槽位，管理视图只公开用途和掩码，覆盖值不进入事件库。"""
 
 import json
+import logging
 import os
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ class APIKeyDetails:
     environment: str | None
     overridden: bool = False
     has_fallback: bool = False
+    balance_paused: bool = False
 
 
 def valid_api_key(value: object) -> bool:
@@ -148,6 +150,12 @@ class APIKeyRegistry:
         self._calls = tuple(usages)
         self._values: dict[str, str] = self._load()
         protect_secrets(self._values.values())
+        self._balance_path = (
+            self._path.with_name("model-pauses.json") if self._path and self.can_provision else None
+        )
+        self._paused: frozenset[str] = frozenset()
+        if self._balance_path is not None and self._balance_path.exists():
+            self._paused = frozenset(json.loads(self._balance_path.read_text(encoding="utf-8")))
 
     def _load(self) -> dict[str, str]:
         if self._path is None:
@@ -189,6 +197,48 @@ class APIKeyRegistry:
         """每次发起请求时，从同一注册表获取该项独立的凭据。"""
         return partial(self._resolve, self._slot[slot])
 
+    def _balance_id(self, key_id: str, key: str) -> str:
+        settings = self._settings[key_id]
+        if not isinstance(settings, ModelSettings) or not key:
+            return ""
+        endpoint = settings.base_url.rstrip("/")
+        return sha256(f"{endpoint}\0{key}".encode()).hexdigest()
+
+    def balance_paused(self, slot: str, key: str | None = None) -> bool:
+        if not self._paused:
+            return False
+        key_id = self._slot[slot]
+        if key is None:
+            try:
+                key = self._resolve(key_id)
+            except ConfigError:
+                return False
+        return self._balance_id(key_id, key) in self._paused
+
+    def _save_pauses(self, paused: frozenset[str]) -> None:
+        if self._balance_path is not None:
+            write_private_json(self._balance_path, dict.fromkeys(paused, 1))
+
+    def pause_balance(self, slot: str, key: str) -> None:
+        identity = self._balance_id(self._slot[slot], key)
+        with self._lock:
+            if not identity or identity in self._paused:
+                return
+            self._paused = self._paused.union((identity,))
+            try:
+                self._save_pauses(self._paused)
+            except OSError:
+                logging.getLogger(__name__).exception("无法保存余额暂停状态，当前进程仍会暂停调用")
+
+    def resume_balance(self, key_id: str) -> None:
+        with self._lock:
+            identity = self._balance_id(key_id, self._resolve(key_id))
+            if identity not in self._paused:
+                return
+            paused = self._paused.difference((identity,))
+            self._save_pauses(paused)
+            self._paused = paused
+
     def has_override(self, slot: str) -> bool:
         key_id = self._slot.get(slot)
         return key_id is not None and key_id in self._values
@@ -222,6 +272,7 @@ class APIKeyRegistry:
                     environment=env,
                     overridden=overridden,
                     has_fallback=has_fallback,
+                    balance_paused=self._balance_id(key_id, value) in self._paused,
                 )
             return self._calls, details
 

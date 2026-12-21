@@ -1,7 +1,6 @@
 """Create, overwrite, move or soft-delete files inside a user's memory vault."""
 
 import json
-from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from purin.agent import Tool, ToolContext, ToolResult
@@ -18,23 +17,16 @@ def create_memory_write_tool(
     *,
     actor: "MemoryActor",
     channel: str = "conversation",
-    allow_character_write: bool | Callable[[], bool] = False,
 ) -> Tool[MemoryWriteInput]:
     async def write(arguments: MemoryWriteInput, context: ToolContext) -> ToolResult:
         del context
         try:
-            character_authorized = (
-                allow_character_write()
-                if callable(allow_character_write)
-                else allow_character_write
-            )
             result = await vault.write(
                 arguments.action,
                 arguments.path,
                 actor=actor,
                 reason=arguments.reason,
                 channel=channel,
-                allow_character_write=character_authorized,
                 content=arguments.content or "",
                 new_path=arguments.new_path,
             )

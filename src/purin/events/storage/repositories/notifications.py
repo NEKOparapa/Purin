@@ -49,8 +49,6 @@ class NotificationStore:
                     "purin:internal:"
                 ):
                     raise ValueError("接收设备无效")
-            if tool_run_id and not self._store.schedules.allow_contact(tool_run_id, reserve=True):
-                raise ValueError("当前处于免打扰时段或主动联系间隔内")
             notification_id = notifications.insert(
                 self._store._connection,
                 user_id,

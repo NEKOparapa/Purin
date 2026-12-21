@@ -313,27 +313,16 @@ class PerceptionAgentSettings(_Settings):
     model: ModelSettings | None = None
 
 
-class SupportHours(_Settings):
-    start: str = Field(default="22:30", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-    end: str = Field(default="08:00", pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-
-
 class SupportAgentSettings(_Settings):
     enabled: bool = True
     model: ModelSettings | None = None
     mode: Literal["observe", "prepare_only", "proactive"] = "proactive"
     poll_interval: PositiveNumber = 15
-    max_turns: PositiveInt = 16
-    model_timeout: PositiveNumber = 60
-    max_rules: PositiveInt = 20
-    min_contact_interval_s: NonnegativeInt = 10800
-    quiet_hours: SupportHours = Field(default_factory=SupportHours)
     allow_perception: bool = False
     allow_location: bool = False
     allow_web: bool = True
     merge_seconds: NonnegativeNumber = 30
     dialogue_delay: NonnegativeNumber = 90
-    max_concurrency: PositiveInt = 2
 
     @model_validator(mode="before")
     @classmethod
@@ -344,11 +333,18 @@ class SupportAgentSettings(_Settings):
         retired = {
             "handoff_wake_policies",
             "max_rules_per_focus",
+            "max_turns",
+            "model_timeout",
+            "tool_timeout",
+            "max_concurrency",
+            "max_rules",
             "max_runs_per_day",
             "max_model_requests_per_day",
             "max_input_tokens_per_day",
             "max_main_wakes_per_day",
             "max_contacts_per_day",
+            "quiet_hours",
+            "min_contact_interval_s",
         }
         return {k: v for k, v in value.items() if k not in retired}
 

@@ -52,6 +52,7 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
     from purin.application.agent_architecture import AgentArchitecture
     from purin.application.models import ModelSet
     from purin.application.service import ConversationService
+    from purin.events.runtime.memory_agent import MEMORY_SYSTEM_PROMPT
 
     monkeypatch.setenv("PURIN_ADMIN_PASSWORD", token_urlsafe(24))
     cfg = AppConfig.model_validate(
@@ -75,6 +76,9 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
         await service.start(listen=False)
         try:
             arch = AgentArchitecture(service)
+            memory = await arch.inspect("memory", request_id=None, conversation="room")
+            assert memory["assembled_prompt"] == MEMORY_SYSTEM_PROMPT
+            assert [section["id"] for section in memory["prompt_sections"]] == ["base"]
             preview = await arch.inspect("main", request_id=None, conversation="room")
             endpoint = service.gateway.conversation.connect("test", "room")
             receipt = await endpoint.send("今天有什么安排？")

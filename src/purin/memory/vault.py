@@ -714,7 +714,6 @@ class MemoryVault:
         actor: MemoryActor,
         reason: str = "",
         channel: str = "conversation",
-        allow_character_write: bool = False,
         expected_hash: str | None = None,
         content: str = "",
         old_text: str = "",
@@ -732,7 +731,6 @@ class MemoryVault:
                     actor=actor,
                     reason=reason,
                     channel=channel,
-                    allow_character_write=allow_character_write,
                     expected_hash=expected_hash,
                     content=content,
                     old_text=old_text,
@@ -752,7 +750,6 @@ class MemoryVault:
         actor: MemoryActor,
         reason: str = "",
         channel: str = "conversation",
-        allow_character_write: bool = False,
         expected_hash: str | None = None,
         content: str = "",
         old_text: str = "",
@@ -781,13 +778,7 @@ class MemoryVault:
                 raise ValueError("Invalid memory channel")
             self.initialize()
             target = self.resolve(path)
-            check_write_permission(
-                path,
-                actor=actor,
-                channel=channel,
-                action=action,
-                allow_character_write=allow_character_write,
-            )
+            check_write_permission(path, actor=actor, action=action)
             existed = target.exists()
             if existed and target.is_dir():
                 raise IsADirectoryError(path)
@@ -820,13 +811,7 @@ class MemoryVault:
                     if new_path is None:
                         raise ValueError("rename requires new_path")
                     destination = self.resolve(new_path)
-                    check_write_permission(
-                        new_path,
-                        actor=actor,
-                        channel=channel,
-                        action=action,
-                        allow_character_write=allow_character_write,
-                    )
+                    check_write_permission(new_path, actor=actor, action=action)
                     if destination.exists():
                         raise FileExistsError(new_path)
                     detail = f"目标：{new_path}"
@@ -854,10 +839,7 @@ class MemoryVault:
                         )
                     else:
                         after = format_blackboard_document(after, now=now, max_chars=4000)
-                elif (
-                    actor in {"memory_agent", "main_agent", "perception_agent", "support_agent"}
-                    and channel not in {"daily_behavior", "support"}
-                ):
+                elif actor in {"memory_agent", "perception_agent"}:
                     after = _refresh_updated_at(after, now.date())
                 validate_content(after)
                 if (

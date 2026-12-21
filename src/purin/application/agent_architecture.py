@@ -18,7 +18,7 @@ from purin.agent.tools.support import SupportSession
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.context import SUPPORT_PLAN_CHARS, TOOL_GUIDE_HEADING, TransientInput
-from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
+from purin.events.runtime.memory_agent import MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.memory_diaries import today_record
 from purin.events.runtime.perception_agent import (
     DAILY_INDEX_HEADING,
@@ -86,7 +86,7 @@ class AgentArchitecture:
                 "memory",
                 "记忆 Agent",
                 "memory",
-                "只读复盘日常记录与支援资料，整理用户档案和长期记忆。",
+                "维护角色设定、用户档案和长期记忆，只读复盘日常记录与支援资料。",
                 scheduler.memory_worker is not None,
                 cfg.events.memory.model,
                 MEMORY_SYSTEM_PROMPT,
@@ -329,43 +329,14 @@ class AgentArchitecture:
             return assembled, sections
 
         if role.kind == "memory":
-            core = MEMORY_SYSTEM_PROMPT.strip()
-            sections = [
-                {
-                    "id": "base",
-                    "title": "记忆整理核心准则",
-                    "source": "内置 MEMORY_SYSTEM_PROMPT",
-                    "budget": None,
-                    "content": core,
-                }
-            ]
-            if actual_prompt is not None and actual_prompt.startswith(MEMORY_SYSTEM_PROMPT):
-                runtime_tail = actual_prompt[len(MEMORY_SYSTEM_PROMPT) :].strip()
-                sections.append(
-                    {
-                        "id": "runtime-channel",
-                        "title": "运行时日期与来源规则",
-                        "source": "该请求按触发渠道动态追加",
-                        "budget": None,
-                        "content": runtime_tail,
-                    }
-                )
-                return actual_prompt, sections
-            tz = ZoneInfo(store.timezone)
-            today = store.now_utc().astimezone(tz).date()
-            preview_tail = (
-                f"当前本地日期：{today}\n来源：maintenance\n{_MAINTENANCE}"
-            )
-            sections.append(
-                {
-                    "id": "runtime-channel",
-                    "title": "运行时日期与来源规则（动态追加）",
-                    "source": "每次运行按 channel（conversation / maintenance / record:*）追加",
-                    "budget": None,
-                    "content": preview_tail,
-                }
-            )
-            return f"{MEMORY_SYSTEM_PROMPT}\n{preview_tail}", sections
+            prompt = actual_prompt if actual_prompt is not None else role.system_prompt
+            return prompt, [{
+                "id": "base",
+                "title": "记忆整理核心准则",
+                "source": "内置 MEMORY_SYSTEM_PROMPT",
+                "budget": None,
+                "content": prompt,
+            }]
 
         if role.kind == "support":
             prompt = actual_prompt or role.system_prompt
@@ -602,8 +573,8 @@ class AgentArchitecture:
         tools.extend(create_memory_tools(worker.vaults[vault_user], actor=actor, channel=channel))
         tools.append(create_event_query_tool(service.gateway.store, vault_user))
         if worker.tool_factory is not None:
-            tools.extend(worker.tool_factory(vault_user, scope[1] if scope else None))
+            tools.extend(worker.tool_factory(vault_user))
         source = f"显示内置提示词及账号 {vault_user} 的工具。"
         if role.kind == "memory":
-            source += "此处以定时维护为例，实际规则由触发渠道决定。"
+            source += "会话整理、资料导入和定时复盘共用同一套工具和权限。"
         return tools, source

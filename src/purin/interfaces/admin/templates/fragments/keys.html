@@ -1,5 +1,9 @@
 {% macro state(credential) -%}
-  <span class="credential-state {{ 'ready' if credential.configured else 'missing' }}">{{ '已配置' if credential.configured else '待配置' }}</span>
+  {% if credential.balance_paused %}
+    <span class="credential-state missing">余额不足 · 已暂停</span>
+  {% else %}
+    <span class="credential-state {{ 'ready' if credential.configured else 'missing' }}">{{ '已配置' if credential.configured else '待配置' }}</span>
+  {% endif %}
 {%- endmacro %}
 {% macro key_icon() -%}
   <svg class="credential-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -11,7 +15,7 @@
   <header class="credential-heading">
     <div>
       <h1>模型密钥</h1>
-      <p>每项调用均单独管理，可分别设置独立的 API Key，互不影响。</p>
+      <p>各项可配置独立密钥。余额不足时，使用同一接口和密钥的模型调用会一起暂停。</p>
     </div>
     {% if total_count %}
     <div class="credential-summary" aria-label="配置概览">
@@ -102,6 +106,17 @@
               {% endif %}
             </div>
           </div>
+          {% if credential.balance_paused %}
+            <form method="post" action="/admin/keys" class="notice credential-item-notice"
+                  hx-post="/admin/keys" hx-target="#key-content" hx-swap="outerHTML"
+                  hx-disabled-elt="find button">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="key_id" value="{{ usage.key_id }}">
+              <input type="hidden" name="operation" value="resume">
+              充值后可恢复共用此接口和密钥的全部模型调用，也可为此项更换密钥。
+              <button class="button secondary" type="submit">恢复调用</button>
+            </form>
+          {% endif %}
           {% if active_id == usage.key_id and item_error %}
             <p class="notice error credential-item-notice" role="alert">{{ item_error }}</p>
           {% endif %}

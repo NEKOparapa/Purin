@@ -94,7 +94,7 @@ def list_pending_diaries(
         entries.append((day, f"- {day} · {hint} · {path}（{item['bytes']} B）"))
     if not entries:
         return "当前没有待复盘的日常记录。"
-    return "请用 memory_read 逐份只读复盘，优先处理较早的记录。\n" + "\n".join(
+    return "请用 memory_read 逐份复盘，按 next_line、next_column 翻页读完。\n" + "\n".join(
         line for _, line in sorted(entries)[:50]
     )
 

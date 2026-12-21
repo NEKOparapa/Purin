@@ -50,7 +50,7 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
       steps: [
         {
           id: 'inbox', title: '会话入口', label: '交流层 · 通知层', icon: Inbox,
-          detail: '用户消息、到期日程和子任务结果按所属会话进入调度队列。', action: events,
+          detail: '用户消息、到期日程和子任务结果按所属会话进入调度队列。主 Agent 的工具和权限保持一致。', action: events,
         },
         {
           id: 'context', title: '组装上下文', icon: Layers3,
@@ -134,15 +134,15 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
         },
         {
           id: 'batch', title: '分批调度', label: '按进度增量读取', icon: ListFilter,
-          detail: '有待处理的导入资料时优先分批整理。计划到期后继续处理尚未整理的会话，再做定时维护。', action: activity,
+          detail: '优先整理导入资料。对话结束后通常等待 90 秒再整理新增内容。定时复盘到期时会先处理待整理的会话。', action: activity,
         },
         {
           id: 'memory', title: agent.name, label: '核对来源与时间', icon: BookOpen,
-          detail: '可阅读全部记忆。只读复盘日常记录与支援资料，结合时间和来源提炼长期规律。角色设定需用户明确授权才能修改。', action: inspect('prompt'),
+          detail: '会话整理、资料导入和定时复盘共用同一套工具和权限。只读查阅日常记录与支援资料，结合时间和来源提炼长期规律。', action: inspect('prompt'),
         },
         {
-          id: 'vault', title: '长期记忆', label: '用户画像 · 笔记', icon: FolderOpen,
-          detail: '记忆 Agent 维护 about-user/ 用户档案和 note/ 长期记忆，自主组织子目录。笔记通过状态标记归档。', action: vault,
+          id: 'vault', title: '长期记忆', label: '角色 · 画像 · 笔记', icon: FolderOpen,
+          detail: '记忆 Agent 维护 agent-character/ 角色设定、about-user/ 用户档案和 note/ 长期记忆，自主组织子目录。笔记通过状态标记归档。', action: vault,
         },
         {
           id: 'main', title: '主 Agent', label: '按预算加载', icon: MessagesSquare,

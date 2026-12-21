@@ -107,7 +107,7 @@ def test_resume_collision_preserves_both_versions(tmp_path, monkeypatch):
     ("main_agent", set()),
     ("perception_agent", {"perception"}),
     ("support_agent", {"support"}),
-    ("memory_agent", {"note", "about-user"}),
+    ("memory_agent", {"agent-character", "note", "about-user"}),
 ])
 def test_role_boundaries(tmp_path, actor, allowed):
     vault = open_vault(tmp_path)
@@ -149,18 +149,22 @@ def test_role_boundaries(tmp_path, actor, allowed):
             asyncio.run(vault.write("write", path, actor=actor, content="no"))
 
 
-def test_character_requires_dialogue_authorization(tmp_path):
+@pytest.mark.parametrize("channel", ["conversation", "maintenance", "record:document"])
+def test_memory_workspace_is_the_same_for_every_source(tmp_path, channel):
     vault = open_vault(tmp_path)
-    for channel, allowed in [("maintenance", True), ("conversation", False)]:
+    path = "agent-character/a.md"
+
+    async def change(action, **values):
+        await vault.write(action, path, actor="memory_agent", channel=channel, **values)
+
+    asyncio.run(change("write", content="old"))
+    asyncio.run(change("edit", edits=[("old", "new")]))
+    assert vault.read_text(path) == "new"
+    for area in ("perception", "support", "log"):
         with pytest.raises(PermissionError):
-            asyncio.run(vault.write(
-                "write", "agent-character/a.md", actor="memory_agent", channel=channel,
-                content="no", allow_character_write=allowed,
-            ))
-    asyncio.run(vault.write(
-        "write", "agent-character/a.md", actor="memory_agent", channel="conversation",
-        content="ok", allow_character_write=True,
-    ))
+            asyncio.run(change("rename", new_path=f"{area}/b.md"))
+    asyncio.run(change("rename", new_path="agent-character/b.md"))
+    assert vault.read_text("agent-character/b.md") == "new"
 
 
 def test_multiline_pagination_and_new_versions(tmp_path):
