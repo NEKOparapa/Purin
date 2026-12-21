@@ -10,7 +10,6 @@ AREAS = ("agent-character", "about-user", "perception", "support", "note", "log"
 SNAPSHOT_AREAS = ("agent-character", "about-user", "note", "log")
 CURRENT_PATH = "perception/current.md"
 SUPPORT_PLAN_PATH = "support/plan.md"
-SUPPORT_EXPERIENCE_PATH = "support/experience.md"
 MAX_FILE_BYTES = 128 * 1024
 MAX_BLACKBOARD_BYTES = 8 * 1024
 

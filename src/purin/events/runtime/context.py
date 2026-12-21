@@ -2,6 +2,7 @@
 
 import logging
 import re
+from collections.abc import Set
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -16,6 +17,7 @@ from purin.memory.vault import MemoryVault
 
 _STALE_BLACKBOARD_AGE = timedelta(minutes=45)
 SUPPORT_PLAN_CHARS = 1200
+TOOL_GUIDE_HEADING = "## 工具说明\n"
 logger = logging.getLogger(__name__)
 
 
@@ -78,9 +80,38 @@ class ContextAssembler:
         rendered = self.current_activity(vault).rendered if vault else ""
         return UserMessage(rendered) if rendered else None
 
-    def support_plan_enabled(self, user: str) -> bool:
+    def support_available(self, user: str) -> bool:
         support = self.store.support
         return support.active(user) and support.cfg.mode != "observe"
+
+    def main_tool_guide(self, user: str | None, tools: Set[str]) -> str:
+        """主会话与后台预览按同一套工具和接收方生成说明。"""
+        lines = []
+        if "subagent_control" in tools:
+            lines.append(
+                '- 用 subagent_control(action="start") 把独立任务交给子 Agent。'
+                "子 Agent 看不到会话历史，需在 task 中写清目标、背景和交付要求。"
+                "并行委派用 tasks。"
+            )
+            if "subagent_status" in tools:
+                lines.append(
+                    "  完成后会自动通知你。用 task_id 查询进度（subagent_status）"
+                    '或取消任务（subagent_control，action="cancel"）。'
+                )
+        if {"schedule_read", "schedule_write", "schedule_edit"} <= tools:
+            lines.append(
+                "- 日程用 schedule_read 查重，schedule_write 新建，schedule_edit 改期或取消。"
+                "单次填带时区的 trigger_at，周期填 daily_time。"
+            )
+            receiver = '  到点执行用 action="notify_agent"，自己处理选 recipient="main"'
+            if user is not None and self.support_available(user):
+                receiver += '，交给支援 Agent 跟进选 recipient="support"'
+            lines.append(receiver + "。")
+            if "device_statuses" in tools:
+                lines.append(
+                    '  定时提醒用 action="notify_device"，从 device_statuses 选择目标设备。'
+                )
+        return TOOL_GUIDE_HEADING + "\n".join(lines) if lines else ""
 
     def support_plan(self, vault: MemoryVault) -> TransientInput:
         try:
@@ -132,7 +163,7 @@ class ContextAssembler:
         tail: list[UserMessage] = []
         if use_blackboard and (current := self.render_shared_blackboard(vault)):
             tail.append(current)
-        if vault is not None and self.support_plan_enabled(trigger.user_id):
+        if vault is not None and self.support_available(trigger.user_id):
             plan = self.support_plan(vault)
             if plan.rendered:
                 tail.append(UserMessage(plan.rendered))

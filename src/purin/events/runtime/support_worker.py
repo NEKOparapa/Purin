@@ -36,7 +36,6 @@ from purin.logging import log_context
 from purin.memory.frontmatter import split_frontmatter
 from purin.memory.security import (
     CURRENT_PATH,
-    SUPPORT_EXPERIENCE_PATH,
     SUPPORT_PLAN_PATH,
     contains_secret,
     redact,
@@ -55,10 +54,9 @@ SUPPORT_SYSTEM_PROMPT = """你是 Purin 的后台支援 Agent。
 没有值得做的事时，可以安静结束。
 
 ## 工作区
-用 memory_read 查阅全部记忆。仅在你的工作区 support/ 内用 memory_write 和 memory_edit 维护文件。
-其他工作区只读。用 support/plan.md 记录目标和下一步，用 support/experience.md 总结经验。
-每次唤醒时你都会看到这两份文件。主 Agent 会读取计划开头，请把当前重点写在前面。
-其余文件和子目录由你自行组织。
+用 memory_read 查阅全部记忆。用 memory_write 和 memory_edit 维护 support/ 下的文件，其他工作区只读。
+每次唤醒时你都会看到 support/plan.md 中的计划。请把当前目标和下一步写在开头，方便主 Agent 了解进展。
+其他资料和经验按需记录，文件名和子目录由你自行决定。
 
 ## 支援工具
 - 用 event_query 核对近期活动。按需用 web_search、web_fetch 查找公开资料，
@@ -74,8 +72,7 @@ SUPPORT_STARTUP_SECTIONS = (
     ("support-wake", "## 四、本次唤醒", "当前时间和唤醒原因"),
     ("support-blackboard", "## 五、当前动态", CURRENT_PATH),
     ("support-plan", "## 六、支援计划", SUPPORT_PLAN_PATH),
-    ("support-experience", "## 七、工作经验", SUPPORT_EXPERIENCE_PATH),
-    ("support-inbox", "## 八、最近事项", "当前会话「为你」里的资料和跟进"),
+    ("support-inbox", "## 七、最近事项", "当前会话「为你」里的资料和跟进"),
 )
 
 
@@ -214,7 +211,6 @@ class _StartupMemory:
     notes: str
     board: str
     plan: str
-    experience: str
 
 
 class SupportWorker:
@@ -235,19 +231,6 @@ class SupportWorker:
         self.work_loop = AccountWorkerLoop(vaults, "support-work", 600)
         self.slots = asyncio.Semaphore(self.settings.max_concurrency)
         self.locks = {u: asyncio.Lock() for u in vaults}
-
-    def main_guidance(self, user: str | None) -> str:
-        if (user is not None and user not in self.vaults) or self.settings.mode == "observe":
-            return ""
-        return (
-            "\n用 schedule_write 安排工作，recipient 选 main（自己）或 support（支援 Agent）。"
-            "改期或取消用 schedule_edit。用 user_inbox_read 核对「为你」已有内容。"
-            "支援 Agent 安排的日程到点时，可结合当前上下文调用所需工具推进处理，"
-            "自主判断是否联系用户、用 ask 征求确认，或静默结束（end_session）。"
-            "用户要求定时提醒时用 schedule_write 的 notify_device，立即通知用 device_notify，"
-            "即时回复用 user_message 的 reply，需要用户选择或填写答案用 ask。"
-            "完成发言或提问后无需继续工作时可设 end_turn=true。"
-        )
 
     @property
     def retrying(self) -> bool:
@@ -351,31 +334,26 @@ class SupportWorker:
             summary = f" · {_one_line(meta.summary)}" if meta.summary else ""
             notes.append(f"- {_one_line(meta.title)} · {path} · {meta.updated_at}{summary}")
 
-        def document(path: str) -> str:
-            try:
-                return vault.read_text(path)
-            except FileNotFoundError:
-                return ""
-
-        plan = document(SUPPORT_PLAN_PATH)
-        experience = document(SUPPORT_EXPERIENCE_PATH)
+        try:
+            plan = vault.read_text(SUPPORT_PLAN_PATH)
+        except FileNotFoundError:
+            plan = ""
         extra_files = [
             f"- `{item['path']}`（{item['bytes']} B，更新于 {str(item['updated_at'])[:16]}）"
             for item in vault.list_files("support", max_depth=5)
-            if not item["is_dir"]
-            and item["path"] not in {SUPPORT_PLAN_PATH, SUPPORT_EXPERIENCE_PATH}
+            if not item["is_dir"] and item["path"] != SUPPORT_PLAN_PATH
         ]
         if extra_files:
             plan = (
                 (plan.rstrip() + "\n\n" if plan.strip() else "")
-                + "【support/ 目录其他文件（可用 memory_read 读取、memory_edit/write 维护）】\n"
+                + "【support/ 下的其他文件，可用 memory_read 按需查阅】\n"
                 + "\n".join(extra_files)
             )
         board = (
             parse_blackboard_text(vault.read_blackboard()[0]).body
             if self.settings.allow_perception else ""
         )
-        return _StartupMemory(self.profile(user), "\n".join(notes), board, plan, experience)
+        return _StartupMemory(self.profile(user), "\n".join(notes), board, plan)
 
     def _recent_items(self, user: str, room: str) -> str:
         if not room:
@@ -427,7 +405,6 @@ class SupportWorker:
             "\n".join(wake),
             memory.board,
             memory.plan,
-            memory.experience,
             self._recent_items(user, room),
         )
         body = "\n\n".join(

@@ -19,7 +19,7 @@ from purin.interfaces.admin import dispatch, memory_reader, record_data
 from purin.interfaces.admin.auth import LOGIN, AdminAuth, form_value, redirect
 from purin.interfaces.http_routes.common import HTTP_INTERFACE, HTTPError
 from purin.interfaces.http_routes.pairing import PAIRING_MINUTES
-from purin.memory.security import CURRENT_PATH, SUPPORT_EXPERIENCE_PATH, SUPPORT_PLAN_PATH
+from purin.memory.security import CURRENT_PATH, SUPPORT_PLAN_PATH
 
 _DEVICES = "/admin/devices"
 _KEYS = "/admin/keys"
@@ -455,9 +455,9 @@ class AdminPanel:
                     item["display_title"] = memory_reader.display_title(item)
                     areas[area].append(item)
 
-        priority = {CURRENT_PATH: 0, SUPPORT_PLAN_PATH: 0, SUPPORT_EXPERIENCE_PATH: 1}
+        pinned = {CURRENT_PATH, SUPPORT_PLAN_PATH}
         for group in areas.values():
-            group.sort(key=lambda item: priority.get(str(item["path"]), 2))
+            group.sort(key=lambda item: item["path"] not in pinned)
         catalog_files = {str(item["path"]): item for group in areas.values() for item in group}
         if path:
             selected = catalog_files.get(path) or catalog_files.get(vault.moved_files.get(path, ""))

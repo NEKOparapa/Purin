@@ -1,5 +1,6 @@
 """Deterministic code-generated note discovery and a bounded prompt index."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -36,7 +37,7 @@ def scan_index(vault: MemoryVault, *, today: date | None = None) -> tuple[Memory
     return tuple(sorted(entries, key=lambda entry: entry.path))
 
 
-def _inline(text: str, limit: int) -> str:
+def index_field(text: str, limit: int) -> str:
     return " ".join(redact(text).replace("`", "'").replace("|", "／").split())[:limit]
 
 
@@ -46,29 +47,42 @@ def format_index(
     max_bytes: int = 12 * 1024,
     max_entries: int = 200,
 ) -> str:
-    if max_bytes < 1 or max_entries < 1:
-        raise ValueError("Index budgets must be positive")
     lines = {
         entry.path: (
-            f"- `{entry.path}` | {_inline(entry.title, 120)} | "
-            f"{_inline(entry.summary, 240)} (更新: {entry.updated_at})\n"
+            f"- `{entry.path}` | {index_field(entry.title, 120)} | "
+            f"{index_field(entry.summary, 240)} (更新: {entry.updated_at})\n"
         )
-        for entry in entries
+        for entry in sorted(entries, key=lambda item: item.path)
     }
-    total_bytes = sum(len(line.encode()) for line in lines.values())
-    if len(entries) <= max_entries and total_bytes <= max_bytes:
-        return "".join(lines[entry.path] for entry in sorted(entries, key=lambda item: item.path))
-    omitted_note = f'[已省略 {len(entries)} 条笔记，可用 memory_read(action="search") 查找。]\n'
-    available = max(0, max_bytes - len(omitted_note.encode("utf-8")))
-    kept: list[MemoryIndexEntry] = []
-    used = 0
-    for entry in sorted(entries, key=lambda item: (-item.updated_at.toordinal(), item.path)):
-        size = len(lines[entry.path].encode("utf-8"))
-        if len(kept) < max_entries and used + size <= available:
-            kept.append(entry)
-            used += size
-    omitted_note = (
-        f'[已省略 {len(entries) - len(kept)} 条笔记，可用 memory_read(action="search") 查找。]\n'
+    newest = sorted(entries, key=lambda item: (-item.updated_at.toordinal(), item.path))
+    return bounded_index(
+        lines, label="笔记", max_bytes=max_bytes, max_entries=max_entries,
+        priority=(entry.path for entry in newest),
     )
-    result = "".join(lines[entry.path] for entry in sorted(kept, key=lambda item: item.path))
-    return (result + omitted_note).encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def bounded_index(
+    lines: dict[str, str], *, label: str, max_bytes: int, max_entries: int,
+    priority: Iterable[str] | None = None,
+) -> str:
+    """Fit complete entries by priority while preserving the caller's display order."""
+    if max_bytes < 1 or max_entries < 1:
+        raise ValueError("Index budgets must be positive")
+    sizes = {path: len(line.encode()) for path, line in lines.items()}
+    if len(lines) <= max_entries and sum(sizes.values()) <= max_bytes:
+        return "".join(lines.values())
+
+    def notice(count: int) -> str:
+        return f'[已省略 {count} 条{label}，可用 memory_read(action="search") 查找。]\n'
+
+    remaining = max_bytes - len(notice(len(lines)).encode())
+    kept: set[str] = set()
+    for path in priority if priority is not None else lines:
+        if len(kept) >= max_entries:
+            break
+        if sizes[path] <= remaining:
+            kept.add(path)
+            remaining -= sizes[path]
+    result = "".join(line for path, line in lines.items() if path in kept)
+    result += notice(len(lines) - len(kept))
+    return result.encode()[:max_bytes].decode(errors="ignore")

@@ -17,7 +17,7 @@ from purin.events.runtime.scheduler import RunScheduler
 from purin.events.runtime.support_worker import SUPPORT_SYSTEM_PROMPT, SupportWorker
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault
-from purin.memory.security import CURRENT_PATH, SUPPORT_EXPERIENCE_PATH, SUPPORT_PLAN_PATH
+from purin.memory.security import CURRENT_PATH, SUPPORT_PLAN_PATH
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def session(tmp_path):
 def test_plan_refreshes_between_runs_without_polluting_history(session):
     gateway, vault = session
     plan = vault.root / SUPPORT_PLAN_PATH
-    (vault.root / SUPPORT_EXPERIENCE_PATH).write_text("PRIVATE_EXPERIENCE", encoding="utf8")
+    (vault.root / "support/experience.md").write_text("PRIVATE_EXPERIENCE", encoding="utf8")
     captured = []
 
     class Model:

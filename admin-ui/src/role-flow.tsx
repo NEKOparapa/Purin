@@ -102,7 +102,7 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
         },
         {
           id: 'perception', title: agent.name, label: '归纳当前活动', icon: Radio,
-          detail: '感知 Agent 可查阅全部记忆，仅写入 perception/。结合本批观察维护当前动态与日常记录，自行组织子目录。', action: inspect('prompt'),
+          detail: '每批活动都会附上日常记录索引。感知 Agent 可按摘要回查原文，判断活动是否延续。可查阅全部记忆，仅写入 perception/。', action: inspect('prompt'),
         },
         {
           id: 'board', title: '当前动态', label: '当前处境与进展', icon: ClipboardList,
@@ -116,7 +116,7 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
       branch: [
         {
           id: 'daily', title: '日常记录', label: '感知工作区', icon: CalendarClock,
-          detail: '感知 Agent 在 perception/ 下按日期记录观察，自行归类和归档。记忆 Agent 只读复盘，不移动原文。', action: vault,
+          detail: '感知 Agent 自行组织文件。除当前动态外，日常记录按路径、标题、摘要和更新时间列入索引。记忆 Agent 只读复盘。', action: vault,
         },
         {
           id: 'memory', title: '记忆 Agent', label: memory ? '定时复盘' : '未启用', icon: BookOpen, inactive: !memory,
@@ -138,7 +138,7 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
         },
         {
           id: 'memory', title: agent.name, label: '核对来源与时间', icon: BookOpen,
-          detail: '可阅读全部记忆。只读复盘日常记录与支援经验，结合时间和来源提炼长期规律。角色设定需用户明确授权才能修改。', action: inspect('prompt'),
+          detail: '可阅读全部记忆。只读复盘日常记录与支援资料，结合时间和来源提炼长期规律。角色设定需用户明确授权才能修改。', action: inspect('prompt'),
         },
         {
           id: 'vault', title: '长期记忆', label: '用户画像 · 笔记', icon: FolderOpen,

@@ -90,7 +90,10 @@ export function useInspection(role: string, query: string, revision: string) {
   const [result, setResult] = useState<{key: string; data?: Inspection; error?: string}>()
   const key = role + '?' + query
   useEffect(() => {
-    if (!query) return
+    if (!query) {
+      setResult(undefined)
+      return
+    }
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 15000)
     let disposed = false
@@ -181,7 +184,7 @@ export function useAgentSnapshot() {
     }
   }, [revision])
 
-  return { snapshot, error, refresh: () => {
+  return { snapshot, error, manualRevision: String(revision), refresh: () => {
     latest.current = null
     setRevision(n => n + 1)
   } }

@@ -25,9 +25,10 @@ from purin.events.runtime.memory_worker import MemoryWorker
 from purin.events.runtime.support_worker import SupportWorker
 from purin.events.storage.sqlite import SQLiteStore
 from purin.memory import MemoryVault, build_memory_prompt
-from purin.memory.security import CURRENT_PATH, SUPPORT_EXPERIENCE_PATH, SUPPORT_PLAN_PATH
+from purin.memory.security import CURRENT_PATH, SUPPORT_PLAN_PATH
 
 TODAY = date(2026, 12, 21)
+LEGACY_EXPERIENCE = "support/experience.md"
 YESTERDAY = "perception/今年/十二月/2026-12-20.md"
 
 
@@ -56,7 +57,7 @@ def test_first_upgrade_and_free_subfolders(tmp_path):
         put(tmp_path, name, text)
     put(tmp_path, "note/archive/旧主题.md", "# 旧主题\n旧内容")
     put(tmp_path, SUPPORT_PLAN_PATH, "原计划")
-    put(tmp_path, SUPPORT_EXPERIENCE_PATH, "原经验")
+    put(tmp_path, LEGACY_EXPERIENCE, "原经验")
     vault = open_vault(tmp_path)
     assert vault.moved_files["blackboard/shared.md"] == CURRENT_PATH
     for old, text in legacy.items():
@@ -66,7 +67,7 @@ def test_first_upgrade_and_free_subfolders(tmp_path):
         assert (tmp_path / new).read_bytes() == text.encode()
         assert vault.read(old)["path"] == new
     assert vault.read_text(SUPPORT_PLAN_PATH) == "原计划"
-    assert vault.read_text(SUPPORT_EXPERIENCE_PATH) == "原经验"
+    assert vault.read_text(LEGACY_EXPERIENCE) == "原经验"
     assert today_record(vault, TODAY)[1] == "当日观察"
     assert "旧主题" not in build_memory_prompt(vault).text
     assert "2026-12-01" not in list_pending_diaries(vault, TODAY, 2)
@@ -112,7 +113,7 @@ def test_role_boundaries(tmp_path, actor, allowed):
     vault = open_vault(tmp_path)
     assert not list((tmp_path / "perception").iterdir())
     assert not list((tmp_path / "note").iterdir())
-    assert vault.read_text(SUPPORT_EXPERIENCE_PATH) == "# 工作经验\n"
+    assert list((tmp_path / "support").iterdir()) == [tmp_path / SUPPORT_PLAN_PATH]
     areas = ("perception", "support", "agent-character", "note", "about-user", "log")
     for area in areas:
         put(tmp_path, f"{area}/项目/主题/一/资料.md", "check")
@@ -226,20 +227,46 @@ def test_maintenance_progress_follows_run_commit(tmp_path, fail):
 def test_support_inputs(tmp_path, auto):
     vault = open_vault(tmp_path / "user")
     put(vault.root, CURRENT_PATH, "SAMPLE_CURRENT")
-    put(vault.root, SUPPORT_EXPERIENCE_PATH, "SAMPLE_EXPERIENCE")
+    put(vault.root, SUPPORT_PLAN_PATH, "SAMPLE_PLAN")
+    put(vault.root, LEGACY_EXPERIENCE, "SAMPLE_EXPERIENCE")
     put(vault.root, "support/自定/清单.md", "SAMPLE_BODY")
     put(vault.root, "note/旧事.md", "---\nstatus: archived\n---\n# SAMPLE_ARCHIVE")
+    captured = []
+
+    class Model:
+        async def stream(self, context):
+            captured.append(context)
+            yield AssistantMessage("OK")
+
     db = SQLiteStore(records_storage_path=tmp_path / "records")
     try:
         db.register_conversation("room", "u")
+        db.sessions.acquire_scheduler("support-test")
         db.support.configure(SupportAgentSettings(allow_perception=auto), {"u"})
-        worker = SupportWorker(db, {"u": vault}, None)
+        worker = SupportWorker(db, {"u": vault}, Model())
+        now = db.support.now()
+        db.support.enqueue("u", "room", "discovery", "测试", now, now + 60)
         assembled, sections = asyncio.run(worker.preview_startup("u", "room"))
-        assert "SAMPLE_EXPERIENCE" in assembled
-        assert ("SAMPLE_CURRENT" in assembled) == auto
-        assert "SAMPLE_ARCHIVE" not in assembled and "SAMPLE_BODY" not in assembled
-        assert "support/自定/清单.md" in assembled
-        assert any(s["id"] == "support-experience" for s in sections)
+        assert [s["id"] for s in sections] == [
+            "support-base", "support-memory", "support-notes", "support-wake",
+            "support-blackboard", "support-plan", "support-inbox",
+        ]
+        asyncio.run(worker.work("u", owner_id="support-test"))
+        assert len(captured) == 1
+        assert "experience.md" not in captured[0].system_prompt
+        for text in (assembled, captured[0].messages[0].text):
+            assert "SAMPLE_PLAN" in text and "## 七、最近事项" in text
+            assert ("SAMPLE_CURRENT" in text) == auto
+            assert "工作经验" not in text and "SAMPLE_EXPERIENCE" not in text
+            assert "SAMPLE_ARCHIVE" not in text and "SAMPLE_BODY" not in text
+            assert LEGACY_EXPERIENCE in text and "support/自定/清单.md" in text
+
+        moved = "support/自定/复盘.md"
+        asyncio.run(vault.write("rename", LEGACY_EXPERIENCE, actor="support_agent", new_path=moved))
+        vault.initialize_support_plan()
+        refreshed, _ = asyncio.run(worker.preview_startup("u", "room"))
+        assert "experience.md" not in refreshed and moved in refreshed
+        assert vault.read_text(moved) == "SAMPLE_EXPERIENCE"
     finally:
         db.close()
 
@@ -258,6 +285,7 @@ def test_admin_tree_and_old_link(tmp_path):
     auth = SimpleNamespace(session=lambda req: SimpleNamespace(csrf="demo"))
     panel = AdminPanel(HTTPAdminSettings(), {}, bucket_threshold=100, auth=auth)
     put(tmp_path, "blackboard/shared.md", "old content")
+    put(tmp_path, LEGACY_EXPERIENCE, "old support notes")
     put(tmp_path, "support/查询/来源/说明.md", "full content")
     app[HTTP_INTERFACE] = SimpleNamespace(memory_vaults={"u": open_vault(tmp_path)},
                                           memory_user_id="u")
@@ -269,8 +297,10 @@ def test_admin_tree_and_old_link(tmp_path):
         return res.text
 
     text = asyncio.run(render("support/查询/来源/说明.md"))
-    assert "工作经验" in text and "日常记录" in text and "full content" in text
+    assert "支援计划" in text and "日常记录" in text and "full content" in text
     assert 'data-area="support/查询/来源" open' in text
+    text = asyncio.run(render(LEGACY_EXPERIENCE))
+    assert "experience.md" in text and "old support notes" in text and "工作经验" not in text
     text = asyncio.run(render("blackboard/shared.md"))
     assert "old content" in text and "perception/current.md" in text
 

@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime
 from importlib.resources import files
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from time import monotonic
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 from weakref import WeakKeyDictionary, WeakValueDictionary
 from zoneinfo import ZoneInfo
@@ -30,7 +30,6 @@ from purin.memory.security import (
     MAX_BLACKBOARD_BYTES,
     MAX_FILE_BYTES,
     SNAPSHOT_AREAS,
-    SUPPORT_EXPERIENCE_PATH,
     SUPPORT_PLAN_PATH,
     MemoryActor,
     MemoryContentError,
@@ -267,7 +266,7 @@ class MemoryVault:
         self.git_snapshot_enabled = git_snapshot_enabled
         self.searcher = searcher or TextMemorySearcher()
         self._key = os.path.normcase(str(self.root))
-        self._notes: dict[str, tuple[FileStamp, MemoryMetadata]] = {}
+        self._index_cache: dict[str, tuple[FileStamp, MemoryMetadata]] = {}
         self._revision = 0
         self._migrated = False
         self.moved_files: dict[str, str] = {}
@@ -492,9 +491,9 @@ class MemoryVault:
         return self._revision
 
     def _changed(self, path: str, new_path: str | None = None) -> None:
-        self._notes.pop(path, None)
+        self._index_cache.pop(path, None)
         if new_path:
-            self._notes.pop(new_path, None)
+            self._index_cache.pop(new_path, None)
         if not path.startswith("log/") or (new_path and not new_path.startswith("log/")):
             self._revision += 1
 
@@ -538,28 +537,35 @@ class MemoryVault:
                 if stat.S_ISREG(info.st_mode)
             }
 
-    def _note(self, path: str, info: os.stat_result) -> MemoryMetadata:
+    def _indexed_metadata(self, path: str, info: os.stat_result) -> MemoryMetadata:
         stamp = _stamp(info)
-        cached = self._notes.get(path)
+        cached = self._index_cache.get(path)
         if cached is not None and cached[0] == stamp:
             return cached[1]
         metadata = self._parse_metadata(path, self.read_text(path), info)
-        self._notes[path] = stamp, metadata
+        self._index_cache[path] = stamp, metadata
         return metadata
 
     def note_metadata(self, *, include_archived: bool = False) -> list[tuple[str, MemoryMetadata]]:
+        return self.index_metadata("note", include_archived=include_archived)
+
+    def index_metadata(
+        self, area: Literal["note", "perception"], *, include_archived: bool = False,
+    ) -> list[tuple[str, MemoryMetadata]]:
+        """Cache metadata per file. Scanning one workspace must not evict another's entries."""
         with self._thread_lock:
-            files = dict(self._walk("note", 5))
-            for removed in self._notes.keys() - files.keys():
-                del self._notes[removed]
+            files = dict(self._walk(area, 5))
+            for removed in self._index_cache.keys() - files.keys():
+                if removed.startswith(area + "/"):
+                    del self._index_cache[removed]
         notes = []
         for path, info in files.items():
-            if not stat.S_ISREG(info.st_mode):
+            if path == CURRENT_PATH or not stat.S_ISREG(info.st_mode):
                 continue
             # Release the shared write lock between cold reads on large vaults.
             with self._thread_lock:
                 try:
-                    meta = self._note(path, info)
+                    meta = self._indexed_metadata(path, info)
                     if include_archived or meta.status != "archived":
                         notes.append((path, meta))
                 except (OSError, ValueError):
@@ -589,7 +595,7 @@ class MemoryVault:
                 }
                 if not directory and relative.startswith("note/"):
                     try:
-                        metadata = self._note(relative, info)
+                        metadata = self._indexed_metadata(relative, info)
                         item.update(title=metadata.title, summary=metadata.summary)
                     except (OSError, ValueError):
                         item.update(title=PurePosixPath(relative).stem, summary="[文件不可读]")
@@ -982,19 +988,16 @@ class MemoryVault:
         )
 
     def initialize_support_plan(self) -> None:
-        """Seed both support documents without replacing existing work."""
+        """Seed the shared plan without replacing existing work."""
         with self._thread_lock:
-            for path, title in (
-                (SUPPORT_PLAN_PATH, "支援计划"),
-                (SUPPORT_EXPERIENCE_PATH, "工作经验"),
-            ):
-                target = self.resolve(path)
-                if not target.exists():
-                    try:
-                        _atomic_write(target, f"# {title}\n".encode(), overwrite=False)
-                        self._changed(path)
-                    except FileExistsError:
-                        pass
+            target = self.resolve(SUPPORT_PLAN_PATH)
+            if target.exists():
+                return
+            try:
+                _atomic_write(target, "# 支援计划\n".encode(), overwrite=False)
+            except FileExistsError:
+                return
+            self._changed(SUPPORT_PLAN_PATH)
 
     def retire_generated_activity(self) -> None:
         """Retire the program-generated profile when upgrading an existing vault."""

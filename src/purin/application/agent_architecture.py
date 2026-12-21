@@ -17,16 +17,21 @@ from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.support import SupportSession
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
-from purin.events.runtime.context import SUPPORT_PLAN_CHARS, TransientInput
+from purin.events.runtime.context import SUPPORT_PLAN_CHARS, TOOL_GUIDE_HEADING, TransientInput
 from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.memory_diaries import today_record
-from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
+from purin.events.runtime.perception_agent import (
+    DAILY_INDEX_HEADING,
+    PERCEPTION_SYSTEM_PROMPT,
+    parse_blackboard_text,
+    perception_system_prompt,
+)
 from purin.events.runtime.support_worker import (
     SUPPORT_SYSTEM_PROMPT,
     parse_support_startup_sections,
 )
 from purin.memory.frontmatter import daily_reference
-from purin.memory.prompt import build_memory_prompt, memory_sections
+from purin.memory.prompt import MEMORY_START, build_memory_prompt, memory_sections
 from purin.memory.security import CURRENT_PATH, SUPPORT_PLAN_PATH, MemoryActor, redact
 from purin.memory.vault import FileStamp
 
@@ -81,7 +86,7 @@ class AgentArchitecture:
                 "memory",
                 "记忆 Agent",
                 "memory",
-                "只读复盘日常记录与支援经验，整理用户档案和长期记忆。",
+                "只读复盘日常记录与支援资料，整理用户档案和长期记忆。",
                 scheduler.memory_worker is not None,
                 cfg.events.memory.model,
                 MEMORY_SYSTEM_PROMPT,
@@ -92,7 +97,7 @@ class AgentArchitecture:
                         "support",
                         "支援 Agent",
                         "support",
-                        "自主发现需求，维护支援计划与工作经验，通过日程和「为你」跟进。",
+                        "自主发现需求，维护支援计划，通过日程和「为你」跟进。",
                         True,
                         cfg.events.support_agent.model,
                         SUPPORT_SYSTEM_PROMPT,
@@ -269,7 +274,7 @@ class AgentArchitecture:
             ),
             "support_plan": preview(
                 plan, SUPPORT_PLAN_PATH,
-                user is not None and assembler.support_plan_enabled(user), SUPPORT_PLAN_CHARS,
+                user is not None and assembler.support_available(user), SUPPORT_PLAN_CHARS,
             ),
         }
 
@@ -279,6 +284,7 @@ class AgentArchitecture:
         actual_prompt: str | None,
         scope: tuple[str, str] | None,
         vault_user: str | None,
+        tool_guide: str = "",
     ) -> tuple[str, list[dict[str, Any]]]:
         store = self.service.gateway.store
         cfg = self.service.config
@@ -289,8 +295,6 @@ class AgentArchitecture:
             }]
         if role.kind == "main":
             base = role.system_prompt
-            worker = self.service.scheduler.support_worker
-            guidance = worker.main_guidance(vault_user) if worker else ""
             sections: list[dict[str, Any]] = [{
                 "id": "base", "title": "基础系统指令", "source": "agent.system_prompt",
                 "budget": None, "content": base,
@@ -303,24 +307,25 @@ class AgentArchitecture:
                 assembled = actual_prompt
             else:
                 vault = self.service.scheduler.memory_vaults.get(vault_user) if vault_user else None
-                suffix = ""
+                suffix = tool_guide
                 if vault is not None:
                     today = store.now_utc().astimezone(ZoneInfo(store.timezone)).date()
-                    suffix = build_memory_prompt(
+                    suffix += build_memory_prompt(
                         vault, self.service.scheduler.memory_prompt_budgets, today=today
                     ).text
-                suffix += guidance
                 assembled = "\n\n".join(filter(None, (base, suffix)))
-            has_guidance = bool(guidance and suffix.endswith(guidance))
-            memory = suffix.removesuffix(guidance) if has_guidance else suffix
-            if memory:
-                budgets = self.service.scheduler.memory_prompt_budgets
-                sections.extend(memory_sections(memory, budgets))
-            if has_guidance:
+            if suffix.startswith(TOOL_GUIDE_HEADING):
+                guide, marker, memory = suffix.removeprefix(TOOL_GUIDE_HEADING).partition(
+                    MEMORY_START
+                )
                 sections.append({
-                    "id": "support-guidance", "title": "支援日程与投递",
-                    "source": "支援 Agent 运行模式", "budget": None, "content": guidance,
+                    "id": "tool-guide", "title": "工具说明",
+                    "source": "主会话可用工具", "budget": None, "content": guide,
                 })
+                suffix = marker + memory
+            if suffix:
+                budgets = self.service.scheduler.memory_prompt_budgets
+                sections.extend(memory_sections(suffix, budgets))
             return assembled, sections
 
         if role.kind == "memory":
@@ -374,21 +379,32 @@ class AgentArchitecture:
 
         if role.kind == "perception":
             max_chars = cfg.events.perception_agent.max_blackboard_chars
+            budgets = cfg.events.memory.prompt_budgets
+            user = scope[0] if scope else vault_user
+            vault = self.service.scheduler.memory_vaults.get(user) if user is not None else None
             text = actual_prompt if actual_prompt is not None else role.system_prompt
+            if actual_prompt is None and vault is not None:
+                today = store.now_utc().astimezone(ZoneInfo(store.timezone)).date()
+                text = perception_system_prompt(text, vault, today, budgets)
+            base, heading, index = text.partition(DAILY_INDEX_HEADING)
             sections = [
                 {
                     "id": "base",
                     "title": "感知归纳核心准则与输出协议",
                     "source": f"内置 PERCEPTION_SYSTEM_PROMPT（当前动态上限 {max_chars} 字）",
                     "budget": f"动态输出 ≤ {max_chars:,} 字",
-                    "content": text.strip(),
+                    "content": base.strip(),
                 }
             ]
-            user = scope[0] if scope else vault_user
-            vault = self.service.scheduler.memory_vaults.get(user) if user is not None else None
+            if heading:
+                sections.append({
+                    "id": "perception-index",
+                    "title": "日常记录索引",
+                    "source": f"perception/ · 排除当前动态 · 上限 {budgets.max_index_entries} 条",
+                    "budget": f"{len(index.encode()):,} / {budgets.max_index_bytes:,} B",
+                    "content": index,
+                })
             if actual_prompt is None and vault is not None:
-                tz = ZoneInfo(store.timezone)
-                today = store.now_utc().astimezone(tz).date()
                 try:
                     raw_bb, _ = vault.read_blackboard()
                     bb_body = redact(parse_blackboard_text(raw_bb).body)
@@ -512,8 +528,13 @@ class AgentArchitecture:
                     role, actual_prompt, scope, vault_user
                 )
         else:
+            guide = ""
+            if role.kind == "main" and actual is None:
+                guide = self.service.scheduler.assembler.main_tool_guide(
+                    vault_user, {tool["name"] for tool in tools}
+                )
             assembled_prompt, prompt_sections = await asyncio.to_thread(
-                self._prompt_breakdown, role, actual_prompt, scope, vault_user
+                self._prompt_breakdown, role, actual_prompt, scope, vault_user, guide
             )
         model = role.model or self.service.config.model
         return {
@@ -549,7 +570,7 @@ class AgentArchitecture:
                 else "尚无会话，仅预览此时可装配的工具定义"
             )
             return service.preview_conversation_tools(user, room), (
-                f"由主 Agent 基础配置与账号实时长期记忆拼接组成。{label}。"
+                f"{label}。工具说明随可用工具变化。"
             )
         if role.id == "subagent:dynamic":
             user = scope[0] if scope else (vault_user or "local")

@@ -530,16 +530,14 @@ class RunScheduler:
                 audit_offset=audit_offset,
             )
             self._input_signals[job.job_id] = session.control.wake
-            suffix = ""
+            suffix = self.assembler.main_tool_guide(event.user_id, runner.tool_names)
             if vault is not None:
                 timezone = ZoneInfo(self.store.timezone)
                 today = self.store.now_utc().astimezone(timezone).date()
                 memory_prompt = await asyncio.to_thread(
                     build_memory_prompt, vault, self.memory_prompt_budgets, today=today
                 )
-                suffix = memory_prompt.text
-            if self.support_worker:
-                suffix += self.support_worker.main_guidance(event.user_id)
+                suffix += memory_prompt.text
             await runner.run_controlled(
                 None,
                 references=bundle.references,

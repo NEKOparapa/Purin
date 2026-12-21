@@ -157,6 +157,11 @@ class AgentRunner:
         )
 
     @property
+    def tool_names(self) -> frozenset[str]:
+        """返回当前 Runner 已注册的工具名，供运行前组装说明。"""
+        return frozenset(self._tools)
+
+    @property
     def in_run_context(self) -> bool:
         """当前代码是否属于本 Runner 的运行或其派生任务，用于阻止等待自身。"""
         return self._run_context.get()

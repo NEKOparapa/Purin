@@ -10,7 +10,7 @@ from markupsafe import Markup
 from purin.events.runtime.context import SUPPORT_PLAN_CHARS
 from purin.events.runtime.perception_agent import parse_blackboard_text
 from purin.memory.frontmatter import daily_reference, split_frontmatter
-from purin.memory.security import CURRENT_PATH, SUPPORT_EXPERIENCE_PATH, SUPPORT_PLAN_PATH
+from purin.memory.security import CURRENT_PATH, SUPPORT_PLAN_PATH
 from purin.memory.vault import MemoryVault
 
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).disable("image")
@@ -18,7 +18,6 @@ _NAMES = {
     "agent-character/character.md": "角色设定",
     "about-user/profile.md": "用户画像",
     CURRENT_PATH: "当前动态",
-    SUPPORT_EXPERIENCE_PATH: "工作经验",
     SUPPORT_PLAN_PATH: "支援计划",
 }
 

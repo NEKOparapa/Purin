@@ -128,9 +128,13 @@ def parse_frontmatter(text: str, *, path: str, modified: date) -> MemoryMetadata
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
                 raise ValueError("Frontmatter dates must use YYYY-MM-DD")
             dates[key] = date.fromisoformat(value)
+    if "summary" in values:
+        explicit = _scalar(values["summary"])
+        if explicit.strip() or not path.startswith("perception/"):
+            summary = explicit
     return MemoryMetadata(
         title=_scalar(values["title"]) if "title" in values else title,
-        summary=_scalar(values["summary"]) if "summary" in values else summary,
+        summary=summary,
         updated_at=dates.get("updated_at", modified),
         status="archived" if status == "archived" else "active",
         tags=_list(values.get("tags", "[]")),

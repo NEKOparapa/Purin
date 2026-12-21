@@ -278,8 +278,6 @@ function RuntimeStatus({ agent, stale }: { agent: Agent; stale: boolean }) {
   </section>
 }
 
-const FULL_PROMPT_ID = '__assembled_full__'
-
 function FullPrompt({ text }: { text: string }) {
   return text
     ? <pre className="agent-prompt" aria-label="系统提示词全文">{text}</pre>
@@ -301,13 +299,11 @@ function readableSection(section: AgentPromptSection) {
 
 function PromptSections({
   assembled,
-  actual,
   sections,
   openIds,
   onToggle,
 }: {
   assembled: string
-  actual: boolean
   sections: AgentPromptSection[]
   openIds: Set<string>
   onToggle: (id: string) => void
@@ -319,8 +315,6 @@ function PromptSections({
       <FullPrompt text={single?.content || assembled} />
     </div>
   }
-
-  const fullOpen = openIds.has(FULL_PROMPT_ID)
 
   return <div className="agent-tool-list">
     {sections.map((section, index) => {
@@ -353,33 +347,6 @@ function PromptSections({
         </div>}
       </details>
     })}
-
-    <details className="agent-tool-card" open={fullOpen}>
-      <summary
-        className="agent-tool-header"
-        onClick={event => {
-          event.preventDefault()
-          onToggle(FULL_PROMPT_ID)
-        }}
-      >
-        <div className="agent-tool-title">
-          <ChevronRight className="agent-tool-chevron" size={16} aria-hidden="true" />
-          <span className="agent-tool-index">完整拼接</span>
-          <strong className="agent-section-title">
-            {actual ? '该次请求的完整拼接结果' : '完整拼接结果全文预览'}
-          </strong>
-          {!fullOpen && (
-            <span className="agent-tool-preview">展开查看各部分合并后的完整拼接文本</span>
-          )}
-        </div>
-        <div className="agent-tool-badges">
-          <span className="agent-tool-badge">共 {Array.from(assembled).length.toLocaleString('zh-CN')} 字符</span>
-        </div>
-      </summary>
-      {fullOpen && <div className="agent-tool-body">
-        <FullPrompt text={assembled} />
-      </div>}
-    </details>
   </div>
 }
 
@@ -417,21 +384,57 @@ function describeRequest(request: RequestSummary) {
   return `${new Date(request.at).toLocaleString('zh-CN')} · ${scope}${run} · 第 ${request.turn} 轮`
 }
 
-function InputInspector({ agent, selected, conversations, defaultConversation, revision }: {
+function previewQuery(room: string) {
+  return room ? new URLSearchParams({ conversation: room }).toString() : 'preview'
+}
+
+function PreviewRoom({ conversations, room, onChange }: {
+  conversations: string[]
+  room: string
+  onChange: (room: string) => void
+}) {
+  if (!conversations.length) return null
+  return <select aria-label="预览会话" value={room} onChange={event => onChange(event.target.value)}>
+    {conversations.map(id => <option key={id} value={id}>会话 · {id}</option>)}
+  </select>
+}
+
+function PromptInspector({ preview, error, conversations, room, onChange }: {
+  preview?: Agent
+  error?: string
+  conversations: string[]
+  room: string
+  onChange: (room: string) => void
+}) {
+  const [full, setFull] = useState(false)
+  return <div className="agent-input">
+    <div className="agent-input-controls" role="group" aria-label="提示词预览">
+      <div className="agent-input-modes">
+        <button type="button" aria-pressed={!full} onClick={() => setFull(false)}>拼接内容</button>
+        <button type="button" aria-pressed={full} onClick={() => setFull(true)}>完整预览</button>
+      </div>
+      <PreviewRoom conversations={conversations} room={room} onChange={onChange} />
+    </div>
+    {preview
+      ? <Inspector key={room} agent={preview} selected="prompt" fullPreview={full} />
+      : <p className="card" role="status">{error ?? '正在读取…'}</p>}
+  </div>
+}
+
+function ToolInspector({ agent, conversations, defaultConversation, revision }: {
   agent: Agent
-  selected: 'prompt' | 'tools'
   conversations: string[]
   defaultConversation: string | null
   revision: string
 }) {
-  const [mode, setMode] = useState<'request' | 'preview' | 'full'>(agent.request ? 'request' : 'preview')
+  const [mode, setMode] = useState<'request' | 'preview'>(agent.request ? 'request' : 'preview')
   const [room, setRoom] = useState(defaultConversation ?? '')
   const [pinned, setPinned] = useState('')
   const previewing = mode !== 'request'
   const query = mode === 'request' && pinned
     ? new URLSearchParams({ request_id: pinned }).toString()
     : previewing && (agent.request || room !== (defaultConversation ?? ''))
-      ? room ? new URLSearchParams({ conversation: room }).toString() : 'preview'
+      ? previewQuery(room)
       : ''
   const result = useInspection(agent.id, query, previewing ? revision : '')
   const visible = query ? result?.data && { ...agent, ...result.data } : agent
@@ -442,9 +445,7 @@ function InputInspector({ agent, selected, conversations, defaultConversation, r
         <button type="button" aria-pressed={mode === 'request'} disabled={!agent.request}
           onClick={() => setMode('request')}>实际请求</button>
         <button type="button" aria-pressed={mode === 'preview'}
-          onClick={() => setMode('preview')}>{selected === 'prompt' ? '拼接内容' : '实时预览'}</button>
-        {selected === 'prompt' && <button type="button" aria-pressed={mode === 'full'}
-          onClick={() => setMode('full')}>完整预览</button>}
+          onClick={() => setMode('preview')}>实时预览</button>
       </div>
       {mode === 'request' && <select aria-label="选择模型请求" value={pinned}
         onChange={event => setPinned(event.target.value)}>
@@ -452,16 +453,13 @@ function InputInspector({ agent, selected, conversations, defaultConversation, r
         {expired && <option value={pinned}>已移出最近请求</option>}
         {agent.requests.map(r => <option key={r.id} value={r.id}>{describeRequest(r)}</option>)}
       </select>}
-      {previewing && conversations.length > 0 &&
-        <select aria-label="预览会话" value={room || defaultConversation || ''}
-          onChange={event => setRoom(event.target.value)}>
-          {conversations.map(id => <option key={id} value={id}>会话 · {id}</option>)}
-        </select>}
+      {previewing && <PreviewRoom conversations={conversations}
+        room={room || defaultConversation || ''} onChange={setRoom} />}
     </div>
     {!visible
       ? <p className="card" role="status">{result?.error ?? '正在读取…'}</p>
       : <Inspector key={(previewing ? 'preview' : 'request') + query}
-          agent={visible} selected={selected} fullPreview={mode === 'full'} />}
+          agent={visible} selected="tools" />}
   </div>
 }
 
@@ -480,7 +478,7 @@ function Inspector({ agent, selected, fullPreview = false }: {
     () => new Set(sections.map(s => s.id)),
   )
   const allToolsOpen = agent.tools.length > 0 && agent.tools.every(t => openTools.has(t.name))
-  const allPromptIds = [...sections.map(s => s.id), ...(sections.length > 1 ? [FULL_PROMPT_ID] : [])]
+  const allPromptIds = sections.map(s => s.id)
   const anyPromptOpen = allPromptIds.some(id => openPrompts.has(id))
   const headingLabel = selected === 'prompt' && agent.kind === 'support'
     ? '提示词与启动拼接'
@@ -528,7 +526,7 @@ function Inspector({ agent, selected, fullPreview = false }: {
       )}
     </div>
     {(selected === 'prompt' || selected === 'tools') && <div className="agent-source">
-      {agent.request ? <>
+      {selected === 'tools' && agent.request ? <>
         <p><strong>{describeRequest(agent.request)}</strong></p>
         <p>运行 ID · <code>{agent.request.run_id ?? '未知'}</code></p>
         <p>每个角色仅保留本次服务启动以来最近 8 次请求。{agent.source}</p>
@@ -537,13 +535,13 @@ function Inspector({ agent, selected, fullPreview = false }: {
         {agent.kind === 'main' && selected === 'prompt' &&
           <p>当前动态和支援计划随本轮输入提供。可在架构图的对应节点查看最新内容。</p>}
         {agent.kind === 'perception' && selected === 'prompt' &&
-          <p>当前动态与今日活动记录随任务输入提供，系统提示词全文不包含这两项。</p>}
+          <p>系统提示词包含日常记录索引。当前动态和今日记录全文随本批活动单独提供。</p>}
         {agent.kind === 'support' && selected === 'prompt' &&
-          <p>启动资料包含用户档案、活跃笔记概览、唤醒原因、支援计划、工作经验和「为你」最近事项。允许感知时还会提供当前动态。</p>}
+          <p>启动资料包含用户档案、活跃笔记概览、唤醒原因、支援计划和「为你」最近事项。其他支援文件只列目录，按需读取。允许感知时还会提供当前动态。</p>}
       </>}
     </div>}
     {selected === 'support_plan' && <p className="agent-source">
-      支援 Agent 在这里记录目标和下一步。主 Agent 按需核实进度，工作经验和其他支援文件不自动注入。
+      支援 Agent 在这里记录目标和下一步。主 Agent 按需核实进度，其他支援文件不自动注入。
     </p>}
     {selected === 'blackboard' && <p className="agent-source">
       由感知 Agent 持续刷新，供主 Agent 理解用户当下处境与指代背景。
@@ -553,7 +551,6 @@ function Inspector({ agent, selected, fullPreview = false }: {
       {selected === 'prompt' && !fullPreview && (
         <PromptSections
           assembled={assembled}
-          actual={Boolean(agent.request)}
           sections={sections}
           openIds={openPrompts}
           onToggle={id => toggleSet(setOpenPrompts, id)}
@@ -653,16 +650,26 @@ function agentFromHash() {
 }
 
 function AgentBrowser({ config }: { config: DOMStringMap }) {
-  const { snapshot, error, refresh } = useAgentSnapshot()
+  const { snapshot, error, manualRevision, refresh } = useAgentSnapshot()
   const [selectedId, setSelectedId] = useState(agentFromHash)
   const [selectedNode, setSelectedNode] = useState<GraphNode>('runtime')
+  const [promptRoom, setPromptRoom] = useState('')
   const workbench = useRef<HTMLDivElement>(null)
   const flowPanel = useRef<HTMLDivElement>(null)
   const detail = useRef<HTMLDivElement>(null)
   const agent = snapshot?.agents.find(item => item.id === selectedId) ?? snapshot?.agents[0]
-  const prompt = agent?.assembled_prompt ?? agent?.system_prompt ?? ''
-  const sectionCount = agent?.prompt_sections?.length ?? 0
+  // Runtime snapshots can carry a previous model request. Read the current configuration
+  // once per selected role and conversation, independently of the activity poll.
+  const room = snapshot?.conversations.includes(promptRoom) ? promptRoom : snapshot?.default_conversation ?? ''
+  const query = selectedNode === 'prompt' && agent ? previewQuery(room) : ''
+  const preview = useInspection(agent?.id ?? '', query, manualRevision)
+  const promptAgent = query
+    ? preview?.data && agent && { ...agent, ...preview.data }
+    : agent?.request ? undefined : agent
+  const prompt = promptAgent?.assembled_prompt ?? promptAgent?.system_prompt
+  const sectionCount = promptAgent?.prompt_sections?.length ?? 0
   const promptSummary = useMemo(() => {
+    if (prompt === undefined) return '按当前配置预览'
     if (!prompt) return '无提示词'
     const chars = Array.from(prompt).length.toLocaleString('zh-CN') + ' 字符'
     return sectionCount > 1 ? `${sectionCount} 部分 · ${chars}` : chars
@@ -717,7 +724,7 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
       </div>
       <div className="agent-sync">
         {error ? <span className="agent-sync-error" role="status">{error}</span>
-          : snapshot ? <span>每 2 秒刷新 · <Time at={snapshot.observed_at} /></span>
+          : snapshot ? <span>运行状态每 2 秒刷新 · <Time at={snapshot.observed_at} /></span>
           : <span role="status">正在读取…</span>}
         <button type="button" className="button secondary compact" onClick={refresh}>
           <RefreshCw size={14} aria-hidden="true" />刷新
@@ -774,8 +781,11 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
       <div ref={detail} tabIndex={-1} id="agent-node-detail" className="agent-node-detail" key={agent.id}>
         {activeNode === 'runtime'
           ? <RecentActivity agent={agent} />
-          : activeNode === 'prompt' || activeNode === 'tools'
-          ? <InputInspector key={agent.id + activeNode} agent={agent} selected={activeNode}
+          : activeNode === 'prompt'
+          ? <PromptInspector preview={promptAgent} error={preview?.error}
+              conversations={snapshot.conversations} room={room} onChange={setPromptRoom} />
+          : activeNode === 'tools'
+          ? <ToolInspector agent={agent}
               conversations={snapshot.conversations} defaultConversation={snapshot.default_conversation}
               revision={snapshot.revision} />
           : <Inspector key={agent.id} agent={agent} selected={activeNode} />}

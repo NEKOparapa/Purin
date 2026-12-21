@@ -8,7 +8,9 @@ from pathlib import PurePosixPath
 
 from purin.agent import Message, ToolResultMessage
 from purin.memory import MemoryVault, content_hash
-from purin.memory.security import CURRENT_PATH
+from purin.memory.index import bounded_index, index_field
+from purin.memory.prompt import PromptBudgets
+from purin.memory.security import CURRENT_PATH, redact
 
 
 def _record_date(path: str) -> date | None:
@@ -24,6 +26,28 @@ def _record_date(path: str) -> date | None:
 def diary_version(path: str, digest: str) -> str:
     """Moving a record between folders preserves its review, even across restarts."""
     return f"{_record_date(path) or PurePosixPath(path).name}:{digest}"
+
+
+def daily_index(vault: MemoryVault, today: date, budgets: PromptBudgets) -> str:
+    """Show the newest records first, including undated files and labelled archives."""
+    entries = vault.index_metadata("perception", include_archived=True)
+    entries.sort(key=lambda pair: (
+        -(_record_date(pair[0]) or pair[1].updated_at).toordinal(), pair[0],
+    ))
+    lines = {}
+    for path, meta in entries:
+        status = " · 已归档" if meta.status == "archived" else ""
+        if meta.expired(today):
+            status += " · 已过期"
+        title = index_field(meta.title, 80)
+        summary = index_field(meta.summary, 120) or "（暂无摘要）"
+        lines[path] = (
+            f"- `{redact(path)}` | {title} | {summary}（更新于 {meta.updated_at}{status}）\n"
+        )
+    return bounded_index(
+        lines, label="日常记录", max_bytes=budgets.max_index_bytes,
+        max_entries=budgets.max_index_entries,
+    )
 
 
 def today_record(vault: MemoryVault, today: date) -> tuple[str, str]:

@@ -92,6 +92,7 @@ def create_scheduler(
                 p_model,
                 perception_cfg,
                 timezone=timezone,
+                prompt_budgets=memory.prompt_budgets,
             )
     support = settings.support_agent
     gateway.store.support.configure(support, set(vaults))

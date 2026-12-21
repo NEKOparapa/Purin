@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from purin.agent.core.activity import RoleActivity
     from purin.agent.tools.registry import BackgroundToolFactory
     from purin.config.models import PerceptionAgentSettings
+    from purin.memory.prompt import PromptBudgets
 
 
 class _PerceptionRunModel:
@@ -69,6 +70,7 @@ class PerceptionWorker:
         settings: "PerceptionAgentSettings",
         *,
         timezone: str,
+        prompt_budgets: "PromptBudgets | None" = None,
         tool_factory: "BackgroundToolFactory | None" = None,
     ) -> None:
         self.store = store
@@ -76,6 +78,7 @@ class PerceptionWorker:
         self.model = model
         self.settings = settings
         self.timezone = timezone
+        self.prompt_budgets = prompt_budgets
         self.tool_factory = tool_factory
         self.activity: RoleActivity | None = None
         self._loop = AccountWorkerLoop(self.vaults, "perception", max_backoff=600)
@@ -158,6 +161,7 @@ class PerceptionWorker:
                         agent = PerceptionAgentRunner(
                             model, self.vaults[user], timezone=self.timezone,
                             max_blackboard_chars=self.settings.max_blackboard_chars,
+                            prompt_budgets=self.prompt_budgets,
                             review_check=reviewed,
                             model_timeout=self.settings.model_timeout,
                         )
