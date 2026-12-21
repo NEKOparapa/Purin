@@ -321,8 +321,16 @@ class SupportAgentSettings(_Settings):
     allow_perception: bool = False
     allow_location: bool = False
     allow_web: bool = True
-    merge_seconds: NonnegativeNumber = 30
-    dialogue_delay: NonnegativeNumber = 90
+    wake_times: list[Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]] = Field(
+        default_factory=lambda: ["08:00", "20:00"], min_length=1
+    )
+
+    @field_validator("wake_times")
+    @classmethod
+    def validate_wake_times(cls, times: list[str]) -> list[str]:
+        if len(set(times)) != len(times):
+            raise ValueError("支援定时唤醒时间不能重复")
+        return sorted(times)
 
     @model_validator(mode="before")
     @classmethod
@@ -331,6 +339,8 @@ class SupportAgentSettings(_Settings):
         if not isinstance(value, dict):
             return value
         retired = {
+            "merge_seconds",
+            "dialogue_delay",
             "handoff_wake_policies",
             "max_rules_per_focus",
             "max_turns",

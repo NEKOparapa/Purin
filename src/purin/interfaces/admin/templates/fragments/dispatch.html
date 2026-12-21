@@ -66,6 +66,9 @@
       {% else %}<span>「为你」· 查看不改变已读状态</span>{% endif %}
       <span>{{ zone }}</span>
     </div>
+    {% if view == 'calendar' and support_next_wake %}
+      <p class="muted">本账号的支援 Agent 每天 {{ support_wake_times|join('、') }} 定时唤醒，下次为 {{ local(support_next_wake) }}。</p>
+    {% endif %}
     {% for row in rows %}
       {% if view == 'calendar' %}
       {% set notice = row.action == 'notify_device' %}

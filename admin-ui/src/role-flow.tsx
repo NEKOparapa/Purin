@@ -18,7 +18,7 @@ interface Props {
 
 const labels = {
   prompt: '查看提示词', tools: '查看工具', runtime: '查看近期活动', model: '查看模型', blackboard: '预览当前动态',
-  support_plan: '预览支援计划',
+  support_plan: '预览支援计划', workspace: '查看工作目录',
 }
 
 function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
@@ -78,7 +78,7 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
       branch: [
         {
           id: 'delegate', title: '后台委派', label: '分配独立任务', icon: GitBranch,
-          detail: '主 Agent 用 subagent_control 提交任务与所需背景，取得任务编号后可继续处理会话。', action: inspect('tools'),
+          detail: '主 Agent 用 subagent_control 提交任务与所需背景，与子 Agent 共用工作目录。', action: <>{inspect('tools')}{inspect('workspace')}</>,
         },
         {
           id: 'workers', title: '子 Agent', icon: ListTodo,
@@ -181,7 +181,7 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
       {
         id: 'worker', title: agent.name, label: '独立上下文', icon: GitBranch,
         detail: dynamic ? '主 Agent 为任务临时指定角色和指令。每个子任务独立执行，使用主模型和动态角色可用的工具。'
-          : '按预设角色的提示词、模型和工具配置独立执行。主 Agent 可以在委派时补充本次任务的要求。', action: inspect('tools'),
+          : '按预设角色的提示词、模型和工具配置独立执行。主 Agent 可以在委派时补充本次任务的要求。', action: <>{inspect('tools')}{inspect('workspace')}</>,
       },
       {
         id: 'notification', title: '通知层', label: '结果与执行状态', icon: Bell,

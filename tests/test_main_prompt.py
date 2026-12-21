@@ -60,6 +60,8 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
             "interfaces": {"http": {"enabled": True, "admin": {"enabled": True}}},
             "events": {"memory": {"user_dirs": {"u": "user"}, "records_storage_path": "records"}},
             "agent": {"system_prompt": "主会话"},
+            "tools": {"cwd": ".", "enabled": []},
+            "subagents": [{"name": "helper", "tools": {"cwd": "unused"}}],
         }
     )
     prompts = []
@@ -70,7 +72,9 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
             yield AssistantMessage("OK")
 
     async def run(store):
-        service = ConversationService(cfg, ModelSet(Model(), {}), store, base_dir=tmp_path)
+        service = ConversationService(
+            cfg, ModelSet(Model(), {"helper": Model()}), store, base_dir=tmp_path
+        )
         service.gateway.register_device(Device(device_id="test", user_id="u"))
         service.gateway.register_conversation("room", "u")
         await service.start(listen=False)
@@ -79,7 +83,23 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
             memory = await arch.inspect("memory", request_id=None, conversation="room")
             assert memory["assembled_prompt"] == MEMORY_SYSTEM_PROMPT
             assert [section["id"] for section in memory["prompt_sections"]] == ["base"]
+            assert memory["working_directory"] is None
+            perception = await arch.inspect("perception", request_id=None, conversation="room")
+            assert perception["working_directory"] is None
+            assert "## 工作目录" not in perception["assembled_prompt"]
             preview = await arch.inspect("main", request_id=None, conversation="room")
+            root = tmp_path / "workspaces" / "u"
+            assert preview["working_directory"] == str(root / "main")
+            for role in ("subagent:dynamic", "subagent:helper", "support"):
+                details = await arch.inspect(role, request_id=None, conversation="room")
+                expected = str(root / ("support" if role == "support" else "main"))
+                assert details["working_directory"] == expected
+                assert details["assembled_prompt"].count(expected) == 1
+                assert "workspace" in {s["id"] for s in details["prompt_sections"]}
+                assert {"workspace", "read", "exec", "write"}.isdisjoint(
+                    tool["name"] for tool in details["tools"]
+                )
+            assert {p.name for p in root.iterdir()} == {"main", "support"}
             endpoint = service.gateway.conversation.connect("test", "room")
             receipt = await endpoint.send("今天有什么安排？")
             job = await asyncio.wait_for(service.scheduler.wait(receipt.job_id), timeout=5)
@@ -92,6 +112,7 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
             sections = {item["id"]: item["content"] for item in actual["prompt_sections"]}
             assert list(sections) == [
                 "base",
+                "workspace",
                 "tool-guide",
                 "agent-character",
                 "about-user",

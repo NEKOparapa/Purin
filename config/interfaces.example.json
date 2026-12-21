@@ -71,6 +71,7 @@
     "support_agent": {
       "enabled": true,
       "mode": "proactive",
+      "wake_times": ["08:00", "20:00"],
       "allow_perception": false,
       "allow_location": false,
       "allow_web": true

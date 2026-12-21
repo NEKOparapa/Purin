@@ -207,6 +207,9 @@ def context(request: web.Request) -> dict[str, Any]:
                 interface.devices.display_names(user),
             )
             data["support_active"] = store.support.active(user)
+            if data["support_active"]:
+                data["support_next_wake"] = store.support.state(user)["next_wake"]
+                data["support_wake_times"] = store.support.cfg.wake_times
         else:
             data.update(_delivery(store, user, room, kind, offset, q.get("item")))
     if "rows" in data:

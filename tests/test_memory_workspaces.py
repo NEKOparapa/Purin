@@ -249,7 +249,7 @@ def test_support_inputs(tmp_path, auto):
         db.support.configure(SupportAgentSettings(allow_perception=auto), {"u"})
         worker = SupportWorker(db, {"u": vault}, Model())
         now = db.support.now()
-        db.support.enqueue("u", "room", "discovery", "测试", now, now + 60)
+        db.support.enqueue("u", "room", "timer", "测试", now, now + 60)
         assembled, sections = asyncio.run(worker.preview_startup("u", "room"))
         assert [s["id"] for s in sections] == [
             "support-base", "support-memory", "support-notes", "support-wake",

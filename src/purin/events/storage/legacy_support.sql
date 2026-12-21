@@ -4,13 +4,6 @@ CREATE TABLE support_state(
  last_match REAL, last_run REAL, last_board REAL, board_hash TEXT, last_contact REAL, blocked TEXT, paused INTEGER NOT NULL DEFAULT 0,
  patrol TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE support_signals(
- seq INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, room TEXT NOT NULL, signal TEXT NOT NULL,
- source_ref TEXT NOT NULL, occurred REAL NOT NULL, known REAL NOT NULL, valid_until REAL, fields TEXT NOT NULL,
- UNIQUE(user_id,signal,source_ref)
-);
-CREATE INDEX support_signal_cursor ON support_signals(user_id,seq);
-CREATE INDEX support_signal_window ON support_signals(user_id,signal,occurred);
 CREATE TABLE support_focus(
  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, room TEXT NOT NULL, version INTEGER NOT NULL,
  goal TEXT NOT NULL, category TEXT NOT NULL, target TEXT NOT NULL, basis TEXT NOT NULL,

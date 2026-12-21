@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 70
+SCHEMA_VERSION = 71
 
 # Keep old event subscriptions and count-dependent timers as history only.
 TIMER_SQL = (
@@ -371,7 +371,7 @@ def _upgrade_to_67(db: sqlite3.Connection) -> None:
         "UPDATE support_candidates SET state='cancelled' WHERE kind IN ('capture','feedback') "
         "AND state IN ('pending','running')"
     )
-    # Removing the last policy field must not reset discovery or invalidate calendar work.
+    # Removing the last policy field must not invalidate calendar work.
     db.execute(
         "UPDATE support_state SET config=json_remove(config,'$[4]') "
         "WHERE json_valid(config) AND json_array_length(config)=5"
@@ -425,6 +425,34 @@ def _upgrade_to_69(db: sqlite3.Connection) -> None:
     )
 
 
+def _upgrade_to_71(db: sqlite3.Connection) -> None:
+    """Replace activity-driven wakes while retaining runs, schedules and pending receipts."""
+    from purin.events.storage.codec import encode_json
+
+    db.execute(
+        "UPDATE support_candidates SET state='cancelled',owner=NULL "
+        "WHERE kind='discovery' AND state IN ('pending','running')"
+    )
+    db.execute("DROP TABLE IF EXISTS support_signals")
+    db.execute("ALTER TABLE support_state RENAME TO prior_support_state")
+    SchemaManager._apply_schema(db, "support_state.sql")
+    db.execute(
+        "INSERT INTO support_state(user_id,policy_epoch,config,last_match,last_run,blocked,paused) "
+        "SELECT user_id,policy_epoch,config,last_match,last_run,blocked,paused "
+        "FROM prior_support_state"
+    )
+    # Preserve the permission snapshot so the first startup does not cancel unrelated work.
+    rows = db.execute("SELECT user_id,config FROM prior_support_state WHERE json_valid(config)")
+    for user, config in rows:
+        saved = json.loads(config)
+        if not isinstance(saved, list) or len(saved) != 4 or not isinstance(saved[2], list):
+            continue
+        mode, zone, sources, web = saved
+        policy = [mode, zone, "desktop.window_span" in sources, "mobile.location" in sources, web]
+        db.execute("UPDATE support_state SET config=? WHERE user_id=?", (encode_json(policy), user))
+    db.execute("DROP TABLE prior_support_state")
+
+
 # Each step upgrades its source version by one, all under the same transaction.
 _UPGRADES = {
     55: _upgrade_to_56,
@@ -450,7 +478,7 @@ class SchemaManager:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
                 return
-            if version in _UPGRADES or version in (65, 66, 67, 68, 69):
+            if version in _UPGRADES or version in (65, 66, 67, 68, 69, 70):
                 for source in range(version, 65):
                     _UPGRADES[source](db)
             elif (
@@ -464,6 +492,7 @@ class SchemaManager:
                 )
             else:
                 self._apply_schema(db, "schema.sql")
+                self._apply_schema(db, "support_state.sql")
                 self._apply_schema(db, "support.sql")
                 self._apply_schema(db, "for_you.sql")
                 _upgrade_to_60(db)
@@ -475,6 +504,8 @@ class SchemaManager:
                 _upgrade_to_67(db)
             if version == 68:
                 _upgrade_to_69(db)
+            if version:
+                _upgrade_to_71(db)
             if version and not any(
                 row[1] == "summaries" for row in db.execute("PRAGMA table_info(session_history)")
             ):

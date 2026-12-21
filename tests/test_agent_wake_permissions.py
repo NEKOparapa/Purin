@@ -187,8 +187,8 @@ def test_memory_uses_one_prompt_and_tool_set_for_every_batch(tmp_path):
         asyncio.run(run(store))
 
 
-def test_support_discovery_schedule_and_receipts_use_same_tools(tmp_path):
-    now = datetime(2026, 12, 21, 4, tzinfo=UTC)
+def test_support_timer_schedule_and_receipts_use_same_tools(tmp_path):
+    now = datetime(2026, 12, 21, 0, tzinfo=UTC)
     vault = MemoryVault(tmp_path / "user")
     vault.initialize()
     captured = []
@@ -204,8 +204,7 @@ def test_support_discovery_schedule_and_receipts_use_same_tools(tmp_path):
         db.support.configure(SupportAgentSettings(), {"u"})
         db.sessions.acquire_scheduler("owner")
         worker = SupportWorker(db, {"u": vault}, Model())
-        moment = db.support.now()
-        db.support.enqueue("u", "room", "discovery", "查看近期活动", moment, moment + 60)
+        await worker.scan("u", owner_id="owner")
         await worker.work("u", owner_id="owner")
         db.schedules.create_schedule(
             user_id="u",
@@ -236,10 +235,10 @@ def test_support_discovery_schedule_and_receipts_use_same_tools(tmp_path):
         await worker.work("u", owner_id="owner")
         await worker.scan("u", owner_id="owner")
         assert worker.health()["pending_candidates"] == 0
-        discovery, scheduled, receipt = captured
-        assert discovery.tools == scheduled.tools == receipt.tools
-        assert discovery.system_prompt == scheduled.system_prompt == receipt.system_prompt
-        assert "自主发现" in discovery.messages[0].text
+        timer, scheduled, receipt = captured
+        assert timer.tools == scheduled.tools == receipt.tools
+        assert timer.system_prompt == scheduled.system_prompt == receipt.system_prompt
+        assert "08:00 定时唤醒" in timer.messages[0].text
         assert "日程到点" in scheduled.messages[0].text
         assert "结果已收到" in receipt.messages[0].text
 
@@ -248,7 +247,7 @@ def test_support_discovery_schedule_and_receipts_use_same_tools(tmp_path):
 
 
 def test_perception_single_and_mixed_conversations_use_same_tools(tmp_path):
-    now = datetime(2026, 12, 21, 4, tzinfo=UTC)
+    now = datetime(2026, 12, 21, 0, tzinfo=UTC)
     vault = MemoryVault(tmp_path / "user")
     vault.initialize()
     captured = []

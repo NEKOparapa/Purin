@@ -38,6 +38,8 @@ class ToolFactory:
         user: str,
         conversation: str | None,
         background: BackgroundSubagentManager,
+        *,
+        workspace: Path,
     ) -> tuple[Tool[Any], ...]:
         scheduler = self._scheduler
         return create_conversation_tools(
@@ -45,7 +47,7 @@ class ToolFactory:
             conversation,
             unbound_user=user,
             timezone=self._timezone,
-            workspace=self._workspace,
+            workspace=workspace,
             vault=scheduler.memory_vaults.get(user),
             reply_device_id=lambda: scheduler.reply_device_id,
             devices=devices.bindings,

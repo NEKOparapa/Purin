@@ -107,8 +107,6 @@ class TimelineStore:
                 credited_points,
             ),
         )
-        if changed and line.strip():
-            self._store.support.activity(item, cursor.lastrowid)
         return changed and bool(line.strip())
 
     def _perception_line(self, item: ActivityItem) -> tuple[str, int, bool]:

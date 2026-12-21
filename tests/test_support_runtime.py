@@ -16,6 +16,7 @@ from purin.agent import (
 )
 from purin.agent.core.balance import BalanceAwareModel, BalancePausedError
 from purin.agent.tools.connectors.mcp import McpRequest
+from purin.agent.workspace import Workspaces
 from purin.config.api_keys import APIKeyRegistry
 from purin.config.models import AppConfig, SupportAgentSettings
 from purin.events.core.types import Device, EventInput
@@ -107,66 +108,123 @@ def test_support_runs_past_turn_and_start_limits(support):
     assert vault.read_text("support/plan.md") == "完成"
 
 
-def test_discovery_waits_four_hours_per_room_and_requires_fresh_evidence(support):
+def test_daily_wakes_without_activity_once_per_account(support, tmp_path):
     db, vault, advance = support
+    db.register_conversation("main", "u")
+    db.register_conversation("another", "u")
+    captured = []
 
     class Model:
         async def stream(self, context):
+            assert str(tmp_path / "workspaces" / "u" / "support") in context.system_prompt
+            captured.append(context.messages[0].text)
             yield AssistantMessage("OK")
 
     async def run():
         worker = SupportWorker(db, {"u": vault}, Model())
-        db.register_conversation("other", "u")
-
-        async def scan():
+        worker.workspaces = Workspaces(tmp_path / "workspaces")
+        # The fixture starts at 12:00 in Shanghai. No activity is needed.
+        for elapsed, clock in [(8 * 3600, "20:00"), (12 * 3600, "08:00")]:
+            advance(elapsed - 1)
+            assert await worker.scan("u", owner_id="owner") == 1
+            assert worker.health()["pending_candidates"] == 0
+            advance(1)
             await worker.scan("u", owner_id="owner")
+            await worker.scan("u", owner_id="owner")
+            assert worker.health()["pending_candidates"] == 1
             await worker.work("u", owner_id="owner")
-
-        def signal(room, ref):
-            db.support.signal("u", room, "conversation.settled", ref, db.support.now())
-
-        def runs():
-            return db.support.fetch(
-                "SELECT count(*) FROM support_candidates "
-                "WHERE kind='discovery' AND state='completed'"
-            )[0]
-
-        advance(1)
-        signal("room", "one")
-        advance(4 * 3600 - 2)
-        await scan()
-        assert runs() == 0
-        advance(1)
-        await scan()
-        assert runs() == 1
-        advance(1)
-        signal("room", "two")
-        signal("other", "separate")
-        advance(91)
-        await scan()
-        assert runs() == 2
-        _receipt(db, 1)
-        await scan()
-        assert db.support.fetch("SELECT count(*) FROM agent_runs WHERE channel='receipt'")[0] == 1
-        advance(4 * 3600 - 93)
-        await scan()
-        assert runs() == 2
-        advance(1)
-        await scan()
-        assert runs() == 3
-        advance(4 * 3600)
-        await scan()
-        assert runs() == 3
-        assert worker.health()["pending_candidates"] == 0
+            assert clock + " 定时唤醒" in captured[-1]
+            await worker.scan("u", owner_id="owner")
+            assert worker.health()["pending_candidates"] == 0
+        assert len(captured) == 2
+        assert [
+            tuple(row)
+            for row in db.support.rows("SELECT room,kind FROM support_candidates ORDER BY rowid")
+        ] == [("main", "timer")] * 2
 
     asyncio.run(run())
 
 
+def test_timer_keeps_its_place_over_restart_and_skips_missed_slots(tmp_path):
+    now = datetime(2026, 12, 23, 8, 0, 5, tzinfo=UTC)
+    cfg = SupportAgentSettings()
+
+    def store():
+        db = SQLiteStore(tmp_path / "events.db", clock=lambda: now, timezone="UTC")
+        db.support.configure(cfg, {"u"})
+        return db
+
+    with store() as db:
+        db.register_conversation("room", "u")
+        with db._transaction():
+            db.support.scan("u")
+        assert db.support.fetch("SELECT count(*) FROM support_candidates")[0] == 1
+    with store() as db:
+        with db._transaction():
+            db.support.scan("u")
+        assert db.support.fetch("SELECT count(*) FROM support_candidates")[0] == 1
+        assert (
+            db.support.state("u")["next_wake"] == datetime(2026, 12, 23, 20, tzinfo=UTC).timestamp()
+        )
+        now += timedelta(days=2, hours=1)
+        with db._transaction():
+            db.support.scan("u")
+        assert db.support.fetch("SELECT count(*) FROM support_candidates")[0] == 1
+        assert (
+            db.support.state("u")["next_wake"] == datetime(2026, 12, 25, 20, tzinfo=UTC).timestamp()
+        )
+
+
+def test_timer_config_and_pause_do_not_create_activity_wakes(support):
+    db, vault, advance = support
+    settings = SupportAgentSettings.model_validate(
+        {
+            "wake_times": ["21:30", "19:00"],
+            "allow_perception": True,
+            "merge_seconds": 0,
+            "dialogue_delay": 0,
+        }
+    )
+    assert settings.wake_times == ["19:00", "21:30"]
+    for invalid in [[], ["24:00"], ["8:00"], ["08:00", "08:00"]]:
+        with pytest.raises(ValueError):
+            SupportAgentSettings(wake_times=invalid)
+    db.support.configure(settings, {"u"})
+    db.append(
+        EventInput(
+            device_id="pc",
+            producer_event_id="activity",
+            layer="perception",
+            type="state.observed",
+            conversation_id="room",
+            payload={
+                "subject": "device:pc",
+                "state_key": "desktop.window_span",
+                "value": {"foreground_app": "editor", "duration_seconds": 30},
+            },
+        )
+    )
+    advance(5 * 3600)
+    with db._transaction():
+        db.support.scan("u")
+    assert db.support.fetch("SELECT count(*) FROM support_candidates")[0] == 0
+    db.support.db.execute("UPDATE support_state SET paused=1 WHERE user_id='u'")
+    advance(2 * 3600)
+    with db._transaction():
+        db.support.scan("u")
+    assert db.support.fetch("SELECT count(*) FROM support_candidates")[0] == 0
+    db.support.db.execute("UPDATE support_state SET paused=0 WHERE user_id='u'")
+    advance(2 * 3600 + 30 * 60)
+    with db._transaction():
+        db.support.scan("u")
+    assert db.support.fetch("SELECT reason FROM support_candidates")[0] == "每日 21:30 定时唤醒"
+    db.support.configure(SupportAgentSettings(mode="observe"), {"u"})
+    assert db.support.state("u")["next_wake"] is None
+
+
 def test_retry_after_three_failures_and_stop_on_cancel(support):
     db, vault, advance = support
-    key = db.support.enqueue(
-        "u", "room", "discovery", "检查", db.support.now(), db.support.now() + 600
-    )
+    key = db.support.enqueue("u", "room", "timer", "检查", db.support.now(), db.support.now() + 600)
 
     class Model:
         calls = 0
@@ -216,9 +274,7 @@ def test_retry_after_three_failures_and_stop_on_cancel(support):
 )
 def test_retry_does_not_replay_possible_side_effects(support, call, expected):
     db, vault, _ = support
-    key = db.support.enqueue(
-        "u", "room", "discovery", "检查", db.support.now(), db.support.now() + 600
-    )
+    key = db.support.enqueue("u", "room", "timer", "检查", db.support.now(), db.support.now() + 600)
 
     async def execute(request, ctx):
         return ToolResult("OK")
@@ -247,9 +303,7 @@ def test_support_accounts_can_run_concurrently(support, tmp_path):
     db.support.configure(SupportAgentSettings(), set(vaults))
     for user in vaults:
         room = db.user_conversation_ids(user)[0]
-        db.support.enqueue(
-            user, room, "discovery", "检查", db.support.now(), db.support.now() + 600
-        )
+        db.support.enqueue(user, room, "timer", "检查", db.support.now(), db.support.now() + 600)
 
     async def run():
         barrier = asyncio.Barrier(len(vaults))
@@ -304,7 +358,7 @@ class NoBalance(Exception):
 
 
 def _receipt(db, number):
-    with db.agent_runs.track("u", "support", "discovery", owner_id="owner") as origin:
+    with db.agent_runs.track("u", "support", "timer", owner_id="owner") as origin:
         run_id = origin.tool_run_id
     db.agent_runs.deliver_tool_receipt(
         "u",
@@ -446,3 +500,85 @@ def test_duplicate_old_wakes_cannot_replay_consumed_receipts(support):
         assert worker.health()["pending_candidates"] == 0
 
     asyncio.run(run())
+
+
+def test_upgrade_retires_only_activity_wakes_and_preserves_other_work(tmp_path):
+    import json
+
+    path = tmp_path / "events.db"
+    now = datetime(2026, 12, 21, 23, 59, tzinfo=UTC)
+    with SQLiteStore(path, clock=lambda: now) as db:
+        db.register_conversation("room", "u")
+        db.sessions.acquire_scheduler("owner")
+        _receipt(db, 1)
+        legacy = json.dumps(
+            ["proactive", db.timezone, ["conversation.settled", "desktop.window_span"], True]
+        )
+        with db._transaction():
+            conn = db.support.db
+            conn.execute("PRAGMA user_version=70")
+            conn.execute("DROP TABLE support_state")
+            conn.execute(
+                "CREATE TABLE support_state(user_id TEXT PRIMARY KEY,config TEXT, "
+                "coverage REAL, policy_epoch INTEGER, last_match REAL, last_run REAL, "
+                "blocked TEXT,paused INTEGER)"
+            )
+            conn.execute("INSERT INTO support_state VALUES('u',?,0,5,NULL,NULL,NULL,0)", (legacy,))
+            conn.execute("CREATE TABLE support_signals(seq INTEGER PRIMARY KEY)")
+            for i, (kind, state) in enumerate(
+                [
+                    ("discovery", "pending"),
+                    ("discovery", "running"),
+                    ("discovery", "completed"),
+                    ("schedule", "pending"),
+                    ("receipt", "pending"),
+                ]
+            ):
+                conn.execute(
+                    "INSERT INTO support_candidates"
+                    "(id,user_id,room,kind,ready,expires,state,reason) "
+                    "VALUES(?,'u','room',?,?,?,?,?)",
+                    (str(i), kind, now.timestamp(), now.timestamp() + 3600, state, "old"),
+                )
+    with SQLiteStore(path, clock=lambda: now) as db:
+        db.support.configure(SupportAgentSettings(allow_perception=True), {"u"})
+        assert db.support.state("u")["policy_epoch"] == 5
+        assert db.support.state("u")["next_wake"] == now.timestamp() + 60
+        assert not db.support.one("SELECT 1 FROM sqlite_schema WHERE name='support_signals'")
+        assert [
+            r[0] for r in db.support.rows("SELECT state FROM support_candidates ORDER BY id")
+        ] == ["cancelled", "cancelled", "completed", "pending", "pending"]
+        assert db.support.receipt_rooms("u") == {"room"}
+        assert db.support.fetch("PRAGMA integrity_check")[0] == "ok"
+        assert not db.support.one("PRAGMA foreign_key_check")
+
+
+def test_dispatch_shows_configured_wakes_and_next_local_time(support):
+    from types import SimpleNamespace
+
+    pytest.importorskip("aiohttp")
+    pytest.importorskip("segno")
+    from aiohttp.test_utils import make_mocked_request
+    from aiohttp.web import Application
+
+    from purin.config.models import HTTPAdminSettings
+    from purin.interfaces.admin.routes import AdminPanel
+    from purin.interfaces.http_routes.common import HTTP_INTERFACE
+
+    db, _, _ = support
+    db.support.configure(SupportAgentSettings(wake_times=["07:15", "20:45"]), {"u"})
+    app = Application()
+    auth = SimpleNamespace(session=lambda req: SimpleNamespace(csrf="demo"))
+    panel = AdminPanel(HTTPAdminSettings(), {}, bucket_threshold=100, auth=auth)
+    app[HTTP_INTERFACE] = SimpleNamespace(
+        gateway=SimpleNamespace(store=db), devices=SimpleNamespace(display_names=lambda _: {})
+    )
+
+    async def render():
+        page = await panel.dispatch(make_mocked_request("GET", "/admin/dispatch", app=app))
+        assert page.status == 200 and "07:15、20:45" in page.text
+        assert "2026-12-23 20:45" in page.text
+        graph = await panel.agents(make_mocked_request("GET", "/admin/agents", app=app))
+        assert 'data-wake-times="07:15、20:45"' in graph.text
+
+    asyncio.run(render())

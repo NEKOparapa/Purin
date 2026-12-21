@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Self
 from purin.agent import AgentRunner, Tool
 from purin.agent.core.activity import AgentActivity
 from purin.agent.tools import BackgroundSubagentManager, BackgroundTaskState
+from purin.agent.workspace import ROLES, Workspaces
 from purin.application.agent_architecture import AgentArchitecture
 from purin.application.agents import (
     create_background_manager,
@@ -19,6 +20,7 @@ from purin.application.agents import (
 )
 from purin.application.devices import DeviceService
 from purin.application.models import ConversationModel, ModelSet
+from purin.application.paths import _path
 from purin.application.runtime import create_scheduler
 from purin.application.tool_factory import ToolFactory
 from purin.config import AppConfig, ConfigError
@@ -75,6 +77,16 @@ class ConversationService:
         )
         self.http: HTTPInterface | None = None
         self._devices: DeviceService | None = None
+        vaults = self.scheduler.memory_vaults
+        self.workspaces = Workspaces(
+            _path(config.tools.cwd, self.base_dir) / "workspaces",
+            memory_roots=tuple(vault.root for vault in vaults.values()),
+        )
+        for user in vaults:
+            for role in ROLES:
+                self.workspaces.for_role(user, role)
+        if self.scheduler.support_worker is not None:
+            self.scheduler.support_worker.workspaces = self.workspaces
         self._tools = ToolFactory(self.config, self.scheduler, base_dir=self.base_dir)
         self._backgrounds: dict[str, BackgroundSubagentManager] = {}
         self._stack: AsyncExitStack | None = None
@@ -88,6 +100,7 @@ class ConversationService:
         if self._devices is None:
             raise RuntimeError("Device service has not been initialized")
         user_id = self.gateway.store.get_conversation_user(conversation_id)
+        workspace = self.workspaces.for_role(user_id, "main")
         background = self._backgrounds.get(conversation_id)
         if background is None:
             device_id = "purin:internal:" + sha256(conversation_id.encode()).hexdigest()
@@ -113,7 +126,7 @@ class ConversationService:
             background = create_background_manager(
                 self.config,
                 self.models,
-                base_dir=self.base_dir,
+                workspace=workspace,
                 dynamic_tools=self._tools.dynamic_subagent(user_id),
                 notification_publisher=publish,
                 activity=self.agent_activity,
@@ -125,9 +138,9 @@ class ConversationService:
                 self.models.main,
                 lambda ref: self.gateway.store.chat_image(ref, user_id, conversation_id),
             ),
-            base_dir=self.base_dir,
+            workspace=workspace,
             additional_tools=self._tools.conversation(
-                self._devices, user_id, conversation_id, background,
+                self._devices, user_id, conversation_id, background, workspace=workspace.path,
             ),
             activity=self.agent_activity.observe("main"),
         )
@@ -136,7 +149,7 @@ class ConversationService:
         template = create_dynamic_subagent(
             self.config,
             self.models.main,
-            base_dir=self.base_dir,
+            workspace=self.workspaces.for_role(user, "main"),
             additional_tools=self._tools.dynamic_subagent(user),
         )
         return tuple(template.tools)
@@ -147,17 +160,20 @@ class ConversationService:
         """Bind descriptors without registering a notification device or starting a runner."""
         if self._devices is None:
             raise RuntimeError("Device service has not been initialized")
+        workspace = self.workspaces.for_role(user, "main")
         background = self._backgrounds.get(conversation) if conversation is not None else None
         if background is None:
             background = create_background_manager(
                 self.config,
                 self.models,
-                base_dir=self.base_dir,
+                workspace=workspace,
                 dynamic_tools=self._tools.dynamic_subagent(user),
             )
         return (
-            *create_tools(self.config.tools, base_dir=self.base_dir),
-            *self._tools.conversation(self._devices, user, conversation, background),
+            *create_tools(self.config.tools, workspace=workspace),
+            *self._tools.conversation(
+                self._devices, user, conversation, background, workspace=workspace.path,
+            ),
         )
 
     async def _close_backgrounds(self) -> None:

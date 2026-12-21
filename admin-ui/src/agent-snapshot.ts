@@ -55,6 +55,7 @@ export interface Agent {
   configured_prompt: string
   request: RequestSummary | null
   requests: RequestSummary[]
+  working_directory: string | null
   assembled_prompt: string
   prompt_sections: AgentPromptSection[]
   tools: { name: string; description: string; parameters: Record<string, unknown> }[]
@@ -83,7 +84,7 @@ interface Activity extends Pick<Snapshot, 'observed_at' | 'revision'> {
   agents: Pick<Agent, 'id' | 'runtime'>[]
 }
 
-type Inspection = Pick<Agent, 'system_prompt' | 'assembled_prompt' | 'prompt_sections' |
+type Inspection = Pick<Agent, 'working_directory' | 'system_prompt' | 'assembled_prompt' | 'prompt_sections' |
   'tools' | 'source' | 'request'>
 
 export function useInspection(role: string, query: string, revision: string) {

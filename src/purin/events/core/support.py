@@ -1,4 +1,4 @@
-"""Support timers and the minimal fields retained for discovery."""
+"""Local calendar rules and timer calculations."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -15,15 +15,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-
-CATALOG: dict[str, dict[str, type]] = {
-    "reader.progress": {"book_id": str, "format": str, "at_end": bool, "chapter": int},
-    "conversation.settled": {},
-    "desktop.window_span": {"foreground_app": str},
-    "mobile.app_usage": {"foreground_app": str},
-    "mobile.location": {"kind": str},
-    "camera.presence_span": {"scene": str, "ambient_audio": str},
-}
 
 
 def _timestamp(value: object) -> object:
@@ -156,11 +147,3 @@ def next_due(rule: Rule, now: datetime, zone: ZoneInfo) -> float | None:
         [on.at] if isinstance(on, Once) else daily_slots(on, now, now + timedelta(days=15), zone)
     )
     return next((t.timestamp() for t in slots if now < t < rule.expires_at), None)
-
-
-def enabled_catalog(perception: bool, location: bool) -> dict[str, dict[str, str]]:
-    return {
-        name: {k: v.__name__ for k, v in fields.items()}
-        for name, fields in CATALOG.items()
-        if name == "conversation.settled" or perception and (name != "mobile.location" or location)
-    }

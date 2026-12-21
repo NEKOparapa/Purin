@@ -9,6 +9,7 @@ export function SupportFlow({ config, active }: {
   config: DOMStringMap
   active?: boolean
 }) {
+  const wakeTimes = config.wakeTimes
   const mode = config.mode as keyof typeof modes
   const paused = config.paused === 'true'
   const observe = mode === 'observe'
@@ -24,17 +25,17 @@ export function SupportFlow({ config, active }: {
           (perception && location ? '可使用到达与离开信号。' : ''),
       },
       {
-        id: 'trigger', title: '唤醒条件', label: '新动态 · 日程', icon: ListFilter,
+        id: 'trigger', title: '唤醒条件', label: '定时 · 日程 · 回执', icon: ListFilter,
         detail: observe ? '仅记录已有支援日程的触发情况。' :
-          '本会话有新线索，且距启用或上次自主发现满 4 小时后，才会触发自主发现。到期日程和新工具回执不受此间隔影响。',
+          '每天按服务时区在 ' + wakeTimes + ' 唤醒，每个账号每个时间点一次。已有日程到期或新工具回执到达时也会唤醒。',
       },
       {
         id: 'support', title: '支援 Agent', label: '发现问题 · 查资料', icon: HandHeart,
         detail: observe ? '仅观察已有支援日程，不运行支援模型。' :
-          '所有唤醒方式共用同一套工具，支援任务不限制模型轮数。仅维护 support/ 工作区，可安排日程和投递成果。', inactive: observe,
+          '所有唤醒方式共用同一套工具，支援任务不限制模型轮数。支援有独立工作目录，在记忆库内仅维护 support/ 下的文件。', inactive: observe,
       },
       {
-        id: 'material', title: '支援工作区', label: '计划 · 自建资料', icon: FileText,
+        id: 'material', title: '支援记忆工作区', label: '计划 · 自建资料', icon: FileText,
         detail: '支援运行时，主 Agent 每次读取 support/plan.md 中的最新计划作为临时背景。其他文件由支援 Agent 自行组织，按需查阅。',
         action: <FlowLink href="/admin/memory?path=support/plan.md">查看支援计划</FlowLink>,
         inactive: observe,

@@ -647,7 +647,6 @@ class SessionStore:
         self._append_output(job, reply_device_id, response, is_final=True)
 
     def _complete_run(self, run_id: str) -> None:
-        self._store.support.completed(run_id)
         self._store._connection.execute(
             "UPDATE dispatch_jobs SET status='completed',error=NULL WHERE run_id=?",
             (run_id,),

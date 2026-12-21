@@ -8,6 +8,7 @@ import pytest
 
 from purin.agent import AgentRunner, AssistantMessage
 from purin.agent.core.activity import AgentActivity
+from purin.agent.workspace import Workspaces
 from purin.application.agent_architecture import AgentArchitecture
 from purin.config.manager import load_config
 from purin.config.models import SupportAgentSettings
@@ -90,8 +91,11 @@ def test_plan_preview_and_runtime_match(session, tmp_path):
         gateway, lambda _: AgentRunner(None), memory_vaults=vaults,
         support_worker=SupportWorker(store, vaults, None),
     )
+    workspaces = Workspaces(tmp_path / "workspaces")
+    scheduler.support_worker.workspaces = workspaces
     service = SimpleNamespace(
         scheduler=scheduler, gateway=gateway, agent_activity=AgentActivity(), base_dir=tmp_path,
+        workspaces=workspaces,
         config=load_config(Path(__file__).parents[1] / "config/settings.example.json"),
         preview_conversation_tools=lambda *_: (), preview_dynamic_subagent_tools=lambda *_: (),
     )

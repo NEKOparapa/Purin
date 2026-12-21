@@ -30,6 +30,7 @@ config/interfaces/settings.json
 # 本地运行日志和事件存储
 /logs/
 /data/
+/workspaces/
 
 # 编辑器和操作系统文件
 .idea/

@@ -1,4 +1,5 @@
 <div id="agent-browser"{% if support_config %} data-mode="{{ support_config.mode }}"
+     data-wake-times="{{ support_config.wake_times|join('、') }}"
      data-perception="{{ support_config.allow_perception|lower }}" data-location="{{ support_config.allow_location|lower }}"{% endif %}>
   <p class="card muted" role="status">正在读取 Agent 架构…</p>
 </div>

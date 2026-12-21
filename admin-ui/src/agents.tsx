@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity, BookOpen, Boxes, ChevronRight, ClipboardList,
-  Cpu, FileText, GitBranch, HandHeart, Layers3, ListTodo, Radio, RefreshCw, Wrench,
+  Cpu, FileText, FolderOpen, GitBranch, HandHeart, Layers3, ListTodo, Radio, RefreshCw, Wrench,
 } from 'lucide-react'
 import { AgentGraph, type GraphNode } from './agent-graph'
 import { RoleFlow } from './role-flow'
@@ -19,8 +19,8 @@ import {
 
 const roleIcons = { main: Layers3, perception: Radio, memory: BookOpen, support: HandHeart, subagent: GitBranch }
 const phases = { idle: '空闲', running: '运行中', model: '请求模型', tool: '执行工具' }
-const nodeLabels = { prompt: '系统提示词', blackboard: '当前动态', support_plan: '支援计划', model: '模型配置', tools: '工具清单' }
-const nodeIcons = { prompt: FileText, blackboard: ClipboardList, support_plan: ListTodo, model: Cpu, tools: Wrench }
+const nodeLabels = { prompt: '系统提示词', blackboard: '当前动态', support_plan: '支援计划', model: '模型配置', tools: '工具清单', workspace: '工作目录' }
+const nodeIcons = { prompt: FileText, blackboard: ClipboardList, support_plan: ListTodo, model: Cpu, tools: Wrench, workspace: FolderOpen }
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 })
@@ -564,6 +564,13 @@ function Inspector({ agent, selected, fullPreview = false }: {
           onToggle={name => toggleSet(setOpenTools, name)}
         />
       )}
+      {selected === 'workspace' && <dl className="agent-fields">
+        <div><dt>默认路径</dt><dd><code style={{ overflowWrap: 'anywhere' }}>{agent.working_directory}</code></dd></div>
+        <div><dt>使用角色</dt><dd>{agent.kind === 'support'
+          ? '支援 Agent 单独使用，支援计划仍保存在记忆库。'
+          : '主 Agent 与同账号的动态、预设子 Agent 共用。'}</dd></div>
+        <div><dt>使用方式</dt><dd>子目录自行组织。可在已有工具和授权范围内使用其他路径。</dd></div>
+      </dl>}
       {selected === 'model' && <dl className="agent-fields">
         <div><dt>模型名称</dt><dd><code>{agent.model}</code></dd></div>
         <div><dt>接口类型</dt><dd>{agent.model_api === 'responses' ? 'Responses API' : 'Chat Completions API'}</dd></div>
@@ -661,7 +668,7 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
   // Runtime snapshots can carry a previous model request. Read the current configuration
   // once per selected role and conversation, independently of the activity poll.
   const room = snapshot?.conversations.includes(promptRoom) ? promptRoom : snapshot?.default_conversation ?? ''
-  const query = selectedNode === 'prompt' && agent ? previewQuery(room) : ''
+  const query = (selectedNode === 'prompt' || selectedNode === 'workspace') && agent ? previewQuery(room) : ''
   const preview = useInspection(agent?.id ?? '', query, manualRevision)
   const promptAgent = query
     ? preview?.data && agent && { ...agent, ...preview.data }
@@ -770,6 +777,7 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
             promptTitle={agent.kind === 'support' ? '提示词与启动拼接' : undefined}
             promptSummary={promptSummary}
             background={background}
+            workingDirectory={promptAgent?.working_directory ?? agent.working_directory}
             toolCount={agent.tools.length} statusLabel={statusText(agent, stale)}
             activity={stale || !agent.enabled ? 'unknown' : agent.runtime.phase}
             modelActive={!stale && agent.enabled && agent.runtime.model_count > 0}
@@ -784,6 +792,13 @@ function AgentBrowser({ config }: { config: DOMStringMap }) {
           : activeNode === 'prompt'
           ? <PromptInspector preview={promptAgent} error={preview?.error}
               conversations={snapshot.conversations} room={room} onChange={setPromptRoom} />
+          : activeNode === 'workspace'
+          ? <div className="agent-input">
+              <PreviewRoom conversations={snapshot.conversations} room={room} onChange={setPromptRoom} />
+              {promptAgent
+                ? <Inspector agent={promptAgent} selected="workspace" />
+                : <p className="card" role="status">{preview?.error ?? '正在读取…'}</p>}
+            </div>
           : activeNode === 'tools'
           ? <ToolInspector agent={agent}
               conversations={snapshot.conversations} defaultConversation={snapshot.default_conversation}

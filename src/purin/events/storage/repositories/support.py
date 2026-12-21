@@ -1,18 +1,14 @@
-"""User-scoped support signals and work. Mutators use the caller's transaction."""
+"""Account-scoped support timers, receipts and work. Mutators use the caller's transaction."""
 
 import sqlite3
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from purin.events.core.activity import ActivityItem
-from purin.events.core.support import (
-    CATALOG,
-    enabled_catalog,
-)
+from purin.events.core.schedule import next_slot
 from purin.events.storage.codec import encode_json
-from purin.memory.security import contains_secret, redact
+from purin.memory.security import redact
 
 if TYPE_CHECKING:
     from purin.config.models import SupportAgentSettings
@@ -29,15 +25,11 @@ def instant(t: float) -> datetime:
 
 class SupportStore:
     def __init__(self, store: "SQLiteStore"):
-        from purin.events.storage.repositories.support_discovery import Discovery
-
         self.store = store
         self.db = store._connection
         self.zone = ZoneInfo(store.timezone)
         self.users: set[str] = set()
         self.cfg: SupportAgentSettings
-        self.catalog: dict[str, dict[str, str]] = {}
-        self.discovery = Discovery(self)
 
     def one(self, sql: str, *args: Any) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self.db.execute(sql, args).fetchone()
@@ -58,46 +50,47 @@ class SupportStore:
     def configure(self, cfg: "SupportAgentSettings", users: set[str]) -> None:
         self.cfg = cfg
         self.users = users if cfg.enabled else set()
-        self.catalog = enabled_catalog(cfg.allow_perception, cfg.allow_location)
-        active = set(self.users)
-        for row in self.rows("SELECT user_id FROM support_state WHERE config!=''"):
-            active.add(row[0])
-
-        def policy(sources: list[str]) -> str:
-            return encode_json(
-                [
-                    cfg.mode,
-                    self.zone.key,
-                    sorted(sources),
-                    cfg.allow_web,
-                ]
-            )
-
-        current = policy(list(self.catalog))
-        legacy = policy([*self.catalog, "schedule.due"])
+        active = self.users.union(
+            row[0] for row in self.rows("SELECT user_id FROM support_state WHERE config!=''")
+        )
+        policy = encode_json(
+            [cfg.mode, self.zone.key, cfg.allow_perception, cfg.allow_location, cfg.allow_web]
+        )
+        times = encode_json(cfg.wake_times)
+        now = self.now()
         with self.store._transaction():
             self.db.execute("UPDATE support_state SET blocked=NULL WHERE blocked='daily_budget'")
             for u in active:
                 old = self.one("SELECT * FROM support_state WHERE user_id=?", u)
-                config = current if u in self.users else ""
-                if old and old["config"] == config:
-                    continue
-                if old and config and old["config"] == legacy:
-                    # Removing the schedule source alone does not change discovery permissions.
-                    self.db.execute(
-                        "UPDATE support_state SET config=? WHERE user_id=?", (config, u)
-                    )
-                    continue
-                self.db.execute(
-                    "INSERT INTO support_state(user_id,config,coverage) VALUES(?,?,?) "
-                    "ON CONFLICT(user_id) DO UPDATE SET "
-                    "config=excluded.config,coverage=excluded.coverage,"
-                    "policy_epoch=policy_epoch+1,last_review=0",
-                    (u, config, self.now()),
-                )
-                if old:
+                config = policy if u in self.users else ""
+                if old and old["config"] != config:
                     self.cancel(u)
-                    self.db.execute("DELETE FROM support_signals WHERE user_id=?", (u,))
+                elif old:
+                    if old["wake_times"] == times:
+                        continue
+                    self.db.execute(
+                        "UPDATE support_candidates SET state='cancelled' "
+                        "WHERE user_id=? AND kind='timer' AND state='pending'", (u,)
+                    )
+                # Enabling during a scheduled minute may still claim that occurrence.
+                wake = None
+                if config and cfg.mode != "observe":
+                    wake = self._next_wake(now, include_current_minute=True)
+                self.db.execute(
+                    "INSERT INTO support_state(user_id,config,wake_times,next_wake) "
+                    "VALUES(?,?,?,?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET config=excluded.config, "
+                    "wake_times=excluded.wake_times,next_wake=excluded.next_wake",
+                    (u, config, times, wake),
+                )
+
+    def _next_wake(self, now: float, *, include_current_minute: bool = False) -> float:
+        # next_slot excludes the lower bound.
+        after = instant(now - now % 60 - 1 if include_current_minute else now)
+        return min(
+            next_slot(clock, None, after, self.zone).timestamp()
+            for clock in self.cfg.wake_times
+        )
 
     def state(self, u: str) -> sqlite3.Row:
         return self.fetch("SELECT * FROM support_state WHERE user_id=?", u)
@@ -126,96 +119,59 @@ class SupportStore:
             )[0]
         )
 
-    def signal(
-        self,
-        u: str,
-        room: str | None,
-        name: str,
-        ref: str,
-        occurred: float,
-        fields: dict[str, Any] | None = None,
-        until: float | None = None,
-    ) -> None:
-        if (
-            name not in self.catalog
-            or not self.active(u)
-            or occurred > self.now() + 300
-            or (until and until <= self.now())
-        ):
-            return
-        self.db.execute(
-            "INSERT OR IGNORE INTO support_signals(user_id,room,signal,source_ref,"
-            "occurred,known,valid_until,fields) VALUES(?,?,?,?,?,?,?,?)",
-            (
+    def receipt_rooms(self, u: str) -> set[str]:
+        return {
+            row["room"]
+            for row in self.rows(
+                "SELECT DISTINCT json_extract(t.content,'$.conversation_id') AS room "
+                "FROM agent_tool_receipts t JOIN agent_runs o ON o.id=t.origin_run_id "
+                "WHERE o.user_id=? AND o.agent='support' AND t.delivered_to IS NULL",
                 u,
-                room or "",
-                name,
-                ref,
-                min(occurred, self.now()),
-                self.now(),
-                until,
-                encode_json(fields or {}),
-            ),
-        )
-
-    def activity(self, item: ActivityItem, seq: int) -> None:
-        if (
-            item.user_id not in self.users
-            or not self.cfg.allow_perception
-            or item.event_type != "state.observed"
-            or not isinstance(item.content, dict)
-        ):
-            return
-        key = item.content.get("state_key")
-        value = item.content.get("value")
-        if (
-            key
-            not in (
-                "reader.progress",
-                "mobile.location",
-                "mobile.app_usage",
-                "desktop.window_span",
-                "camera.presence_span",
             )
-            or not isinstance(key, str)
-            or key not in self.catalog
-            or not isinstance(value, dict)
-        ):
-            return
-        if key == "mobile.location" and value.get("kind") not in ("arrival", "departure"):
-            return
-        fields = {
-            k: v
-            for k, v in value.items()
-            if type(v) is CATALOG[key].get(k)
-            and (not isinstance(v, str) or len(v) <= 128 and not contains_secret(v))
         }
-        self.signal(
-            item.user_id,
-            item.conversation_id,
-            key,
-            f"activity:{seq}",
-            item.occurred_at.timestamp(),
-            fields,
-            item.valid_until.timestamp() if item.valid_until else None,
-        )
 
-    def completed(self, run: str) -> None:
-        if not self.users:
+    def scan(self, u: str) -> None:
+        if self.cfg.mode == "observe" or not self.active(u):
             return
-        row = self.one(
-            "SELECT user_id,conversation_id,event_id FROM dispatch_jobs "
-            "WHERE input_run_id=? AND layer='conversation' ORDER BY seq DESC LIMIT 1",
-            run,
-        )
-        if row:
-            self.signal(row[0], row[1], "conversation.settled", "event:" + row[2], self.now())
+        now = self.now()
+        rooms = self.store.user_conversation_ids(u)
+        due = self.state(u)["next_wake"]
+        if due is not None and due <= now:
+            if now - due >= 60:
+                due = self._next_wake(now, include_current_minute=True)
+            following = self._next_wake(now)
+            # Advance and enqueue in the scheduler's transaction. Do not replay missed days.
+            self.db.execute("UPDATE support_state SET next_wake=? WHERE user_id=?", (following, u))
+            if rooms and due <= now:
+                room = "main" if "main" in rooms else rooms[0]
+                clock = instant(due).astimezone(self.zone).strftime("%H:%M")
+                self.enqueue(u, room, "timer", f"每日 {clock} 定时唤醒", due, following)
+
+        # A receipt wake is a notification, not a second owner of the results.
+        # Reuse a running or retrying wake, even after its initial attempt.
+        needed = self.receipt_rooms(u).intersection(rooms)
+        for wake in self.rows(
+            "SELECT id,room,state FROM support_candidates WHERE user_id=? AND kind='receipt' "
+            "AND (state='running' OR (state='pending' AND expires>?)) "
+            "ORDER BY state='running' DESC, attempts DESC, rowid",
+            u,
+            now,
+        ):
+            room = wake["room"]
+            if room in needed:
+                needed.remove(room)
+            elif wake["state"] == "pending":
+                self.db.execute(
+                    "UPDATE support_candidates SET state='cancelled' WHERE id=?", (wake["id"],)
+                )
+        for target in sorted(needed):
+            self.enqueue(u, target, "receipt", "工具或设备执行回执已到达", now, now + 86400)
 
     def enqueue(
         self,
         u: str,
         room: str,
-        kind: str,
+        kind: Literal["schedule", "receipt", "timer"],
         reason: str,
         ready: float,
         expires: float,
@@ -223,26 +179,6 @@ class SupportStore:
         if not room or self.cfg.mode == "observe" or not self.active(u):
             return None
         reason = redact(reason)[:1000]
-        cached = self.one(
-            "SELECT * FROM support_candidates WHERE user_id=? AND room=? "
-            "AND state='pending' AND expires>? AND attempts=0 AND kind=? "
-            "AND kind!='schedule'",
-            u,
-            room,
-            self.now(),
-            kind,
-        )
-        if cached:
-            self.db.execute(
-                "UPDATE support_candidates SET ready=?,expires=?,reason=? WHERE id=?",
-                (
-                    min(ready, cached["ready"]),
-                    min(expires, cached["expires"]),
-                    reason,
-                    cached["id"],
-                ),
-            )
-            return str(cached["id"])
         key = uid("batch")
         self.db.execute(
             "INSERT INTO support_candidates(id,user_id,"

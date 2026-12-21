@@ -21,6 +21,7 @@ from purin.agent.tools import (
     SubagentConfig,
     create_builtin_tools,
 )
+from purin.agent.workspace import Workspace, Workspaces
 from purin.application.models import ModelSet
 from purin.application.paths import _path
 from purin.config.models import (
@@ -56,10 +57,12 @@ def create_context_manager(
     )
 
 
-def create_tools(settings: ToolsSettings, *, base_dir: str | Path = ".") -> tuple[Tool[Any], ...]:
-    """仅构造显式启用的工具，工作目录以配置文件目录为基准。"""
+def create_tools(
+    settings: ToolsSettings, *, base_dir: str | Path = ".", workspace: Workspace | None = None
+) -> tuple[Tool[Any], ...]:
+    """Bind only enabled local tools to a role's default directory."""
     return create_builtin_tools(
-        _path(settings.cwd, base_dir),
+        workspace.path if workspace else _path(settings.cwd, base_dir),
         enabled=settings.enabled,
         shell=settings.shell,
         command_timeout=settings.command_timeout,
@@ -68,20 +71,26 @@ def create_tools(settings: ToolsSettings, *, base_dir: str | Path = ".") -> tupl
     )
 
 
+def _default_workspace(config: AppConfig, base_dir: str | Path) -> Workspace:
+    return Workspaces(_path(config.tools.cwd, base_dir) / "workspaces").for_role("local", "main")
+
+
 def create_runner(
     config: AppConfig,
     model: Model,
     *,
     base_dir: str | Path = ".",
+    workspace: Workspace | None = None,
     additional_tools: Sequence[Tool[Any]] = (),
     messages: Sequence[Message] = (),
     activity: RoleActivity | None = None,
 ) -> AgentRunner:
     """从快照创建独立主 Runner，自定义工具仍由应用显式注入。"""
+    workspace = workspace or _default_workspace(config, base_dir)
     return AgentRunner(
         model,
-        system_prompt=config.agent.system_prompt,
-        tools=(*create_tools(config.tools, base_dir=base_dir), *additional_tools),
+        system_prompt=workspace.prompt(config.agent.system_prompt),
+        tools=(*create_tools(config.tools, workspace=workspace), *additional_tools),
         messages=messages,
         activity=activity,
         max_turns=config.agent.max_turns,
@@ -93,7 +102,7 @@ def create_runner(
 
 
 def create_subagent(
-    settings: SubagentSettings, model: Model, *, base_dir: str | Path = ".",
+    settings: SubagentSettings, model: Model, *, workspace: Workspace,
     activity: RoleActivity | None = None,
 ) -> SubagentConfig:
     """每次子任务创建独立压缩器，不共享主会话或其他子任务的摘要。"""
@@ -107,8 +116,8 @@ def create_subagent(
         settings.name,
         model,
         description=settings.description,
-        system_prompt=settings.agent.system_prompt,
-        tools=create_tools(settings.tools, base_dir=base_dir),
+        system_prompt=workspace.prompt(settings.agent.system_prompt),
+        tools=create_tools(settings.tools, workspace=workspace),
         max_turns=settings.agent.max_turns,
         tool_timeout=settings.agent.tool_timeout,
         model_timeout=settings.agent.model_timeout,
@@ -133,6 +142,7 @@ def create_dynamic_subagent(
     model: Model,
     *,
     base_dir: str | Path = ".",
+    workspace: Workspace | None = None,
     additional_tools: Sequence[Tool[Any]] = (),
     activity: RoleActivity | None = None,
 ) -> SubagentConfig:
@@ -143,12 +153,15 @@ def create_dynamic_subagent(
         assert manager is not None
         return manager
 
-    tools = _deduplicate_tools((*create_tools(config.tools, base_dir=base_dir), *additional_tools))
+    workspace = workspace or _default_workspace(config, base_dir)
+    tools = _deduplicate_tools(
+        (*create_tools(config.tools, workspace=workspace), *additional_tools)
+    )
     return SubagentConfig(
         DEFAULT_DYNAMIC_SUBAGENT_NAME,
         model,
         description="由主 Agent 按需自定义角色名称与提示词，独立并发协助完成任务",
-        system_prompt=DEFAULT_DYNAMIC_SUBAGENT_PROMPT,
+        system_prompt=workspace.prompt(DEFAULT_DYNAMIC_SUBAGENT_PROMPT),
         tools=tools,
         max_turns=config.agent.max_turns,
         tool_timeout=config.agent.tool_timeout,
@@ -164,23 +177,25 @@ def create_background_manager(
     models: ModelSet,
     *,
     base_dir: str | Path = ".",
+    workspace: Workspace | None = None,
     dynamic_tools: Sequence[Tool[Any]] = (),
     notification_publisher: BackgroundNotificationPublisher | None = None,
     activity: AgentActivity | None = None,
 ) -> BackgroundSubagentManager:
     if any(settings.name not in models.subagents for settings in config.subagents):
         raise ConfigError("子 Agent 缺少对应模型实例")
+    workspace = workspace or _default_workspace(config, base_dir)
     default_agent = create_dynamic_subagent(
         config,
         models.main,
-        base_dir=base_dir,
+        workspace=workspace,
         additional_tools=dynamic_tools,
         activity=activity.observe("subagent:dynamic") if activity else None,
     )
     return BackgroundSubagentManager(
         [
             create_subagent(
-                settings, models.subagents[settings.name], base_dir=base_dir,
+                settings, models.subagents[settings.name], workspace=workspace,
                 activity=activity.observe(f"subagent:{settings.name}") if activity else None,
             )
             for settings in config.subagents

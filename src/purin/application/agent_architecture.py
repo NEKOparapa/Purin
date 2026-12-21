@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -15,6 +15,7 @@ from purin.agent.tools import DEFAULT_DYNAMIC_SUBAGENT_PROMPT
 from purin.agent.tools.event_query import create_event_query_tool
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.support import SupportSession
+from purin.agent.workspace import Workspace
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.context import SUPPORT_PLAN_CHARS, TOOL_GUIDE_HEADING, TransientInput
@@ -97,7 +98,7 @@ class AgentArchitecture:
                         "support",
                         "支援 Agent",
                         "support",
-                        "自主发现需求，维护支援计划，通过日程和「为你」跟进。",
+                        "定时检查近期活动和支援计划，通过日程和「为你」跟进。",
                         True,
                         cfg.events.support_agent.model,
                         SUPPORT_SYSTEM_PROMPT,
@@ -203,7 +204,7 @@ class AgentArchitecture:
             "(SELECT coalesce(max(rowid),0) FROM schedules),"
             "(SELECT sum(revision) FROM schedules),"
             "(SELECT count(*) FROM support_candidates WHERE state IN ('pending','running')),"
-            "(SELECT coalesce(max(seq),0) FROM support_signals),"
+            "(SELECT min(next_wake) FROM support_state WHERE paused=0),"
             "(SELECT coalesce(max(rowid),0) FROM user_materials),"
             "(SELECT coalesce(sum(version),0) FROM user_materials),"
             "(SELECT coalesce(sum(archived+blocked+(read_at IS NOT NULL)),0) FROM user_materials),"
@@ -407,7 +408,7 @@ class AgentArchitecture:
             return text, sections
 
         if role.id == "subagent:dynamic":
-            base = DEFAULT_DYNAMIC_SUBAGENT_PROMPT.strip()
+            base = role.system_prompt.strip()
             sections = [
                 {
                     "id": "base",
@@ -462,6 +463,12 @@ class AgentArchitecture:
         vault_user: str | None,
         actual: RequestInput | None,
     ) -> dict[str, Any]:
+        workspace = None
+        if role.kind in {"main", "subagent", "support"}:
+            user = (actual.user if actual else None) or (scope[0] if scope else vault_user)
+            user = user or "local"
+            workspace = self.service.workspaces.for_role(user, role.kind)
+            role = replace(role, system_prompt=workspace.prompt(role.system_prompt))
         prompt = role.system_prompt
         actual_prompt: str | None = None
         if actual is not None:
@@ -470,7 +477,7 @@ class AgentArchitecture:
             source = "该轮模型请求使用的系统提示词和工具定义。"
         else:
             try:
-                bound, source = self._preview(role, scope, vault_user)
+                bound, source = self._preview(role, scope, vault_user, workspace)
                 tools = [asdict(tool.definition) for tool in bound]
             except (OSError, ValueError) as exc:
                 tools = []
@@ -507,8 +514,18 @@ class AgentArchitecture:
             assembled_prompt, prompt_sections = await asyncio.to_thread(
                 self._prompt_breakdown, role, actual_prompt, scope, vault_user, guide
             )
+        if workspace and prompt_sections and prompt_sections[0]["id"] in {"base", "support-base"}:
+            base = prompt_sections[0]
+            text, marker, tail = base["content"].rpartition("## 工作目录\n")
+            if marker and tail == workspace.instructions:
+                base["content"] = text.rstrip()
+                prompt_sections.insert(1, {
+                    "id": "workspace", "title": "工作目录", "source": "账号与角色的默认目录",
+                    "budget": None, "content": tail,
+                })
         model = role.model or self.service.config.model
         return {
+            "working_directory": str(workspace.path) if workspace else None,
             "name": role.name,
             "kind": role.kind,
             "description": role.description,
@@ -531,6 +548,7 @@ class AgentArchitecture:
         role: _Role,
         scope: tuple[str, str] | None,
         vault_user: str | None,
+        workspace: Workspace | None,
     ) -> tuple[Sequence[Tool[Any]], str]:
         service = self.service
         if role.kind == "main":
@@ -546,11 +564,11 @@ class AgentArchitecture:
         if role.id == "subagent:dynamic":
             user = scope[0] if scope else (vault_user or "local")
             return service.preview_dynamic_subagent_tools(user), (
-                "显示动态子 Agent 基础模板与默认挂载的工作区/时间/记忆工具；"
+                "动态子 Agent 与主 Agent 共用工作目录，工具按当前配置装配。"
                 "主 Agent 调用 subagent_control 时可按需追加自定义角色名与提示词。"
             )
         if role.subagent is not None:
-            return create_tools(role.subagent.tools, base_dir=service.base_dir), (
+            return create_tools(role.subagent.tools, workspace=workspace), (
                 "委派角色的独立提示词与注册工具。"
             )
         scheduler = service.scheduler
@@ -562,7 +580,7 @@ class AgentArchitecture:
                 support.r, scope[0], scope[1], support.r.state(scope[0])["policy_epoch"]
             )
             return support.tools(stage), (
-                "可查阅全部记忆，仅维护 support/，通过日程表安排工作，投递到「为你」。"
+                "可查阅全部记忆，在记忆库中仅维护 support/，通过日程表安排工作，投递到「为你」。"
             )
         worker = scheduler.memory_worker if role.kind == "memory" else scheduler.perception_worker
         if worker is None or vault_user is None:
