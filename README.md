@@ -172,7 +172,8 @@ uv run --locked --extra openai --extra interfaces python -m purin init --no-star
 - 自定义路径使用 `--config /path/to/config/settings.json`，后续启动使用同一路径。相对数据路径以配置文件所在目录为基准。
 - 交互设置的管理员口令只保存加盐哈希。模型密钥以可读取的 JSON 保存在实例私有目录中，请限制该目录的访问权限。默认位于 Windows 的 `%LOCALAPPDATA%/purin` 或 Linux 的 `$XDG_CONFIG_HOME/purin`（未设置时为 `~/.config/purin`），也可指定绝对路径 `PURIN_SETTINGS_DIR`。子目录由数据库绝对路径确定。部署和重启需保持运行用户、私有目录和数据库路径一致。
 - 手工配置关闭了后台时，运行 `uv run --locked --extra openai --extra interfaces python -m purin admin enable` 可备份原配置并启用后台，重启后生效。新装已默认启用。
-- 新装默认关闭主机文件、命令执行、截图识别及录音感知。联网搜索和网页读取由 [DDGS](https://github.com/deedy5/ddgs) 提供，默认启用。搜索词会发送给搜索引擎，网页由后端直接访问。可通过 `tools.web.enabled` 关闭或用 `tools.web.timeout` 调整默认 45 秒的超时。
+- 新装默认给主 Agent 和支援 Agent 开启 `read`、`write`、`edit`、`exec`。动态子 Agent 跟随主 Agent。文件和命令以服务账号的系统权限运行，工作目录不构成沙箱。修改 `tools.enabled` 可按需开启其中几项，设为 `[]` 可全部关闭。
+- 截图识别及录音感知默认关闭。联网搜索和网页读取由 [DDGS](https://github.com/deedy5/ddgs) 提供，默认启用。搜索词会发送给搜索引擎，网页由后端直接访问。可通过 `tools.web.enabled` 关闭或用 `tools.web.timeout` 调整默认 45 秒的超时。
 
 主 Agent 与子 Agent 共用 `tools.cwd` 下的 `workspaces/<账号>/main/`，支援 Agent 使用 `workspaces/<账号>/support/`。感知和记忆 Agent 沿用现有记忆工作区。默认目录、工具权限和文件交接方式见[运行工作目录](docs/agent-architecture.md#运行工作目录)。
 

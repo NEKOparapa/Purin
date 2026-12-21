@@ -9,7 +9,19 @@ from purin.agent import AssistantMessage, ToolCall, ToolResultMessage
 from purin.agent.workspace import Workspaces
 from purin.application.agents import create_background_manager, create_runner
 from purin.application.models import ModelSet
+from purin.config.bootstrap import initial_config
+from purin.config.manager import load_config, save_config
 from purin.config.models import AppConfig
+
+
+def test_new_install_and_examples_enable_all_host_tools(tmp_path):
+    expected = ["read", "write", "edit", "exec"]
+    config = tmp_path / "settings.json"
+    save_config(initial_config(), config)
+    assert load_config(config).tools.enabled == expected
+    for name in ("settings", "interfaces", "audio"):
+        path = Path(__file__).parents[1] / "config" / f"{name}.example.json"
+        assert load_config(path).tools.enabled == expected
 
 
 def test_main_and_both_subagent_types_share_relative_paths(tmp_path):

@@ -17,6 +17,8 @@ from purin.agent.tools.connectors import (
 from purin.agent.tools.memory import create_memory_read_tool
 from purin.agent.tools.registry import create_background_tools, create_conversation_tools
 from purin.agent.tools.web import create_web_tools
+from purin.agent.workspace import Workspaces
+from purin.application.agents import create_tools
 from purin.application.devices import DeviceService
 from purin.application.paths import _path
 from purin.config import AppConfig
@@ -24,10 +26,14 @@ from purin.events.runtime import RunScheduler
 
 
 class ToolFactory:
-    def __init__(self, config: AppConfig, scheduler: RunScheduler, *, base_dir: Path) -> None:
+    def __init__(
+        self, config: AppConfig, scheduler: RunScheduler, *, base_dir: Path, workspaces: Workspaces,
+    ) -> None:
         self._scheduler = scheduler
         self._timezone = config.events.perception.timezone
-        self._workspace = _path(config.tools.cwd, base_dir)
+        self._base_dir = _path(config.tools.cwd, base_dir)
+        self._workspaces = workspaces
+        self._host_tools = config.tools
         self._holidays = HolidayCalendar(scheduler.store.holiday_years)
         self._web_tools = create_web_tools(config.tools.web)
         self._support_web_tools = create_web_tools(config.tools.web, support=True)
@@ -84,6 +90,7 @@ class ToolFactory:
             )
         return (
             time_tool(store.now_utc, ZoneInfo(self._timezone)),
+            *create_tools(self._host_tools, workspace=self._workspaces.for_role(user, "support")),
             *connector_tools,
             *(self._support_web_tools if store.support.cfg.allow_web else ()),
         )
@@ -97,7 +104,7 @@ class ToolFactory:
             user,
             role=role,
             timezone=self._timezone,
-            workspace=self._workspace,
+            workspace=self._base_dir,
             devices=devices.bindings,
             connectors=devices.connectors,
             holidays=self._holidays,

@@ -16,7 +16,7 @@ def initial_config(
     timezone: str = "Asia/Shanghai",
     public_url: str | None = None,
 ) -> AppConfig:
-    """新安装沿用常规数据目录，设备在后台配对，主机工具默认关闭。"""
+    """新安装沿用常规数据目录和主机工具默认配置，设备在后台配对。"""
     return AppConfig.model_validate({
         "setup": {"public_url": public_url},
         "model": {"api_key_env": None},
@@ -27,7 +27,6 @@ def initial_config(
             ),
         },
         "context": {"enabled": True},
-        "tools": {"enabled": []},
         "events": {
             "memory": {"user_dirs": {"local": "../data/memory/local"}},
             "perception": {"timezone": timezone},

@@ -34,7 +34,12 @@
     "web": {
       "enabled": true
     },
-    "enabled": [],
+    "enabled": [
+      "read",
+      "write",
+      "edit",
+      "exec"
+    ],
     "cwd": ".."
   },
   "subagents": [],

@@ -87,7 +87,9 @@ class ConversationService:
                 self.workspaces.for_role(user, role)
         if self.scheduler.support_worker is not None:
             self.scheduler.support_worker.workspaces = self.workspaces
-        self._tools = ToolFactory(self.config, self.scheduler, base_dir=self.base_dir)
+        self._tools = ToolFactory(
+            self.config, self.scheduler, base_dir=self.base_dir, workspaces=self.workspaces,
+        )
         self._backgrounds: dict[str, BackgroundSubagentManager] = {}
         self._stack: AsyncExitStack | None = None
         self._closed = False

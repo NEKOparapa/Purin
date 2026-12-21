@@ -46,7 +46,8 @@ def test_tool_instructions_follow_available_tools(tmp_path):
         assert 'recipient="support"' not in assembler.main_tool_guide("u", tools)
 
 
-def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("enabled", [None, [], ["read"]])
+def test_admin_preview_matches_main_run(tmp_path, monkeypatch, enabled):
     pytest.importorskip("aiohttp")
     pytest.importorskip("segno")
     from purin.application.agent_architecture import AgentArchitecture
@@ -60,7 +61,7 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
             "interfaces": {"http": {"enabled": True, "admin": {"enabled": True}}},
             "events": {"memory": {"user_dirs": {"u": "user"}, "records_storage_path": "records"}},
             "agent": {"system_prompt": "主会话"},
-            "tools": {"cwd": ".", "enabled": []},
+            "tools": {"cwd": "."} if enabled is None else {"cwd": ".", "enabled": enabled},
             "subagents": [{"name": "helper", "tools": {"cwd": "unused"}}],
         }
     )
@@ -90,15 +91,23 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
             preview = await arch.inspect("main", request_id=None, conversation="room")
             root = tmp_path / "workspaces" / "u"
             assert preview["working_directory"] == str(root / "main")
+            host = {"read", "write", "edit", "exec"}
+            active = host if enabled is None else set(enabled)
+            assert {t["name"] for t in preview["tools"]} & host == active
+            for details in (memory, perception):
+                assert host.isdisjoint(t["name"] for t in details["tools"])
             for role in ("subagent:dynamic", "subagent:helper", "support"):
                 details = await arch.inspect(role, request_id=None, conversation="room")
                 expected = str(root / ("support" if role == "support" else "main"))
                 assert details["working_directory"] == expected
                 assert details["assembled_prompt"].count(expected) == 1
                 assert "workspace" in {s["id"] for s in details["prompt_sections"]}
-                assert {"workspace", "read", "exec", "write"}.isdisjoint(
-                    tool["name"] for tool in details["tools"]
-                )
+                names = {tool["name"] for tool in details["tools"]}
+                assert "workspace" not in names
+                assert names & host == (set() if role == "subagent:helper" else active)
+                if "exec" in names:
+                    command = next(tool for tool in details["tools"] if tool["name"] == "exec")
+                    assert expected in command["description"]
             assert {p.name for p in root.iterdir()} == {"main", "support"}
             endpoint = service.gateway.conversation.connect("test", "room")
             receipt = await endpoint.send("今天有什么安排？")
@@ -109,6 +118,7 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch):
             actual = await arch.inspect("main", request_id=request.id, conversation=None)
             assert actual["assembled_prompt"] == preview["assembled_prompt"] == prompts[0]
             assert actual["prompt_sections"] == preview["prompt_sections"]
+            assert {t["name"] for t in actual["tools"]} & host == active
             sections = {item["id"]: item["content"] for item in actual["prompt_sections"]}
             assert list(sections) == [
                 "base",

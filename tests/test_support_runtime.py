@@ -15,6 +15,7 @@ from purin.agent import (
     ToolResultMessage,
 )
 from purin.agent.core.balance import BalanceAwareModel, BalancePausedError
+from purin.agent.tools.builtin import create_builtin_tools
 from purin.agent.tools.connectors.mcp import McpRequest
 from purin.agent.workspace import Workspaces
 from purin.config.api_keys import APIKeyRegistry
@@ -264,6 +265,12 @@ def test_retry_after_three_failures_and_stop_on_cancel(support):
     [
         (ToolCall("1", "memory_write", {"path": "support/plan.md", "content": "done"}), "failed"),
         (ToolCall("2", "Mcp", {"action": "search", "query": "example"}), "pending"),
+        (ToolCall("4", "read", {"path": "task.txt"}), "pending"),
+        (ToolCall("5", "write", {"path": "task.txt", "content": "done"}), "failed"),
+        (ToolCall("6", "edit", {
+            "path": "task.txt", "edits": [{"old_text": "start", "new_text": "done"}],
+        }), "failed"),
+        (ToolCall("7", "exec", {"command": "echo done"}), "failed"),
         (
             ToolCall(
                 "3", "Mcp", {"action": "call", "provider": "test", "tool": "send", "args": {}}
@@ -272,7 +279,7 @@ def test_retry_after_three_failures_and_stop_on_cancel(support):
         ),
     ],
 )
-def test_retry_does_not_replay_possible_side_effects(support, call, expected):
+def test_retry_does_not_replay_possible_side_effects(support, call, expected, tmp_path):
     db, vault, _ = support
     key = db.support.enqueue("u", "room", "timer", "检查", db.support.now(), db.support.now() + 600)
 
@@ -287,10 +294,18 @@ def test_retry_does_not_replay_possible_side_effects(support, call, expected):
             yield AssistantMessage(tool_calls=(call,), finish_reason="tool_calls")
 
     worker = SupportWorker(db, {"u": vault}, Model())
-    worker.tool_factory = lambda user, room: (Tool("Mcp", "test", McpRequest, execute),)
+    worker.workspaces = Workspaces(tmp_path / "workspaces")
+    directory = worker.workspaces.for_role("u", "support").path
+    (directory / "task.txt").write_text("start")
+    worker.tool_factory = lambda user, room: (
+        Tool("Mcp", "test", McpRequest, execute),
+        *create_builtin_tools(directory),
+    )
     with pytest.raises(ConnectionError, match="after tool"):
         asyncio.run(worker.work("u", owner_id="owner"))
     assert db.support.fetch("SELECT state FROM support_candidates WHERE id=?", key)[0] == expected
+    if call.name in {"write", "edit"}:
+        assert (directory / "task.txt").read_text() == "done"
 
 
 def test_support_accounts_can_run_concurrently(support, tmp_path):

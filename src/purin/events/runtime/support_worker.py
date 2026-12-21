@@ -458,6 +458,8 @@ class SupportWorker:
             for tool in self.tool_factory(stage.u, stage.room):
                 if tool.name in {"time_query", "ConnectorList"}:
                     tools.append(tool)
+                elif tool.name in {"read", "write", "edit", "exec"}:
+                    tools.append(stage.host_tool(tool))
                 elif tool.name == "Mcp":
                     tools.append(stage.connector_tool(tool))
                 elif self.settings.allow_web and tool.name in {"web_search", "web_fetch"}:

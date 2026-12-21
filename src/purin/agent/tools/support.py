@@ -44,6 +44,16 @@ class SupportSession:
     def inbox_transaction(self, action: Callable[[], object], write: bool) -> object:
         return self.transaction(action, write)
 
+    def host_tool(self, tool: Tool[Any]) -> Tool[Any]:
+        async def execute(args: Any, ctx: ToolContext) -> ToolResult:
+            self.check_current()
+            # A command or file operation may have taken effect even if it times out.
+            if tool.name != "read":
+                self.replay_safe = False
+            return await tool.execute(args, ctx)
+
+        return Tool(tool.name, tool.description, tool.parameters, execute)
+
     def connector_tool(self, tool: Tool[McpRequest]) -> Tool[McpRequest]:
         async def execute(request: McpRequest, ctx: ToolContext) -> ToolResult:
             # A remote action can take effect even when its response never arrives.
