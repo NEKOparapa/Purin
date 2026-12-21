@@ -26,7 +26,7 @@ export function SupportFlow({ config, active }: {
       {
         id: 'trigger', title: '唤醒条件', label: '新动态 · 日程', icon: ListFilter,
         detail: observe ? '仅记录已有支援日程的触发情况。' :
-          '本会话有新线索时，系统合并近期活动后唤醒支援 Agent。日程到点、工具回执到达也可唤醒。',
+          '本会话有新线索，且距启用或上次自主发现满 4 小时后，才会触发自主发现。到期日程和新工具回执不受此间隔影响。',
       },
       {
         id: 'support', title: '支援 Agent', label: '发现问题 · 查资料', icon: HandHeart,

@@ -107,7 +107,7 @@ def test_support_runs_past_turn_and_start_limits(support):
     assert vault.read_text("support/plan.md") == "完成"
 
 
-def test_discovery_requires_fresh_evidence_but_no_four_hour_wait(support):
+def test_discovery_waits_four_hours_per_room_and_requires_fresh_evidence(support):
     db, vault, advance = support
 
     class Model:
@@ -116,15 +116,48 @@ def test_discovery_requires_fresh_evidence_but_no_four_hour_wait(support):
 
     async def run():
         worker = SupportWorker(db, {"u": vault}, Model())
-        for index in range(2):
-            advance(1)
-            db.support.signal("u", "room", "conversation.settled", str(index), db.support.now())
-            advance(91)
+        db.register_conversation("other", "u")
+
+        async def scan():
             await worker.scan("u", owner_id="owner")
             await worker.work("u", owner_id="owner")
-            await worker.scan("u", owner_id="owner")
-            assert db.support.count("u", "runs") == index + 1
-            assert worker.health()["pending_candidates"] == 0
+
+        def signal(room, ref):
+            db.support.signal("u", room, "conversation.settled", ref, db.support.now())
+
+        def runs():
+            return db.support.fetch(
+                "SELECT count(*) FROM support_candidates "
+                "WHERE kind='discovery' AND state='completed'"
+            )[0]
+
+        advance(1)
+        signal("room", "one")
+        advance(4 * 3600 - 2)
+        await scan()
+        assert runs() == 0
+        advance(1)
+        await scan()
+        assert runs() == 1
+        advance(1)
+        signal("room", "two")
+        signal("other", "separate")
+        advance(91)
+        await scan()
+        assert runs() == 2
+        _receipt(db, 1)
+        await scan()
+        assert db.support.fetch("SELECT count(*) FROM agent_runs WHERE channel='receipt'")[0] == 1
+        advance(4 * 3600 - 93)
+        await scan()
+        assert runs() == 2
+        advance(1)
+        await scan()
+        assert runs() == 3
+        advance(4 * 3600)
+        await scan()
+        assert runs() == 3
+        assert worker.health()["pending_candidates"] == 0
 
     asyncio.run(run())
 

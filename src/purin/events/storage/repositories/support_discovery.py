@@ -8,6 +8,7 @@ if TYPE_CHECKING:
     from purin.events.storage.repositories.support import SupportStore
 
 
+_DISCOVERY_INTERVAL = 4 * 3600
 _DISCOVERY_SIGNALS = (
     "conversation.settled",
     "desktop.window_span",
@@ -24,7 +25,11 @@ class Discovery:
 
     def _discover(self, u: str, rooms: tuple[str, ...], state: sqlite3.Row, now: float) -> None:
         r = self.r
-        if r.cfg.mode == "observe" or not r.active(u):
+        if (
+            now - state["coverage"] < _DISCOVERY_INTERVAL
+            or r.cfg.mode == "observe"
+            or not r.active(u)
+        ):
             return
 
         signals = [name for name in _DISCOVERY_SIGNALS if name in r.catalog]
@@ -51,6 +56,8 @@ class Discovery:
                     if previous["started_at"]
                     else previous["ready"]
                 )
+            if now - last < _DISCOVERY_INTERVAL:
+                continue
 
             # Unscoped device activity can only be attributed to a single conversation.
             changed = r.one(
