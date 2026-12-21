@@ -64,7 +64,7 @@ class MemoryWorker:
         self._locks = {user: asyncio.Lock() for user in self.vaults}
         self._agents = {
             user: MemoryAgentRunner(
-                model, vault, settings,
+                self.model, vault, settings,
                 event_query=create_event_query_tool(store, user),
             )
             for user, vault in self.vaults.items()
