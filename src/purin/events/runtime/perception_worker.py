@@ -1,36 +1,26 @@
 """独立于主 Agent 调度队列的后台感知 Worker（按显著性积分桶唤醒）。"""
 
 import asyncio
-import logging
 from collections.abc import AsyncIterator, Mapping
 from functools import partial
 from typing import TYPE_CHECKING
-from zoneinfo import ZoneInfo
-
-from pydantic import ValidationError
 
 from purin.agent import AgentContext, Model, ModelEvent, ToolResultMessage
 from purin.agent.tools.event_query import create_event_query_tool
 from purin.events.core.salience import evaluate_bucket
 from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import prepare_background_tools
-from purin.events.runtime.perception_agent import (
-    PerceptionAgentRunner,
-    PerceptionPublication,
-)
+from purin.events.runtime.perception_agent import PerceptionAgentRunner
 from purin.events.storage.repositories.agent_runs import AgentRun
 from purin.events.storage.repositories.perception_agent import IndexedActivity
 from purin.events.storage.sqlite import SQLiteStore
 from purin.logging import log_context
 from purin.memory import MemoryVault
-from purin.memory.security import MemoryContentError
 
 if TYPE_CHECKING:
     from purin.agent.core.activity import RoleActivity
     from purin.agent.tools.registry import BackgroundToolFactory
     from purin.config.models import PerceptionAgentSettings
-
-logger = logging.getLogger(__name__)
 
 
 class _PerceptionRunModel:
@@ -97,33 +87,6 @@ class PerceptionWorker:
     def wakeup(self, user_id: str | None = None) -> None:
         self._loop.wakeup(user_id)
 
-    async def _publish_pending(self, user: str, owner_id: str | None) -> None:
-        repository = self.store.perception_agent
-        pending = repository.pending_publication(user)
-        if pending is None:
-            return
-        run_id, document = pending
-        error = None
-        try:
-            publication = PerceptionPublication.model_validate_json(document)
-        except ValidationError:
-            # ValidationError includes the original input. Keep it out of logs and history.
-            error = "感知发布失败，待发布文档格式无效"
-        else:
-            today = self.store.now_utc().astimezone(ZoneInfo(self.timezone)).date()
-            try:
-                await publication.publish(
-                    self.vaults[user], today=today,
-                    is_current=partial(repository.publication_is_current, user, run_id, owner_id),
-                )
-            except MemoryContentError as exc:
-                error = f"感知发布失败，{exc}"
-        # Only deterministic document errors are terminal. I/O and lease errors
-        # leave the publication pending for retry without rerunning the model.
-        repository.finish_publication(user, run_id, owner_id, error=error)
-        if error is not None:
-            logger.warning("%s", error, extra={"user_id": user, "run_id": run_id})
-
     async def process_user(
         self, user: str, *, force: bool = False, owner_id: str | None = None,
     ) -> tuple[bool, float]:
@@ -132,7 +95,9 @@ class PerceptionWorker:
             return False, 0.0
         async with self._locks[user]:
             repository = self.store.perception_agent
-            await self._publish_pending(user, owner_id)
+            pending = repository.pending_publication(user)
+            if pending is not None:
+                repository.finish_publication(user, pending[0], owner_id)
             state = await repository.refresh_bucket(
                 user,
                 owner_id=owner_id,
@@ -202,10 +167,8 @@ class PerceptionWorker:
                                 record_message=run.append,
                                 record_input=run.append,
                                 activity=self.activity,
-                                stage_publication=run.stage_perception_publication,
                                 validate_run=run.require_owner,
                             )
-                    await self._publish_pending(user, owner_id)
                     worked = True
                 else:
                     repository.acknowledge(user, through_seq, owner_id=owner_id)

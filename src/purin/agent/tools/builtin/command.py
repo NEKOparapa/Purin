@@ -27,6 +27,13 @@ class ExecInput(BaseModel):
     timeout: float | None = Field(
         default=None, gt=0, allow_inf_nan=False, description="Override timeout in seconds"
     )
+    background: bool = Field(
+        default=False,
+        description=(
+            "Start detached in the background and return immediately with PID instead of "
+            "terminating on exit; redirect output to a log file inside command if needed"
+        ),
+    )
 
 
 class _OutputTail:
@@ -285,6 +292,104 @@ async def _run(
     return ToolResult(f"{heading}\n{output.text()}", timed_out or process.returncode != 0)
 
 
+async def _run_background(
+    argv: tuple[str, ...], cwd: Path, command: str, launch_timeout: float = 30.0
+) -> ToolResult:
+    executable = argv[0]
+    name = Path(executable).stem.lower()
+    options: dict[str, Any] = {}
+    if sys.platform == "win32":
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    else:
+        options["start_new_session"] = True
+    if name in ("pwsh", "powershell"):
+        child_script = "$ProgressPreference = 'SilentlyContinue'\n" + command
+        child_encoded = base64.b64encode(child_script.encode("utf-16-le")).decode("ascii")
+        escaped_exe = executable.replace("'", "''")
+        escaped_cwd = str(cwd).replace("'", "''")
+        launcher = (
+            "$ProgressPreference = 'SilentlyContinue'; "
+            "$ErrorActionPreference = 'Stop'; "
+            f"$p = Start-Process -FilePath '{escaped_exe}' "
+            "-ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', "
+            f"'-OutputFormat', 'Text', '-EncodedCommand', '{child_encoded}') "
+            f"-WorkingDirectory '{escaped_cwd}' -WindowStyle Hidden -PassThru; "
+            "Write-Output $p.Id"
+        )
+        encoded = base64.b64encode(launcher.encode("utf-16-le")).decode("ascii")
+        launch_argv = (
+            executable,
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-OutputFormat",
+            "Text",
+            "-EncodedCommand",
+            encoded,
+        )
+        stdin_data = b""
+    else:
+        flags = ("--noprofile", "--norc") if name == "bash" else ()
+        launcher = (
+            "__purin_command=''; "
+            "while IFS= read -r __purin_line; do "
+            '__purin_command="$__purin_command$__purin_line\n"; '
+            'done; ( eval "$__purin_command" ) </dev/null >/dev/null 2>&1 & echo $!'
+        )
+        launch_argv = (executable, *flags, "-c", launcher)
+        stdin_data = command.encode("utf-8") + b"\n"
+
+    output = _OutputTail(4096, 64)
+    process = await asyncio.create_subprocess_exec(
+        *launch_argv,
+        cwd=cwd,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        **options,
+    )
+    reader = asyncio.create_task(_collect(process, output))
+    timed_out = False
+    try:
+        async with asyncio.timeout(launch_timeout):
+            assert process.stdin is not None
+            if stdin_data:
+                process.stdin.write(stdin_data)
+                await process.stdin.drain()
+            process.stdin.close()
+            while process.returncode is None:
+                if reader.done():
+                    reader.result()
+                await asyncio.sleep(0.02)
+    except TimeoutError:
+        timed_out = True
+        if process.returncode is None:
+            process.kill()
+    finally:
+        if process.stdin is not None:
+            process.stdin.close()
+        try:
+            await asyncio.wait_for(asyncio.shield(reader), _PIPE_DRAIN_SECONDS)
+        except TimeoutError:
+            _close_output_pipe(process)
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        except BaseException:
+            _close_output_pipe(process)
+            raise
+        finally:
+            await process.wait()
+
+    if timed_out:
+        return ToolResult("Failed to start background process: launcher timed out.", True)
+    raw_out = bytes(output.data).decode("utf-8", errors="replace").strip()
+    if process.returncode != 0 or not raw_out.isdigit():
+        return ToolResult(
+            f"Exit code: {process.returncode}\n{raw_out or '(no output)'}", True
+        )
+    return ToolResult(f"Exit code: 0\nStarted background process (PID {raw_out}).", False)
+
+
 def create_exec_tool(
     cwd: str | Path,
     *,
@@ -316,6 +421,8 @@ def create_exec_tool(
     async def execute(params: ExecInput, context: ToolContext) -> ToolResult:
         if not params.command.strip():
             raise ValueError("command must not be blank")
+        if params.background:
+            return await _run_background(argv, directory, params.command)
         return await _run(
             argv,
             directory,
@@ -330,7 +437,8 @@ def create_exec_tool(
         f"Default timeout: {timeout:g} seconds. Combined stdout/stderr keeps only the last "
         f"{max_output_lines} lines / {max_output_bytes} bytes. "
         "Nonzero exit and timeout are errors. "
-        "Processes in the command's group/job are terminated when the call ends. "
+        "Processes in the command's group/job are terminated when the call ends unless "
+        "background=true (which spawns a detached background process and returns its PID). "
         "Use read/write/edit for files.",
         ExecInput,
         execute,

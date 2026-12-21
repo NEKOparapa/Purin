@@ -238,7 +238,7 @@ def create_schedule_tools(
         raise ValueError("支援日程作用域不匹配")
 
     def perform[T](fn: Callable[[], T], *, write: bool = False) -> T:
-        return cast(T, support.view(fn, write)) if support else fn()
+        return cast(T, support.transaction(fn, write)) if support else fn()
 
     if device_only and notifier is None:
         raise ValueError("设备提醒需要设备绑定")
@@ -359,9 +359,7 @@ def create_schedule_tools(
                 ),
                 write=True,
             )
-            return result(
-                "create", item=entry_data(item), schedule_id=item.id, staged=bool(support)
-            )
+            return result("create", item=entry_data(item), schedule_id=item.id, staged=False)
         except (LookupError, ValueError, OverflowError) as exc:
             return ToolResult(str(exc), is_error=True)
 
@@ -404,7 +402,7 @@ def create_schedule_tools(
 
             item = perform(apply, write=True)
             return result(
-                "delete" if args.delete else "update", item=entry_data(item), staged=bool(support)
+                "delete" if args.delete else "update", item=entry_data(item), staged=False
             )
         except LookupError:
             return ToolResult("本会话中找不到这项安排。", is_error=True)
@@ -421,7 +419,7 @@ def create_schedule_tools(
         description = "仅创建设备提醒，action 使用 notify_device，不能唤醒主 Agent。"
     elif notifier is None:
         write_type = AgentScheduleWriteRequest
-        description = work_desc + ("整轮成功后生效，不能直接通知用户。" if support else "")
+        description = work_desc + ("写入即时生效，不能直接通知设备。" if support else "")
     else:
         write_type = ScheduleWriteRequest
         description = (

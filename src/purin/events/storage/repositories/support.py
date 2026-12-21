@@ -266,11 +266,3 @@ class SupportStore:
         self.db.execute(
             "UPDATE support_state SET policy_epoch=policy_epoch+1 WHERE user_id=?", (u,)
         )
-
-    def stage_markdown(self, u: str, path: str, content: str, expected: str | None) -> None:
-        self.db.execute(
-            "INSERT INTO support_publications(user_id,path,generation,content,hash) "
-            "VALUES(?,?,1,?,?) ON CONFLICT(user_id,path) DO UPDATE SET generation=generation+1,"
-            "content=excluded.content,hash=excluded.hash,error=NULL",
-            (u, path, content, expected),
-        )

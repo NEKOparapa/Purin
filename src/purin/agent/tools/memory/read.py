@@ -9,11 +9,15 @@ from purin.agent import Tool, ToolContext, ToolResult
 from .parameters import MemoryReadInput
 
 if TYPE_CHECKING:
+    from purin.memory.security import MemoryActor
     from purin.memory.vault import MemoryVault
 
 
-def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput) -> object:
-    if arg.path.strip("/").split("/")[0].casefold() == "support":
+def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput, *, include_support: bool) -> object:
+    if not include_support and (
+        arg.path.strip("/").split("/")[0].casefold() == "support"
+        or (arg.action == "search" and arg.scope == "support")
+    ):
         raise PermissionError("Private support memory")
     if arg.action == "search":
         assert arg.query is not None
@@ -22,6 +26,7 @@ def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput) -> object:
             scope=arg.scope,
             regex=arg.regex,
             include_archived=arg.include_archived,
+            include_support=include_support,
             max_results=arg.max_results,
             context_lines=arg.context_lines,
         )
@@ -30,7 +35,7 @@ def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput) -> object:
         return [
             row
             for row in vault.list_files(path, recursive=arg.recursive, max_depth=arg.max_depth)
-            if str(row["path"]).split("/")[0].casefold() != "support"
+            if include_support or str(row["path"]).split("/")[0].casefold() != "support"
         ]
     try:
         directory = vault.resolve(arg.path, directory=True)
@@ -46,11 +51,17 @@ def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput) -> object:
     )
 
 
-def create_memory_read_tool(vault: "MemoryVault") -> Tool[MemoryReadInput]:
+def create_memory_read_tool(
+    vault: "MemoryVault", *, actor: "MemoryActor" = "main_agent"
+) -> Tool[MemoryReadInput]:
+    include_support = actor in {"support_agent", "human_api"}
+
     async def read(arguments: MemoryReadInput, context: ToolContext) -> ToolResult:
         del context
         try:
-            result = await asyncio.to_thread(_read_or_list, vault, arguments)
+            result = await asyncio.to_thread(
+                _read_or_list, vault, arguments, include_support=include_support
+            )
             return ToolResult(json.dumps(result, ensure_ascii=False))
         except (OSError, ValueError) as exc:
             return ToolResult(f"{type(exc).__name__}: {exc}", is_error=True)

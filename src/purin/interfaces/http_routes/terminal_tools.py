@@ -123,6 +123,7 @@ async def tool_result(request: web.Request) -> web.Response:
             truncated=data.truncated,
             on_main_notification=interface.gateway.wakeup,
         )
+        interface.gateway.wakeup("tool_receipt", binding.user_id)
     except LookupError:
         raise HTTPError(404, "not_found") from None
     except RemoteCallConflict:

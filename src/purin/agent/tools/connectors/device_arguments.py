@@ -25,6 +25,13 @@ class _Args(BaseModel):
 
 class _Command(_Args):
     command: str = Field(min_length=1, description="本机命令，最多 8192 UTF-8 字节")
+    background: bool = Field(
+        default=False,
+        description=(
+            "设为 true 时在后台脱离运行并立即返回 PID"
+            "（适合下载等长耗时任务，请将输出重定向到日志文件以便后续检查）"
+        ),
+    )
 
     @field_validator("command")
     @classmethod

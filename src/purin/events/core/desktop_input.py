@@ -15,7 +15,15 @@ _MAX_LENGTH = 500
 _MASKS = re.compile("|".join(map(re.escape, (_SECRET, _TOKEN, _CARD, _CODE))))
 _SPACE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\ud800-\udfff]+")
 _FLAGS = re.ASCII | re.IGNORECASE
-_STANDALONE_CODE = re.compile(r"\d{4,8}|\d{3}[\s-]\d{3}|\d(?:[\s-]\d){3,7}", re.ASCII)
+_STANDALONE_CODE = re.compile(
+    r"\d{4,8}|\d{3}[\s-]\d{3}|\d(?:[\s-]\d){3,7}|(?=[A-Za-z0-9]{4,8}\Z)(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4,8}",
+    re.ASCII,
+)
+_OTP_HINT = re.compile(
+    r"(?:验证码|校验码|动态码|短信码|安全码|图形码|动态口令|verification\s*code|verify\s*code"
+    r"|security\s*code|auth(?:entication)?\s*code|one[- ]?time|\botp\b|\b2fa\b|\bmfa\b|\btotp\b)",
+    re.IGNORECASE,
+)
 _KEYS = re.compile(
     r"(?i:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$))"
     r"|\b(?:sk-(?:proj-|ant-|live-|test-|svcacct-)?[\w-]{16,}"
@@ -79,13 +87,20 @@ def _bank_card(match: re.Match[str]) -> str:
     return candidate
 
 
-def redact_input_text(text: str) -> str:
+def redact_input_text(text: str, *, otp_hint: bool = False) -> str:
     """Apply the desktop input masks without removing a fragment on length or dwell."""
-    return _redact(_SPACE.sub(" ", text).strip())
+    return _redact(_SPACE.sub(" ", text).strip(), otp_hint=otp_hint)
 
 
-def _redact(text: str) -> str:
-    if _STANDALONE_CODE.fullmatch(text):
+def _replace_entropy(match: re.Match[str]) -> str:
+    prefix = match.string[max(0, match.start() - 9) : match.start()].casefold()
+    if prefix.endswith(("urn:btih:", "urn:btmh:")):
+        return match[0]
+    return _TOKEN
+
+
+def _redact(text: str, *, otp_hint: bool = False) -> str:
+    if otp_hint and _STANDALONE_CODE.fullmatch(text):
         return _CODE
     text = _KEYS.sub(_SECRET, _JWT.sub(_TOKEN, text))
     text = re.sub(r"(https?://[^/\s:@]+:)[^/\s@]+@", r"\g<1>" + _SECRET + "@", text, flags=_FLAGS)
@@ -127,7 +142,7 @@ def _redact(text: str) -> str:
         text,
         flags=_FLAGS,
     )
-    return _ENTROPY.sub(_TOKEN, text)
+    return _ENTROPY.sub(_replace_entropy, text)
 
 
 def filter_input(row: dict[str, JsonValue]) -> tuple[str, InputAction]:
@@ -145,7 +160,8 @@ def filter_input(row: dict[str, JsonValue]) -> tuple[str, InputAction]:
     normalized = _SPACE.sub(" ", trimmed).strip()
     if not normalized:
         return "", "empty"
-    protected = _redact(normalized)
+    hint_context = f"{row.get('hint') or ''} {row.get('window_title') or ''}"
+    protected = _redact(normalized, otp_hint=_OTP_HINT.search(hint_context) is not None)
     if protected != normalized:
         return protected, "redacted"
     return normalized, "normalized" if normalized != raw else "kept"

@@ -29,7 +29,9 @@ class MemoryReadInput(_Arguments):
         max_length=200,
         description="Required when action='search'.",
     )
-    scope: Literal["all", "agent-character", "about-user", "blackboard", "note", "log"] = "all"
+    scope: Literal[
+        "all", "agent-character", "about-user", "blackboard", "support", "note", "log"
+    ] = "all"
     regex: bool = False
     include_archived: bool = True
     max_results: int = Field(default=20, ge=1, le=50)

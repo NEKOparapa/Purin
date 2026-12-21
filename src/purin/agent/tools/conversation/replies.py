@@ -109,8 +109,6 @@ def user_message_tool(
             return context.error("当前运行不能发起提问")
         if not context.run_id:
             return context.error("提问需要已登记的 Agent 运行")
-        if store.schedules.support_only(context.run_id):
-            return context.error("仅由支援日程唤醒时不能发起异步提问")
         assert args.title is not None and args.question is not None
         try:
             item = store.questions.create(

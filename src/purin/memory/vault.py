@@ -175,6 +175,7 @@ class MemorySearcher(Protocol):
         scope: str,
         regex: bool,
         include_archived: bool,
+        include_support: bool = False,
         max_results: int,
         context_lines: int,
     ) -> list[dict[str, object]]: ...
@@ -189,6 +190,7 @@ class TextMemorySearcher:
         scope: str,
         regex: bool,
         include_archived: bool,
+        include_support: bool = False,
         max_results: int,
         context_lines: int,
     ) -> list[dict[str, object]]:
@@ -211,7 +213,11 @@ class TextMemorySearcher:
                 if item["is_dir"]:
                     continue
                 path = str(item["path"])
-                if scope == "all" and path.split("/")[0].casefold() == "support":
+                if (
+                    not include_support
+                    and scope == "all"
+                    and path.split("/")[0].casefold() == "support"
+                ):
                     continue
                 try:
                     text = vault.read_text(path)
@@ -572,6 +578,7 @@ class MemoryVault:
         scope: str = "all",
         regex: bool = False,
         include_archived: bool = True,
+        include_support: bool = False,
         max_results: int = 20,
         context_lines: int = 2,
     ) -> list[dict[str, object]]:
@@ -582,6 +589,7 @@ class MemoryVault:
                 scope=scope,
                 regex=regex,
                 include_archived=include_archived,
+                include_support=include_support,
                 max_results=max_results,
                 context_lines=context_lines,
             )
@@ -730,6 +738,14 @@ class MemoryVault:
                 after = content
             if action not in {"delete", "rename"}:
                 if (
+                    actor == "perception_agent"
+                    and path == SHARED_BLACKBOARD_PATH
+                    and "<!-- updated_at:" not in after
+                ):
+                    from purin.events.runtime.perception_agent import format_blackboard_document
+
+                    after = format_blackboard_document(after, now=now, max_chars=4000)
+                elif (
                     actor in {"memory_agent", "main_agent", "perception_agent", "support_agent"}
                     and channel not in {"daily_behavior", "support"}
                 ):
@@ -864,7 +880,7 @@ class MemoryVault:
         )
 
     def initialize_support_plan(self) -> None:
-        """Keep one editable plan. Retire old projections without losing local edits."""
+        """Ensure support/plan.md exists while preserving other files inside support/."""
         with self._thread_lock:
             target = self.resolve(SUPPORT_PLAN_PATH)
             if not target.exists():
@@ -873,14 +889,6 @@ class MemoryVault:
                     self._changed(SUPPORT_PLAN_PATH)
                 except FileExistsError:
                     pass
-            trash = self.root / ".trash"
-            if _is_link(trash):
-                raise ValueError("Trash must not be a symlink or junction")
-            for path in ("support/focus.md", "support/strategy.md", "support/history"):
-                legacy = self.resolve(path)
-                if legacy.exists():
-                    legacy.rename(trash / f"{uuid4().hex}__{path.replace('/', '__')}")
-                    self._changed(path)
 
     def retire_generated_activity(self) -> None:
         """Retire the program-generated profile when upgrading an existing vault."""

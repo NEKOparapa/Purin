@@ -38,8 +38,8 @@ def redact(text: str) -> str:
     )
 
 
-def support_document(path: str) -> bool:
-    return path == SUPPORT_PLAN_PATH or (path.startswith("note/") and path.endswith(".md"))
+def _parts(path: str) -> list[str]:
+    return [segment.casefold() for segment in path.strip("/").split("/") if segment]
 
 
 def check_write_permission(
@@ -50,15 +50,28 @@ def check_write_permission(
     action: str,
     allow_character_write: bool,
 ) -> None:
-    del allow_character_write
+    del action
+    parts = _parts(path)
+    area = parts[0] if parts else ""
     if actor == "support_agent":
-        if channel != "support" or action not in {"save", "create"} or not support_document(path):
-            raise PermissionError("支援 Agent 只能写入 support/plan.md 和 note/ 下的 Markdown 笔记")
+        if area != "support":
+            raise PermissionError("支援 Agent 只能写入 support/ 目录")
         return
-    if path.split("/")[0].casefold() == "support" and actor != "human_api":
+    if area == "support" and actor != "human_api":
         raise PermissionError("Private support memory")
     if actor not in {"main_agent", "memory_agent", "perception_agent", "human_api"}:
         raise PermissionError("Unknown memory actor")
+    if actor == "perception_agent":
+        if area != "blackboard" and parts[:2] != ["note", "daily"]:
+            raise PermissionError("感知 Agent 只能写入 blackboard/ 和 note/daily/ 目录")
+        return
+    if (
+        actor in {"memory_agent", "main_agent"}
+        and area == "agent-character"
+        and channel != "maintenance"
+        and not allow_character_write
+    ):
+        raise PermissionError("当前运行未授权修改 agent-character/ 目录")
 
 
 class MemoryContentError(ValueError):

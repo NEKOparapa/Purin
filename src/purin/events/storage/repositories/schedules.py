@@ -557,15 +557,7 @@ class ScheduleStore:
             return True
         if name in {"user_message", "device_notify"}:
             return self.allow_contact(run)
-        return name in {
-            "user_inbox_read",
-            "event_query",
-            "end_session",
-            "time_query",
-            "schedule_read",
-            "calendar_query",
-            "device_statuses",
-        }
+        return True
 
     def allow_contact(self, run: str, *, reserve: bool = False) -> bool:
         if not self.support_only(run):

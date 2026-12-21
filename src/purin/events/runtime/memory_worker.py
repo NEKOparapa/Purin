@@ -15,7 +15,7 @@ from purin.events.records.preprocess import aggregate, preprocess
 from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import prepare_background_tools
 from purin.events.runtime.memory_agent import MemoryAgentRunner
-from purin.events.runtime.memory_diaries import DiaryReview, apply_diary_marks, collect_diaries
+from purin.events.runtime.memory_diaries import list_pending_diaries
 from purin.events.storage.profiles import ProfileInput, ProfileStatus
 from purin.events.storage.repositories.memory import MemorySchedule
 from purin.events.storage.repositories.records import RecordItem
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from purin.config.models import MemorySettings
 
 logger = logging.getLogger(__name__)
+_DIALOGUE_SETTLE_SECONDS = 90.0
 
 
 def _pages(text: str, limit: int) -> tuple[str, ...]:
@@ -76,23 +77,29 @@ class MemoryWorker:
         self._loop.wakeup(user_id)
 
     async def _run(
-        self, user: str, channel: str, text: str, now: datetime, *, batch_key: str,
-        room: str | None = None, owner_id: str | None,
-        diaries: DiaryReview | None = None, start_progress: Callable[[], None] | None = None,
+        self,
+        user: str,
+        channel: str,
+        text: str,
+        now: datetime,
+        *,
+        batch_key: str,
+        room: str | None = None,
+        owner_id: str | None,
+        allow_character_write: bool = False,
+        start_progress: Callable[[], None] | None = None,
         commit_progress: Callable[[], None] | None = None,
     ) -> None:
-        if diaries is not None:
-            commit_progress = partial(
-                self.store.memory.stage_diaries, user, batch_key, diaries.manifest,
-            )
         with self.store.agent_runs.track(
-            user, "memory", channel, batch_key=batch_key, owner_id=owner_id,
+            user,
+            "memory",
+            channel,
+            batch_key=batch_key,
+            owner_id=owner_id,
             start_progress=start_progress,
             commit_progress=commit_progress,
         ) as run, log_context(user_id=user, conversation_id=room):
             tools, receipts = prepare_background_tools(run, user, room, self.tool_factory)
-            if diaries is not None and diaries.pages:
-                tools = (*tools, diaries.tool())
             run.append(UserMessage(text, origin="整理资料"))
             receipt_messages = tuple(
                 UserMessage(f"【新到的记忆工具回执】\n{value}", origin="工具回执")
@@ -101,15 +108,17 @@ class MemoryWorker:
             for message in receipt_messages:
                 run.append(message)
             await self._agents[user].run(
-                channel, text, today=now.astimezone(self.zone).date(),
-                run_id=run.tool_run_id, tools=tools, tool_receipts=receipt_messages,
+                channel,
+                text,
+                today=now.astimezone(self.zone).date(),
+                run_id=run.tool_run_id,
+                tools=tools,
+                tool_receipts=receipt_messages,
+                allow_character_write=allow_character_write,
                 record_message=run.append,
                 activity=self.activity,
                 validate_run=run.require_owner,
-                validate_before_commit=diaries.require_read if diaries else None,
             )
-            if diaries is not None:
-                diaries.require_read()
 
     def _record_pieces(self, item: RecordItem, owner_id: str | None) -> tuple[str, ...] | None:
         header = json.dumps({
@@ -248,8 +257,14 @@ class MemoryWorker:
             consume = partial(self.store.memory.consume_dialogue, user, state.cursor, through)
             try:
                 await self._run(
-                    user, "conversation", text, state.now, room=room,
-                    batch_key=f"{state.cursor}:{batch_number}", owner_id=owner_id,
+                    user,
+                    "conversation",
+                    text,
+                    state.now,
+                    room=room,
+                    batch_key=f"{state.cursor}:{batch_number}",
+                    owner_id=owner_id,
+                    allow_character_write=True,
                     start_progress=consume if batch_number == 0 else None,
                 )
             except Exception:
@@ -260,14 +275,39 @@ class MemoryWorker:
         await self.vaults[user].snapshot("后台主会话记忆整理")
         return True
 
-    async def _finish_diaries(self, user: str, owner_id: str | None) -> None:
-        def check_owner() -> None:
-            if owner_id is not None:
-                self.store.sessions._require_scheduler(owner_id)
+    def _dialogue_wait(
+        self, user: str, state: ProfileStatus, now: datetime, plan_due: bool
+    ) -> float:
+        if state.latest_seq <= state.cursor:
+            return float("inf")
+        if plan_due:
+            return 0.0
+        active_chat = self.store._connection.execute(
+            "SELECT 1 FROM dispatch_jobs WHERE user_id=? AND layer='conversation' "
+            "AND status IN ('queued','running') LIMIT 1",
+            (user,),
+        ).fetchone()
+        if active_chat is not None:
+            return min(5.0, self.settings.poll_interval)
+        row = self.store._connection.execute(
+            "SELECT MAX(coalesce("
+            "  json_extract(e.data,'$.received_at'),"
+            "  json_extract(e.data,'$.occurred_at')"
+            ")) FROM dialogue_entries d "
+            "JOIN conversation_events e ON e.event_id=d.event_id "
+            "WHERE d.user_id=? AND d.seq>?",
+            (user, state.cursor),
+        ).fetchone()
+        stamp = row[0] if row else None
+        if not isinstance(stamp, str):
+            return 0.0
+        elapsed = (now - datetime.fromisoformat(stamp)).total_seconds()
+        if elapsed >= _DIALOGUE_SETTLE_SECONDS:
+            return 0.0
+        return _DIALOGUE_SETTLE_SECONDS - max(0.0, elapsed)
 
-        for key, manifest in self.store.memory.diary_finalizations(user):
-            await apply_diary_marks(self.vaults[user], manifest, check_owner)
-            await self.vaults[user].snapshot("定时记忆整理")
+    def _clear_legacy_diaries(self, user: str, owner_id: str | None) -> None:
+        for key, _ in self.store.memory.diary_finalizations(user):
             self.store.memory.finish_diaries(user, key, owner_id)
 
     async def process_user(self, user: str, *, owner_id: str | None = None) -> bool:
@@ -275,28 +315,31 @@ class MemoryWorker:
 
     async def _next_check(self, user: str, owner_id: str | None) -> float:
         async with self._locks[user]:
-            await self._finish_diaries(user, owner_id)
+            self._clear_legacy_diaries(user, owner_id)
             plan = self.store.memory.schedule(user)
             now = self.store.now_utc()
             remaining = (plan.next_run_at - now).total_seconds()
             pending, pinned = self.store.records.pending_work(user)
-            if remaining > 0 and not pending:
-                return min(remaining, self.settings.poll_interval)
+            state = self.store.memory.profile_status(user)
+            dialogue_wait = self._dialogue_wait(user, state, now, remaining <= 0)
+            if remaining > 0 and not pending and dialogue_wait > 0:
+                return min(remaining, dialogue_wait, self.settings.poll_interval)
             scheduled = plan if remaining <= 0 else None
+            ready_dialogue = state if dialogue_wait <= 0 else None
             finished_at: datetime | None = None
 
             async def process() -> float:
                 nonlocal finished_at
                 try:
-                    return await self._process_work(user, now, owner_id, pending, pinned, scheduled)
+                    return await self._process_work(
+                        user, now, owner_id, pending, pinned, ready_dialogue, scheduled
+                    )
                 finally:
                     finished_at = self.store.now_utc()
 
             work = asyncio.create_task(process())
             try:
                 while not work.done():
-                    # The due plan that started this work stays pending until maintenance
-                    # succeeds. Skip other occurrences while busy, including an edited plan.
                     timeout = self.settings.poll_interval
                     if plan != scheduled:
                         remaining = (plan.next_run_at - self.store.now_utc()).total_seconds()
@@ -315,36 +358,48 @@ class MemoryWorker:
                 await asyncio.gather(work, return_exceptions=True)
 
     async def _process_work(
-        self, user: str, now: datetime, owner_id: str | None,
-        pending: tuple[RecordItem, ...], pinned: bool, plan: MemorySchedule | None,
+        self,
+        user: str,
+        now: datetime,
+        owner_id: str | None,
+        pending: tuple[RecordItem, ...],
+        pinned: bool,
+        ready_dialogue: ProfileStatus | None,
+        plan: MemorySchedule | None,
     ) -> float:
         worked = await self._records(user, now, owner_id, pending, pinned) if pending else False
-        if plan is None:
-            return 0
-        state = self.store.memory.profile_status(user)
-        if not worked and state.latest_seq > state.cursor:
-            worked = await self._dialogue(user, state, owner_id)
-            if not worked:
+        if (
+            not worked
+            and ready_dialogue is not None
+            and ready_dialogue.latest_seq > ready_dialogue.cursor
+        ):
+            worked = await self._dialogue(user, ready_dialogue, owner_id)
+            if not worked and plan is None:
                 return self.settings.poll_interval
-        if worked:
+        if worked or plan is None:
             return 0
         key = plan.next_run_at.isoformat()
         if not self.store.agent_runs.memory_attempted(user, "maintenance", key):
-            diaries = await asyncio.to_thread(
-                collect_diaries, self.vaults[user], now.astimezone(self.zone).date(),
-                self.keep_active_daily_days, self.settings.max_batch_chars,
+            evidence = await asyncio.to_thread(
+                list_pending_diaries,
+                self.vaults[user],
+                now.astimezone(self.zone).date(),
+                self.keep_active_daily_days,
             )
             try:
                 await self._run(
-                    user, "maintenance", diaries.evidence, now, batch_key=key,
-                    owner_id=owner_id, diaries=diaries,
+                    user,
+                    "maintenance",
+                    evidence,
+                    now,
+                    batch_key=key,
+                    owner_id=owner_id,
                 )
+                await self.vaults[user].snapshot("定时记忆整理")
             except Exception:
-                # A recorded attempt consumes this occurrence, including when it failed.
                 if not self.store.agent_runs.memory_attempted(user, "maintenance", key):
                     raise
         self.store.memory.finish_schedule(user, plan, owner_id)
-        await self._finish_diaries(user, owner_id)
         return 0
 
     async def run(self, owner_id: str) -> None:

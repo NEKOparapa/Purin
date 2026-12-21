@@ -171,8 +171,6 @@ class DeviceNotifier:
                 return {"id": prior_id, "status": "sent", **info}
 
         self.check_targets(args)
-        if args.attachments and store.schedules.support_only(run):
-            raise ValueError("仅由支援日程唤醒时不能主动发送附件")
         files = await self.snapshots(args)
         # Device bindings can change while a local file is being read.
         self.check_targets(args)

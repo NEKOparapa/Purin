@@ -39,7 +39,7 @@ def create_memory_tools(
     allow_character_write: bool | Callable[[], bool] = False,
 ) -> tuple[Tool[Any], ...]:
     return (
-        create_memory_read_tool(vault),
+        create_memory_read_tool(vault, actor=actor),
         create_memory_write_tool(
             vault, actor=actor, channel=channel, allow_character_write=allow_character_write
         ),

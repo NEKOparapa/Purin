@@ -11,12 +11,15 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from purin.agent import Tool, ToolContext, ToolResult
+from purin.events.core.activity import timeline_line
+from purin.events.core.desktop import WINDOW_SPAN_STATE_KEY
+from purin.events.core.perception_rules import filter_perception, is_purin_activity
 from purin.events.storage.codec import encode_json
 from purin.events.storage.event_query import LAYERS, Layer, entries
 from purin.events.storage.repositories.perception_agent import IndexedActivity
-from purin.events.storage.repositories.support import instant
+from purin.events.storage.repositories.support import SupportStore, instant
 from purin.events.storage.sqlite import SQLiteStore
-from purin.memory.security import contains_secret
+from purin.memory.security import contains_secret, redact
 
 if TYPE_CHECKING:
     from purin.agent.tools.support import SupportSession
@@ -54,6 +57,40 @@ def _excerpt(text: str, offset: int) -> str:
     return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
 
 
+def _support_projection(r: SupportStore, activity: IndexedActivity) -> str:
+    if not r.cfg.allow_perception:
+        return ""
+    item = activity.item
+    if item.valid_until is not None and item.valid_until.timestamp() <= r.now():
+        return ""
+    content = item.content if isinstance(item.content, dict) else {}
+    state_key = content.get("state_key")
+    value = content.get("value")
+    if is_purin_activity(state_key, value):
+        return ""
+    if state_key == "mobile.location":
+        if not r.cfg.allow_location or not isinstance(value, dict):
+            return ""
+        kind = value.get("kind")
+        if kind == "arrival":
+            return "到达"
+        if kind == "departure":
+            return "离开"
+        return ""
+    if state_key == WINDOW_SPAN_STATE_KEY and isinstance(value, dict):
+        without_inputs = {
+            k: v for k, v in value.items() if k not in {"input_segments", "input_segments_omitted"}
+        }
+        stripped = item.model_copy(update={"content": {**content, "value": without_inputs}})
+        filtered = filter_perception(
+            stripped,
+            threshold=activity.dwell_threshold,
+            deduct_short=activity.deduct_short,
+        )
+        return redact(timeline_line(filtered, zone=r.zone)) if filtered is not None else ""
+    return redact(activity.line)
+
+
 def create_event_query_tool(
     store: SQLiteStore,
     user: str,
@@ -70,11 +107,7 @@ def create_event_query_tool(
         return (t if t.tzinfo else t.replace(tzinfo=r.zone)).timestamp()
 
     def project(activity: IndexedActivity) -> str:
-        from purin.events.runtime.support_perception import support_activity_text
-
-        return support_activity_text(
-            r, activity.item, activity.seq, activity.dwell_threshold, activity.deduct_short
-        )
+        return _support_projection(r, activity)
 
     async def execute(args: EventQuery, ctx: ToolContext) -> ToolResult:
         if support and (support.u != user or support.r is not r):
@@ -171,24 +204,6 @@ def create_event_query_tool(
                 result["next_cursor"] = args.cursor + args.limit
             if support:
                 support.check_current()
-                if (
-                    args.layer == "all"
-                    and not (args.start or args.end or args.ref or args.cursor)
-                    and r.cfg.allow_perception
-                ):
-                    from purin.events.runtime.support_perception import (
-                        recent_perception,
-                        search_perception,
-                    )
-
-                    if not args.query:
-                        result["recent_topics"] = recent_perception(r, user, now - 7 * 86400)[
-                            : args.limit
-                        ]
-                    elif not result["perception"]:
-                        hints = search_perception(r, user, now - 7 * 86400, args.query, args.limit)
-                        if hints:
-                            result["recent_topics"] = hints
         except (ValueError, LookupError, OSError, OverflowError):
             return ctx.error("查询失败，请检查记录是否可读及会话授权是否有效。")
         data = encode_json(result)

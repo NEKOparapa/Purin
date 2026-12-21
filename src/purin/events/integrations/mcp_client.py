@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -45,11 +46,26 @@ class McpToolInfo:
     input_schema: dict[str, Any]
 
 
+def _is_loopback_host(hostname: str) -> bool:
+    host = hostname.strip().rstrip(".").casefold()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def validate_mcp_endpoint(endpoint: str) -> str:
     value = endpoint.strip()
     parsed = urlparse(value)
-    if parsed.scheme != "https" or not parsed.hostname:
-        raise ValueError("远程 MCP 地址只支持 https:// 开头的 Streamable HTTP URL")
+    if not parsed.hostname or (
+        parsed.scheme != "https"
+        and not (parsed.scheme == "http" and _is_loopback_host(parsed.hostname))
+    ):
+        raise ValueError(
+            "MCP 地址仅支持 https:// 远程地址或 http://localhost / 127.0.0.1 本机地址"
+        )
     if parsed.username or parsed.password or parsed.fragment:
         raise ValueError("远程 MCP 地址不能包含嵌入凭据或片段标识")
     return value

@@ -174,8 +174,15 @@ class RunScheduler:
         elif source in ("record", "memory_schedule"):
             if self.memory_worker is not None and user_id is not None:
                 self.memory_worker.wakeup(user_id)
+        elif source == "tool_receipt":
+            if self.support_worker is not None:
+                self.support_worker.wakeup(user_id)
+            if self.memory_worker is not None and user_id is not None:
+                self.memory_worker.wakeup(user_id)
         elif source in ("conversation", "notification"):
             self.wakeup()
+            if source == "conversation" and self.memory_worker is not None and user_id is not None:
+                self.memory_worker.wakeup(user_id)
 
     def _check_loop(self) -> asyncio.AbstractEventLoop:
         loop = asyncio.get_running_loop()

@@ -15,7 +15,7 @@ from purin.events.storage.sqlite import SQLiteStore
 
 logger = logging.getLogger(__name__)
 
-type WakeSource = Layer | Literal["memory_schedule"]
+type WakeSource = Layer | Literal["memory_schedule", "tool_receipt"]
 
 
 class EventGateway:

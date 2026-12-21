@@ -9,6 +9,11 @@ from purin.agent.tools import BackgroundSubagentManager
 from purin.agent.tools.calendar.calendar_query import calendar_tool
 from purin.agent.tools.calendar.holidays import HolidayCalendar
 from purin.agent.tools.calendar.time_query import time_tool
+from purin.agent.tools.connectors import (
+    ConnectorScope,
+    DeviceConnectorCalls,
+    connector_access_tools,
+)
 from purin.agent.tools.memory import create_memory_tools
 from purin.agent.tools.registry import create_background_tools, create_conversation_tools
 from purin.agent.tools.web import create_web_tools
@@ -50,12 +55,34 @@ class ToolFactory:
             background_tools=background.tools,
         )
 
-    def support(self, user: str, conversation: str) -> tuple[Tool[Any], ...]:
+    def support(
+        self,
+        user: str,
+        conversation: str,
+        *,
+        devices: DeviceService | None = None,
+    ) -> tuple[Tool[Any], ...]:
         store = self._scheduler.store
         if user not in store.support.users or store.get_conversation_user(conversation) != user:
             raise ValueError("Invalid support scope")
+        connector_tools: tuple[Tool[Any], ...] = ()
+        if devices is not None:
+            calls = DeviceConnectorCalls(
+                store,
+                conversation,
+                lambda: tuple(b for b in devices.bindings.current() if b.device_type != "maixcam"),
+                devices.bindings.capabilities,
+                lambda: None,
+            )
+            connector_tools = connector_access_tools(
+                store,
+                ConnectorScope(user, conversation),
+                devices.connectors,
+                calls,
+            )
         return (
             time_tool(store.now_utc, ZoneInfo(self._timezone)),
+            *connector_tools,
             *(self._support_web_tools if store.support.cfg.allow_web else ()),
         )
 
