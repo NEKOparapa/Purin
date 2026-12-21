@@ -6,18 +6,29 @@
   <nav id="memory-directory" class="memory-directory" aria-labelledby="memory-directory-title"
        hx-boost="true" hx-target="#memory-content" hx-swap="outerHTML show:none" hx-sync="#memory-content:replace">
     <h2 id="memory-directory-title">文件目录</h2>
-    {% for area, files in areas.items() %}
-    <details class="memory-folder" data-area="{{ area }}"{% if path.startswith(area ~ '/') %} open{% endif %}>
-      <summary>{{ icon(area) }}<span>{{ area_labels[area] }}</span></summary>
-      {% if files %}
+    {% macro entries(folder, parent) %}
       <ul>
-        {% for file in files %}
+        {% for file in folder.files %}
         <li><a href="/admin/memory?path={{ file.path | urlencode }}" title="{{ file.path }}"
                {% if path == file.path %}aria-current="page"{% endif %}>
           {{ icon("file") }}<span>{{ file.display_title }}</span>
         </a></li>
         {% endfor %}
+        {% for name, child in folder.folders.items() %}
+        {% set subpath = parent ~ '/' ~ name %}
+        <li><details class="memory-folder" data-area="{{ subpath }}"{% if path.startswith(subpath ~ '/') %} open{% endif %}>
+          <summary>{{ icon("folder") }}<span>{{ name }}</span></summary>
+          {{ entries(child, subpath) }}
+        </details></li>
+        {% endfor %}
       </ul>
+    {% endmacro %}
+    {% for area, folder in areas.items() %}
+    <details class="memory-folder" data-area="{{ area }}"{% if path.startswith(area ~ '/') %} open{% endif %}>
+      <summary>{{ icon(area) }}<span>{{ area_labels[area] }}</span></summary>
+      <p class="memory-owner">{{ area_owners[area] }}</p>
+      {% if folder.files or folder.folders %}
+      {{ entries(folder, area) }}
       {% else %}<p class="folder-empty">暂无文件</p>{% endif %}
     </details>
     {% endfor %}

@@ -29,19 +29,27 @@ from purin.agent.tools.event_query import create_event_query_tool
 from purin.agent.tools.support import SupportSession
 from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import record_agent_messages
+from purin.events.runtime.perception_agent import parse_blackboard_text
 from purin.events.storage.repositories.support import SupportStore, instant
 from purin.events.storage.sqlite import SQLiteStore
 from purin.logging import log_context
 from purin.memory.frontmatter import split_frontmatter
-from purin.memory.security import SHARED_BLACKBOARD_PATH, SUPPORT_PLAN_PATH, contains_secret, redact
+from purin.memory.security import (
+    CURRENT_PATH,
+    SUPPORT_EXPERIENCE_PATH,
+    SUPPORT_PLAN_PATH,
+    contains_secret,
+    redact,
+)
 from purin.memory.vault import MemoryVault
 
 SUPPORT_SYSTEM_PROMPT = """你是 Purin 的后台支援 Agent，负责主动发现用户潜在需求、
 围绕长期兴趣与委托自主觅食外部信息，并利用可用工具推进获取、执行与交付闭环。
-共享黑板和 support/plan.md 已给出全文，直接使用，不要重复读取。你在 support/ 目录下拥有完整的
-memory_read、memory_write、memory_edit（含新建、局部修改、rename、delete）权限，可自由维护
-support/plan.md 及多份工作文档（如觅食线索、候选筛选单、异步任务/下载进度追踪单）；同时可通过
-memory_read 只读查阅 about-user/ 与 note/（含专题偏好笔记、去重清单及 note/daily/ 日常记录）。
+你可用 memory_read 查阅本账号全部记忆。support/ 是你的支援工作区，仅在其中使用 memory_write、
+memory_edit 新建、编辑、移动和删除文件。自主组织子目录、候选清单和任务进度。
+support/plan.md 保留当前目标与下一步，support/experience.md 总结经验证的方法、失败原因和适用
+条件。两份文件随本次输入提供，保持精炼，细节另存。其他工作区及日志只读，不通过其他工具修改。
+按需查阅 perception/ 日常记录、about-user/ 用户档案与 note/ 长期记忆。工作经验不等于用户偏好。
 自主发现可先结合记忆概览与 event_query 核对近期聊天、获准感知、通知和导入记录。窗口和时长只说明
 前台显示，不能证明人在场、正在操作、清醒或入睡；未搜到或读取失败只能如实记为未核实。
 外部觅食与本机执行：
@@ -53,6 +61,7 @@ memory_read 只读查阅 about-user/ 与 note/（含专题偏好笔记、去重�
   background=true 后台脱离启动并将状态输出重定向到文件；随后在 support/ 下记录任务句柄/目标路径，
   并用 schedule_write（recipient="support"）设定后续复查时间跟进验收。设备调用产生的异步回执可在
   唤醒资料中查看，或通过 Mcp 调用 purin:receipts 的 get_call_result 查询。
+  启动成功仅代表进程已启动。必须检查最终状态和产物后才可报告交付完成。
 交付与协同：
 - 用 user_inbox_write 静默投递成果或精选推荐到「为你」（已有同题事项用 user_inbox_edit 更新进度或
   补充本地落盘路径，避免重复投递）。内容按需详略得当：普通速览简明给出结论、匹配依据与关键链接/路径；
@@ -67,11 +76,12 @@ memory_read 只读查阅 about-user/ 与 note/（含专题偏好笔记、去重�
 
 SUPPORT_STARTUP_SECTIONS = (
     ("support-memory", "## 二、用户画像", "about-user/profile.md"),
-    ("support-notes", "## 三、记忆概览", "note/ 中所有笔记的标题、摘要和路径"),
+    ("support-notes", "## 三、记忆概览", "note/ 中活跃笔记的标题、摘要和路径"),
     ("support-wake", "## 四、本次唤醒", "当前时间和唤醒原因"),
-    ("support-blackboard", "## 五、共享黑板", SHARED_BLACKBOARD_PATH),
+    ("support-blackboard", "## 五、当前动态", CURRENT_PATH),
     ("support-plan", "## 六、支援计划", SUPPORT_PLAN_PATH),
-    ("support-inbox", "## 七、最近事项", "当前会话「为你」里的资料和跟进"),
+    ("support-experience", "## 七、工作经验", SUPPORT_EXPERIENCE_PATH),
+    ("support-inbox", "## 八、最近事项", "当前会话「为你」里的资料和跟进"),
 )
 
 
@@ -210,6 +220,7 @@ class _StartupMemory:
     notes: str
     board: str
     plan: str
+    experience: str
 
 
 class SupportWorker:
@@ -340,22 +351,25 @@ class SupportWorker:
     def _memory(self, user: str, today: date) -> _StartupMemory:
         vault = self.vaults[user]
         notes = []
-        for path, meta in vault.note_metadata(include_archived=True):
-            status = ""
-            if path.startswith("note/archive/") or meta.status == "archived":
-                status = " · 已归档"
-            elif meta.expired(today):
-                status = " · 已过期"
+        for path, meta in vault.note_metadata():
+            if meta.expired(today):
+                continue
             summary = f" · {_one_line(meta.summary)}" if meta.summary else ""
-            notes.append(f"- {_one_line(meta.title)} · {path} · {meta.updated_at}{status}{summary}")
-        try:
-            plan = vault.read_text(SUPPORT_PLAN_PATH)
-        except FileNotFoundError:
-            plan = ""
+            notes.append(f"- {_one_line(meta.title)} · {path} · {meta.updated_at}{summary}")
+
+        def document(path: str) -> str:
+            try:
+                return vault.read_text(path)
+            except FileNotFoundError:
+                return ""
+
+        plan = document(SUPPORT_PLAN_PATH)
+        experience = document(SUPPORT_EXPERIENCE_PATH)
         extra_files = [
             f"- `{item['path']}`（{item['bytes']} B，更新于 {str(item['updated_at'])[:16]}）"
             for item in vault.list_files("support", max_depth=5)
-            if not item["is_dir"] and item["path"] != SUPPORT_PLAN_PATH
+            if not item["is_dir"]
+            and item["path"] not in {SUPPORT_PLAN_PATH, SUPPORT_EXPERIENCE_PATH}
         ]
         if extra_files:
             plan = (
@@ -363,8 +377,11 @@ class SupportWorker:
                 + "【support/ 目录其他文件（可用 memory_read 读取、memory_edit/write 维护）】\n"
                 + "\n".join(extra_files)
             )
-        board, _ = vault.read_blackboard()
-        return _StartupMemory(self.profile(user), "\n".join(notes), board, plan)
+        board = (
+            parse_blackboard_text(vault.read_blackboard()[0]).body
+            if self.settings.allow_perception else ""
+        )
+        return _StartupMemory(self.profile(user), "\n".join(notes), board, plan, experience)
 
     def _recent_items(self, user: str, room: str) -> str:
         if not room:
@@ -416,6 +433,7 @@ class SupportWorker:
             "\n".join(wake),
             memory.board,
             memory.plan,
+            memory.experience,
             self._recent_items(user, room),
         )
         body = "\n\n".join(

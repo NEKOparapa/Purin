@@ -6,10 +6,11 @@ from typing import Literal
 type MemoryActor = Literal[
     "main_agent", "memory_agent", "perception_agent", "human_api", "support_agent"
 ]
-AREAS = ("agent-character", "about-user", "blackboard", "support", "note", "log")
+AREAS = ("agent-character", "about-user", "perception", "support", "note", "log")
 SNAPSHOT_AREAS = ("agent-character", "about-user", "note", "log")
-SHARED_BLACKBOARD_PATH = "blackboard/shared.md"
+CURRENT_PATH = "perception/current.md"
 SUPPORT_PLAN_PATH = "support/plan.md"
+SUPPORT_EXPERIENCE_PATH = "support/experience.md"
 MAX_FILE_BYTES = 128 * 1024
 MAX_BLACKBOARD_BYTES = 8 * 1024
 
@@ -38,10 +39,6 @@ def redact(text: str) -> str:
     )
 
 
-def _parts(path: str) -> list[str]:
-    return [segment.casefold() for segment in path.strip("/").split("/") if segment]
-
-
 def check_write_permission(
     path: str,
     *,
@@ -50,28 +47,22 @@ def check_write_permission(
     action: str,
     allow_character_write: bool,
 ) -> None:
-    del action
-    parts = _parts(path)
-    area = parts[0] if parts else ""
-    if actor == "support_agent":
-        if area != "support":
-            raise PermissionError("支援 Agent 只能写入 support/ 目录")
+    """One owner per top-level area, including both ends of a rename."""
+    area, _, name = path.partition("/")
+    if not name or area not in AREAS or area == "log":
+        raise PermissionError("只能修改所属工作区中的记忆文件，审计日志由系统维护")
+    if actor == "human_api":
         return
-    if area == "support" and actor != "human_api":
-        raise PermissionError("Private support memory")
-    if actor not in {"main_agent", "memory_agent", "perception_agent", "human_api"}:
-        raise PermissionError("Unknown memory actor")
-    if actor == "perception_agent":
-        if area != "blackboard" and parts[:2] != ["note", "daily"]:
-            raise PermissionError("感知 Agent 只能写入 blackboard/ 和 note/daily/ 目录")
+    if actor == "perception_agent" and area == "perception":
         return
-    if (
-        actor in {"memory_agent", "main_agent"}
-        and area == "agent-character"
-        and channel != "maintenance"
-        and not allow_character_write
-    ):
-        raise PermissionError("当前运行未授权修改 agent-character/ 目录")
+    if actor == "support_agent" and area == "support":
+        return
+    if actor == "memory_agent":
+        if area in {"about-user", "note"}:
+            return
+        if area == "agent-character" and channel == "conversation" and allow_character_write:
+            return
+    raise PermissionError(f"{actor} 无权在 {area}/ 执行 {action}")
 
 
 class MemoryContentError(ValueError):

@@ -21,7 +21,7 @@ interface GraphProps {
 
 const baseNodes = [
   { id: 'prompt', title: '系统提示词', icon: FileText },
-  { id: 'blackboard', title: '共享黑板', icon: ClipboardList },
+  { id: 'blackboard', title: '当前动态', icon: ClipboardList },
   { id: 'runtime', title: 'Agent', icon: null },
   { id: 'model', title: '模型', icon: Cpu },
   { id: 'tools', title: '工具', icon: Wrench },

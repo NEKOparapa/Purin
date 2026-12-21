@@ -17,7 +17,7 @@ interface Props {
 }
 
 const labels = {
-  prompt: '查看提示词', tools: '查看工具', runtime: '查看近期活动', model: '查看模型', blackboard: '预览共享黑板',
+  prompt: '查看提示词', tools: '查看工具', runtime: '查看近期活动', model: '查看模型', blackboard: '预览当前动态',
 }
 
 function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
@@ -50,10 +50,10 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
         },
         {
           id: 'context', title: '组装上下文', icon: Layers3,
-          label: blackboard ? '历史 · 记忆 · 黑板' : hasVault ? '历史与长期记忆' : '历史与当前输入',
+          label: blackboard ? '历史 · 记忆 · 动态' : hasVault ? '历史与长期记忆' : '历史与当前输入',
           detail: '恢复当前会话的历史与待处理输入。' +
-            (hasVault ? '按预算加载角色、用户画像和笔记索引。' : '当前预览没有可用的记忆目录。') +
-            (blackboard ? '共享黑板作为临时背景附在末尾。' : ''), action: inspect('prompt'),
+            (hasVault ? '按预算加载角色、用户档案和笔记索引，按需只读查阅全部工作区。' : '当前预览没有可用的记忆目录。') +
+            (blackboard ? '当前动态作为临时背景附在末尾。' : ''), action: inspect('prompt'),
         },
         {
           id: 'main', title: agent.name, label: '理解与决策', icon: MessagesSquare,
@@ -97,25 +97,25 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
         },
         {
           id: 'perception', title: agent.name, label: '归纳当前活动', icon: Radio,
-          detail: '每次从新会话开始，结合前一次的共享黑板、今日活动记录和本批观察，分别更新即时背景和每日纪要。', action: inspect('prompt'),
+          detail: '感知 Agent 可查阅全部记忆，仅写入 perception/。结合本批观察维护当前动态与日常记录，自行组织子目录。', action: inspect('prompt'),
         },
         {
-          id: 'board', title: '共享黑板', label: '当前处境与进展', icon: ClipboardList,
-          detail: 'blackboard/shared.md 保留近期任务、进展和未收尾的线索。新进展会替换已经过时的过程。', action: vault,
+          id: 'board', title: '当前动态', label: '当前处境与进展', icon: ClipboardList,
+          detail: 'perception/current.md 保留近期任务、进展和未收尾的线索。新进展会替换已经过时的过程。', action: vault,
         },
         {
           id: 'main', title: '主 Agent', label: '读取即时背景', icon: MessagesSquare,
-          detail: '感知 Agent 已启用且账号有记忆目录时，主会话将最新黑板作为临时背景使用，不把整份黑板写入聊天历史。', action: visit('main'),
+          detail: '感知 Agent 已启用且账号有记忆目录时，主会话将当前动态作为临时背景使用，内容不写入聊天历史。', action: visit('main'),
         },
       ],
       branch: [
         {
-          id: 'daily', title: '每日活动记录', label: '合并或追加纪要', icon: CalendarClock,
-          detail: 'note/daily/ 按本地日期保存活动概览和分时段纪要。连续主题可以合并，活动主线改变时另起一条。', action: vault,
+          id: 'daily', title: '日常记录', label: '感知工作区', icon: CalendarClock,
+          detail: '感知 Agent 在 perception/ 下按日期记录观察，自行归类和归档。记忆 Agent 只读复盘，不移动原文。', action: vault,
         },
         {
           id: 'memory', title: '记忆 Agent', label: memory ? '定时复盘' : '未启用', icon: BookOpen, inactive: !memory,
-          detail: '记忆 Agent 按计划复盘日记，将稳定规律和项目变化提炼到长期记忆。', action: visit('memory'),
+          detail: '记忆 Agent 只读复盘记录，把核实的规律与项目变化提炼到长期记忆。', action: visit('memory'),
         },
       ],
     }
@@ -133,11 +133,11 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
         },
         {
           id: 'memory', title: agent.name, label: '核对来源与时间', icon: BookOpen,
-          detail: '先查阅已有记忆，再结合资料的时间与来源，提炼稳定偏好和项目进展。重复内容可以合并，过期笔记可以归档。', action: inspect('prompt'),
+          detail: '可阅读全部记忆。只读复盘日常记录与支援经验，结合时间和来源提炼长期规律。角色设定需用户明确授权才能修改。', action: inspect('prompt'),
         },
         {
           id: 'vault', title: '长期记忆', label: '用户画像 · 笔记', icon: FolderOpen,
-          detail: '稳定偏好写入 about-user/，人物、项目和历史细节保存在 note/。文件更新时，程序同步维护笔记索引。', action: vault,
+          detail: '记忆 Agent 维护 about-user/ 用户档案和 note/ 长期记忆，自主组织子目录。笔记通过状态标记归档。', action: vault,
         },
         {
           id: 'main', title: '主 Agent', label: '按预算加载', icon: MessagesSquare,
@@ -147,13 +147,13 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
       peers: [
         {
           id: 'review', title: '定时复盘', icon: CalendarClock, direction: 'in',
-          detail: '定时维护会检查已有日记、过期主题和重复笔记。' +
+          detail: '完整读完日记且本轮复盘成功后，系统记录进度。新增或补写的记录会再次进入复盘。' +
             (perception ? '感知 Agent 整理的每日活动记录可作为复盘依据。' : '当前感知 Agent 未启用。'),
           action: visit('perception'),
         },
         {
           id: 'lookup', title: '记忆工具', icon: Wrench, direction: 'both',
-          detail: '主 Agent 按需查找和读取记忆文件。记忆 Agent 负责整理和更新长期记忆。', action: visit('main'),
+          detail: '主 Agent 只读查阅各工作区。感知与支援 Agent 分别维护自己的工作区，记忆 Agent 整理长期记忆。', action: visit('main'),
         },
       ],
       loops: [{

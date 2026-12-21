@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from purin.agent import Tool, ToolContext, ToolResult
@@ -13,12 +14,7 @@ if TYPE_CHECKING:
     from purin.memory.vault import MemoryVault
 
 
-def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput, *, include_support: bool) -> object:
-    if not include_support and (
-        arg.path.strip("/").split("/")[0].casefold() == "support"
-        or (arg.action == "search" and arg.scope == "support")
-    ):
-        raise PermissionError("Private support memory")
+def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput) -> object:
     if arg.action == "search":
         assert arg.query is not None
         return vault.search(
@@ -26,17 +22,12 @@ def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput, *, include_support
             scope=arg.scope,
             regex=arg.regex,
             include_archived=arg.include_archived,
-            include_support=include_support,
             max_results=arg.max_results,
             context_lines=arg.context_lines,
         )
     if arg.action == "list" or arg.path in ("", ".", "/"):
         path = "" if arg.path in ("", ".", "/") else arg.path
-        return [
-            row
-            for row in vault.list_files(path, recursive=arg.recursive, max_depth=arg.max_depth)
-            if include_support or str(row["path"]).split("/")[0].casefold() != "support"
-        ]
+        return vault.list_files(path, recursive=arg.recursive, max_depth=arg.max_depth)
     try:
         directory = vault.resolve(arg.path, directory=True)
     except ValueError:
@@ -52,16 +43,20 @@ def _read_or_list(vault: "MemoryVault", arg: MemoryReadInput, *, include_support
 
 
 def create_memory_read_tool(
-    vault: "MemoryVault", *, actor: "MemoryActor" = "main_agent"
+    vault: "MemoryVault", *, actor: "MemoryActor" = "main_agent",
+    review_check: Callable[[str, str], bool] | None = None,
 ) -> Tool[MemoryReadInput]:
-    include_support = actor in {"support_agent", "human_api"}
+    # All roles share read access. Only mutations depend on the actor.
 
     async def read(arguments: MemoryReadInput, context: ToolContext) -> ToolResult:
         del context
         try:
-            result = await asyncio.to_thread(
-                _read_or_list, vault, arguments, include_support=include_support
-            )
+            result = await asyncio.to_thread(_read_or_list, vault, arguments)
+            if (
+                review_check is not None and isinstance(result, dict)
+                and "content_hash" in result and result["path"].startswith("perception/")
+            ):
+                result["reviewed"] = review_check(result["path"], result["content_hash"])
             return ToolResult(json.dumps(result, ensure_ascii=False))
         except (OSError, ValueError) as exc:
             return ToolResult(f"{type(exc).__name__}: {exc}", is_error=True)

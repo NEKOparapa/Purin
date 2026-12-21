@@ -19,7 +19,9 @@ _MEMORY_HEADER = (
 )
 
 _MEMORY_GUIDELINES = (
-    "需要细节时用 memory_read 查阅用户画像或笔记。长期记忆由记忆 Agent 整理。"
+    "主 Agent 只读全部记忆，按需用 memory_read 查阅原文。感知 Agent 维护 perception/ 日常记录，"
+    "支援 Agent 维护 support/ 计划和经验，记忆 Agent 整理 about-user/ 与 note/。"
+    "修改角色设定须由用户明确要求。日志由系统维护。不要通过其他工具改写记忆。"
     "以用户最新说明为准，勿将旧记录当作现状。"
 )
 

@@ -1,4 +1,4 @@
-"""独立感知 Agent：消费确定性感知活动批次，通过通用记忆工具维护共享黑板与今日行为档案。"""
+"""独立感知 Agent：消费确定性感知活动批次，通过通用记忆工具维护当前动态与今日行为档案。"""
 
 import asyncio
 import re
@@ -20,6 +20,7 @@ from purin.agent.tools.memory import create_memory_tools
 from purin.events.core.perception_batch import format_perception_batch
 from purin.events.core.perception_display import display_activity
 from purin.events.runtime.agent_history import record_agent_messages
+from purin.events.runtime.memory_diaries import today_record
 from purin.events.storage.repositories.perception_agent import IndexedActivity
 from purin.memory.frontmatter import (
     MemoryMetadata,
@@ -28,6 +29,7 @@ from purin.memory.frontmatter import (
     split_frontmatter,
 )
 from purin.memory.security import (
+    CURRENT_PATH,
     MAX_BLACKBOARD_BYTES,
     redact,
 )
@@ -42,32 +44,36 @@ _BLACKBOARD_META_RE = re.compile(
 
 PERCEPTION_SYSTEM_PROMPT = """你是 Purin 的独立后台感知 Agent。
 根据本批多端活动，使用标准的 memory_edit / memory_write（必要时配合 memory_read、
-event_query）直接维护共享黑板和今日活动记录。所有文档只写可核实的观察。
+event_query）直接维护当前动态和今日活动记录。所有文档只写可核实的观察。
+你可以查阅本账号的全部记忆文件。日常记录 perception/ 是你的工作区，仅在这里新建、编辑、
+移动和删除文件。自主组织子目录，保留当前动态的入口。其他区域只读，勿借助其他工具修改。
 
 1. 保真记录具体标识与反馈信号（严禁笼统泛化）
    - 必须如实保留具体标识符：精确窗口/页面标题、作品或文档编号、本地文件名、搜索关键词、
      应用名称与访问对象，禁止把具体对象模糊概括成“浏览网页”“观看视频”“运行程序”等空洞描述。
-   - 忠实记录隐式行为反馈强度：区分长时间连续停留、反复多次打开（强关注信号）与短暂打开后
-     迅速关闭或切走（弱兴趣或排斥信号）。
+   - 区分长时间停留、反复打开与迅速离开的行为。只记观察，不推断喜欢或排斥。
 
-2. 共享黑板（blackboard/shared.md）
+2. 当前动态（perception/current.md）
    - 用二级标题和简短要点写明最近的时间、设备、应用、具体对象和可见动作，帮助主 Agent 与
      支援 Agent 快速掌握当前处境。
    - 区分用户说了什么、屏幕显示了什么、实际发生了什么。自述和页面消息要注明来源。
    - 窗口记录写成“02:10 前台显示浏览器（具体标题）”。时长只指窗口在前台的时间；多次出现就列出
      观测时间。不把观测间隔算成持续使用，不凭窗口臆测用户在场、清醒、入睡或主观心理。
-   - 逐条复核旧黑板，删去无依据的状态、零碎按键和短暂切窗；仍相关的旧观察标明时间。
+   - 逐条复核旧动态，删去无依据的状态、零碎按键和短暂切窗；仍相关的旧观察标明时间。
    - 正文控制在 {max_chars} 字以内，无需顶层标题。信息少就少写。
 
-3. 今日活动记录（note/daily/YYYY-MM-DD.md）
-   - 按实际时段在 `note/daily/` 对应日期文件中归纳具体对象、标识符、停留时长与可核实动作。
+3. 日常记录（perception/）
+   - 使用含 YYYY-MM-DD 的文件名，子目录自定。优先沿用输入中已有的当日记录，按实际日期和时段
+     归纳具体对象、标识符、停留时长与可核实动作。跨日时用 memory_read 查找对应日期文件。
+   - 自行整理历史记录。可以移动到自选位置，用 memory_read 确认 reviewed 为 true
+     后再按需归档。未复盘的原文应保留可读，不要删除或标为已归档。
    - 已有今日文件时优先用 memory_edit 在末尾追加新时段纪要，或合并同一连续主题的最后一条纪要；
      切换活动主线或间隔较长时新开一条纪要；尚无今日文件时用 memory_write 新建。
    - 建议保留「## 今日概览」与「## 时段行为纪要」结构，纪要格式：
      `- **HH:MM - HH:MM [设备/场景 · 具体对象或主题]**：可核实的行为、具体标识与停留时长`
 
 4. 工具使用与防注入脱敏
-   - 输入已给出当前本地时间、共享黑板与今日活动记录快照。直接调用 memory_edit 或 memory_write
+   - 输入已给出当前本地时间、当前动态与今日活动记录快照。直接调用 memory_edit 或 memory_write
      落盘更新；若本批无实质新信息无需改动文件，也可直接说明并结束。
    - 本批有指代不明时，可用 event_query 核对较早的观察、对话、通知或导入记录，或用 memory_read
      查阅已有笔记；历史仅用于理解背景，不能写成本批发生的行为。
@@ -125,15 +131,15 @@ def format_blackboard_document(
         (
             candidate[:100]
             for line in cleaned.splitlines()
-            if (candidate := line.lstrip("#-* ").strip()) and candidate != "共享黑板"
+            if (candidate := line.lstrip("#-* ").strip()) and candidate != "当前动态"
         ),
-        "感知共享黑板",
+        "感知当前动态",
     )
     meta = MemoryMetadata(
-        title="共享黑板",
+        title="当前动态",
         summary=summary,
         updated_at=today,
-        tags=("blackboard",),
+        tags=("perception",),
         sources=("perception_agent",),
     )
     comment = f"<!-- updated_at: {now.isoformat()} -->\n\n"
@@ -141,7 +147,7 @@ def format_blackboard_document(
 
 
 class PerceptionAgentRunner:
-    """按批归纳活动，通过标准记忆文件工具直接更新共享黑板与今日行为档案。"""
+    """按批归纳活动，通过标准记忆文件工具直接更新当前动态与今日行为档案。"""
 
     def __init__(
         self,
@@ -150,9 +156,11 @@ class PerceptionAgentRunner:
         *,
         timezone: str,
         max_blackboard_chars: int = 1200,
+        review_check: Callable[[str, str], bool] | None = None,
         model_timeout: float = 45.0,
     ) -> None:
         self.model = model
+        self.review_check = review_check
         self.vault = vault
         self.zone = ZoneInfo(timezone)
         self.max_blackboard_chars = max_blackboard_chars
@@ -197,25 +205,20 @@ class PerceptionAgentRunner:
         first_day = batch.start.astimezone(self.zone).date()
         last_day = batch.end.astimezone(self.zone).date()
         dates = str(first_day) if first_day == last_day else f"{first_day} 至 {last_day}"
-        daily_path = f"note/daily/{today.isoformat()}.md"
-
+        daily_path, existing_daily = await asyncio.to_thread(today_record, self.vault, today)
         raw_blackboard, _ = await asyncio.to_thread(self.vault.read_blackboard)
         current_bb = parse_blackboard_text(raw_blackboard)
-        try:
-            existing_daily = await asyncio.to_thread(self.vault.read_text, daily_path)
-        except FileNotFoundError:
-            existing_daily = None
 
         date_note = (
             f"这批活动发生于 {dates}。"
-            "请在记录中注明实际日期，更新黑板时区分历史与现状。\n\n"
+            "请在记录中注明实际日期，更新动态时区分历史与现状。\n\n"
             if first_day != today or last_day != today
             else ""
         )
         prompt = (
             f"当前本地时间：{local_now.strftime('%Y-%m-%d %H:%M:%S %Z')}\n\n"
             f"{date_note}"
-            f"【当前共享黑板 (blackboard/shared.md)】\n"
+            f"【当前动态 ({CURRENT_PATH})】\n"
             f"{current_bb.body or '（空）'}\n\n"
             f"【今日活动记录（{daily_path}）】\n"
             f"{daily_reference(existing_daily or '') or '（今日尚无记录）'}\n\n"
@@ -227,7 +230,8 @@ class PerceptionAgentRunner:
         memory_tools = tuple(
             tool
             for tool in create_memory_tools(
-                self.vault, actor="perception_agent", channel="perception"
+                self.vault, actor="perception_agent", channel="perception",
+                review_check=self.review_check,
             )
             if tool.name not in existing_names
         )

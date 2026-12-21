@@ -22,7 +22,7 @@ class MemoryReadInput(_Arguments):
     start_column: int = Field(default=1, ge=1, description="Continue a long line at next_column.")
     end_line: int | None = Field(default=None, ge=1)
     recursive: bool = True
-    max_depth: int = Field(default=3, ge=1, le=5)
+    max_depth: int = Field(default=5, ge=1, le=5)
     query: str | None = Field(
         default=None,
         min_length=1,
@@ -30,7 +30,7 @@ class MemoryReadInput(_Arguments):
         description="Required when action='search'.",
     )
     scope: Literal[
-        "all", "agent-character", "about-user", "blackboard", "support", "note", "log"
+        "all", "agent-character", "about-user", "perception", "support", "note", "log"
     ] = "all"
     regex: bool = False
     include_archived: bool = True
@@ -47,7 +47,7 @@ class MemoryReadInput(_Arguments):
 class MemoryWriteInput(_Arguments):
     path: str = Field(
         min_length=1,
-        description="Relative POSIX path inside the memory directory (e.g. note/topic.md).",
+        description="Relative POSIX file path in your assigned memory area.",
     )
     content: str | None = Field(
         default=None,
@@ -89,7 +89,7 @@ class MemoryTextEdit(_Arguments):
 class MemoryEditInput(_Arguments):
     path: str = Field(
         min_length=1,
-        description="Relative POSIX path inside the memory directory (e.g. note/topic.md).",
+        description="Relative POSIX file path in your assigned memory area.",
     )
     edits: list[MemoryTextEdit] = Field(
         min_length=1,

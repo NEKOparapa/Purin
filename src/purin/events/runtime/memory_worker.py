@@ -15,7 +15,7 @@ from purin.events.records.preprocess import aggregate, preprocess
 from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import prepare_background_tools
 from purin.events.runtime.memory_agent import MemoryAgentRunner
-from purin.events.runtime.memory_diaries import list_pending_diaries
+from purin.events.runtime.memory_diaries import list_pending_diaries, reviewed_versions
 from purin.events.storage.profiles import ProfileInput, ProfileStatus
 from purin.events.storage.repositories.memory import MemorySchedule
 from purin.events.storage.repositories.records import RecordItem
@@ -90,6 +90,14 @@ class MemoryWorker:
         start_progress: Callable[[], None] | None = None,
         commit_progress: Callable[[], None] | None = None,
     ) -> None:
+        versions: set[str] = set()
+
+        def finish() -> None:
+            if commit_progress is not None:
+                commit_progress()
+            if versions:
+                self.store.memory.record_review(user, versions)
+
         with self.store.agent_runs.track(
             user,
             "memory",
@@ -97,7 +105,7 @@ class MemoryWorker:
             batch_key=batch_key,
             owner_id=owner_id,
             start_progress=start_progress,
-            commit_progress=commit_progress,
+            commit_progress=finish if channel == "maintenance" else commit_progress,
         ) as run, log_context(user_id=user, conversation_id=room):
             tools, receipts = prepare_background_tools(run, user, room, self.tool_factory)
             run.append(UserMessage(text, origin="整理资料"))
@@ -107,7 +115,7 @@ class MemoryWorker:
             )
             for message in receipt_messages:
                 run.append(message)
-            await self._agents[user].run(
+            result = await self._agents[user].run(
                 channel,
                 text,
                 today=now.astimezone(self.zone).date(),
@@ -119,6 +127,8 @@ class MemoryWorker:
                 activity=self.activity,
                 validate_run=run.require_owner,
             )
+            if channel == "maintenance":
+                versions.update(reviewed_versions(result.messages))
 
     def _record_pieces(self, item: RecordItem, owner_id: str | None) -> tuple[str, ...] | None:
         header = json.dumps({
@@ -385,6 +395,7 @@ class MemoryWorker:
                 self.vaults[user],
                 now.astimezone(self.zone).date(),
                 self.keep_active_daily_days,
+                self.store.memory.reviewed_diaries(user),
             )
             try:
                 await self._run(

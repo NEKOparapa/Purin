@@ -299,7 +299,7 @@ class MemorySettings(_Settings):
 
 
 class PerceptionAgentSettings(_Settings):
-    """独立感知 Agent：按确定性积分桶维护共享黑板与今日行为档案。"""
+    """独立感知 Agent：按确定性积分桶维护当前动态与今日行为档案。"""
 
     enabled: bool = True
     poll_interval: PositiveNumber = 2

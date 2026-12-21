@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import stat
@@ -10,6 +11,7 @@ import threading
 from bisect import bisect_left
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from importlib.resources import files
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -24,10 +26,11 @@ from purin.memory.frontmatter import MemoryMetadata, parse_frontmatter
 from purin.memory.regex_search import RegexMatcher
 from purin.memory.security import (
     AREAS,
+    CURRENT_PATH,
     MAX_BLACKBOARD_BYTES,
     MAX_FILE_BYTES,
-    SHARED_BLACKBOARD_PATH,
     SNAPSHOT_AREAS,
+    SUPPORT_EXPERIENCE_PATH,
     SUPPORT_PLAN_PATH,
     MemoryActor,
     MemoryContentError,
@@ -175,7 +178,6 @@ class MemorySearcher(Protocol):
         scope: str,
         regex: bool,
         include_archived: bool,
-        include_support: bool = False,
         max_results: int,
         context_lines: int,
     ) -> list[dict[str, object]]: ...
@@ -190,7 +192,6 @@ class TextMemorySearcher:
         scope: str,
         regex: bool,
         include_archived: bool,
-        include_support: bool = False,
         max_results: int,
         context_lines: int,
     ) -> list[dict[str, object]]:
@@ -213,23 +214,13 @@ class TextMemorySearcher:
                 if item["is_dir"]:
                     continue
                 path = str(item["path"])
-                if (
-                    not include_support
-                    and scope == "all"
-                    and path.split("/")[0].casefold() == "support"
-                ):
-                    continue
                 try:
                     text = vault.read_text(path)
                 except (OSError, ValueError, UnicodeError):
                     continue
-                if not include_archived and path.startswith("note/"):
+                if not include_archived and not path.startswith("log/"):
                     metadata = vault.metadata(path, text)
-                    if (
-                        path.startswith("note/archive/")
-                        or metadata.status == "archived"
-                        or metadata.expired(today)
-                    ):
+                    if metadata.status == "archived" or metadata.expired(today):
                         continue
                 lines = text.splitlines()
                 remaining = _search_remaining(deadline)
@@ -278,6 +269,9 @@ class MemoryVault:
         self._key = os.path.normcase(str(self.root))
         self._notes: dict[str, tuple[FileStamp, MemoryMetadata]] = {}
         self._revision = 0
+        self._migrated = False
+        self.moved_files: dict[str, str] = {}
+        self._legacy_archived: dict[str, str] = {}
         with _thread_registry_lock:
             self._thread_lock = _thread_locks.setdefault(self._key, threading.RLock())
 
@@ -297,6 +291,93 @@ class MemoryVault:
                 if _is_link(directory):
                     raise ValueError("Memory areas must not be symlinks or junctions")
                 directory.mkdir(mode=0o700, exist_ok=True)
+            if not self._migrated:
+                self._migrate_workspaces()
+                self._migrated = True
+
+    def _migrate_workspaces(self) -> None:
+        """Move legacy records once. Persist progress before removing an old name."""
+        marker = self.root / ".workspaces-v1.json"
+        if _is_link(marker):
+            raise ValueError("Unsafe workspace migration marker")
+        if marker.exists():
+            saved = json.loads(marker.read_text(encoding="utf-8"))
+            self.moved_files = saved["moved"]
+            self._legacy_archived = saved["archived"]
+            if saved["complete"]:
+                return
+
+        def checkpoint(*, complete: bool) -> None:
+            state = {
+                "complete": complete,
+                "moved": self.moved_files,
+                "archived": self._legacy_archived,
+            }
+            _atomic_write(marker, json.dumps(state, ensure_ascii=False).encode())
+
+        # Plan every destination before the first rename. A restart enumerates only
+        # remaining sources, never trusting paths from a journal to move arbitrary files.
+        folders: list[Path] = []
+        moves: list[tuple[str, Path]] = []
+        reserved: set[Path] = set()
+        for prefix in ("blackboard", "note/daily", "note/archive/daily"):
+            root = self.resolve(prefix, directory=True)
+            if not root.is_dir():
+                continue
+            folders.append(root)
+            entries = sorted(self._walk(prefix, 5), key=lambda e: e[0] != "blackboard/shared.md")
+            for old, info in entries:
+                directory = stat.S_ISDIR(info.st_mode)
+                source = self.resolve(old, directory=directory)
+                if directory:
+                    folders.append(source)
+                    continue
+                name = (
+                    CURRENT_PATH if old == "blackboard/shared.md"
+                    else "perception/" + old.partition("/")[2]
+                )
+                dest = self.resolve(name)
+                parents = (p for p in dest.parents if p.is_relative_to(self.root))
+                if any(p.is_file() or p in reserved for p in parents):
+                    dest = self.resolve("perception/" + source.name)
+                original = dest
+                suffix = 1
+                while dest.exists() or dest in reserved:
+                    if os.name != "nt" and dest.is_file() and source.samefile(dest):
+                        break  # interrupted POSIX link/unlink
+                    suffix += 1
+                    dest = original.with_stem(f"{original.stem}.migrated-{suffix}")
+                new = dest.relative_to(self.root).as_posix()
+                self.moved_files[old] = new
+                if old.startswith("note/archive/"):
+                    self._legacy_archived[new] = str(info.st_mtime_ns)
+                reserved.add(dest)
+                moves.append((old, source))
+        if moves:
+            checkpoint(complete=False)
+        for old, source in moves:
+            new = self.moved_files[old]
+            dest = self.resolve(new)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                source.rename(dest)  # Windows rename never replaces an existing file.
+            else:
+                if not dest.exists():
+                    os.link(source, dest)
+                if not source.samefile(dest):
+                    raise FileExistsError(new)
+                source.unlink()
+            self._changed(old, new)
+        for folder in reversed(folders):
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+        # Older releases inferred archived status from the path. Preserve that status
+        # for those versions without rewriting hand-edited documents or reserving a name.
+        if self.resolve("note/archive", directory=True).is_dir():
+            for path, info in self._walk("note/archive", 5):
+                if stat.S_ISREG(info.st_mode):
+                    self._legacy_archived[path] = str(info.st_mtime_ns)
+        checkpoint(complete=True)
 
     def initialize_templates(self) -> None:
         """Seed empty areas once, including for vaults created before templates existed."""
@@ -382,19 +463,28 @@ class MemoryVault:
                 raise ValueError("Memory file contains binary content")
             return raw.decode("utf-8-sig")
 
-    def metadata(self, path: str, text: str | None = None) -> MemoryMetadata:
+    def metadata(
+        self, path: str, text: str | None = None, *, strict: bool = False
+    ) -> MemoryMetadata:
         target = self.resolve(path)
-        modified = datetime.fromtimestamp(target.stat().st_mtime, self.zone).date()
+        info = target.stat()
         content = self.read_text(path) if text is None else text
-        return self._parse_metadata(path, content, modified)
+        return self._parse_metadata(path, content, info, strict=strict)
 
-    @staticmethod
-    def _parse_metadata(path: str, content: str, modified: date) -> MemoryMetadata:
+    def _parse_metadata(
+        self, path: str, content: str, info: os.stat_result, *, strict: bool = False
+    ) -> MemoryMetadata:
+        modified = datetime.fromtimestamp(info.st_mtime, self.zone).date()
         try:
-            return parse_frontmatter(content, path=path, modified=modified)
+            meta = parse_frontmatter(content, path=path, modified=modified)
         except (ValueError, UnicodeError):
+            if strict:
+                raise
             # A hand-edited malformed header must not break the entire prompt or file browser.
-            return MemoryMetadata(PurePosixPath(path).stem, "[Frontmatter 格式无效]", modified)
+            meta = MemoryMetadata(PurePosixPath(path).stem, "[Frontmatter 格式无效]", modified)
+        if self._legacy_archived.get(path) == str(info.st_mtime_ns):
+            return replace(meta, status="archived")
+        return meta
 
     @property
     def revision(self) -> int:
@@ -453,8 +543,7 @@ class MemoryVault:
         cached = self._notes.get(path)
         if cached is not None and cached[0] == stamp:
             return cached[1]
-        modified = datetime.fromtimestamp(info.st_mtime, self.zone).date()
-        metadata = self._parse_metadata(path, self.read_text(path), modified)
+        metadata = self._parse_metadata(path, self.read_text(path), info)
         self._notes[path] = stamp, metadata
         return metadata
 
@@ -465,14 +554,14 @@ class MemoryVault:
                 del self._notes[removed]
         notes = []
         for path, info in files.items():
-            if not stat.S_ISREG(info.st_mode) or (
-                not include_archived and path.startswith("note/archive/")
-            ):
+            if not stat.S_ISREG(info.st_mode):
                 continue
             # Release the shared write lock between cold reads on large vaults.
             with self._thread_lock:
                 try:
-                    notes.append((path, self._note(path, info)))
+                    meta = self._note(path, info)
+                    if include_archived or meta.status != "archived":
+                        notes.append((path, meta))
                 except (OSError, ValueError):
                     continue
         return notes
@@ -515,7 +604,14 @@ class MemoryVault:
         start_column: int = 1,
         end_line: int | None = None,
     ) -> dict[str, object]:
-        return self.read_lines(path, self.read_text(path), start_line, end_line, start_column)
+        try:
+            text = self.read_text(path)
+        except FileNotFoundError:
+            if path not in self.moved_files:
+                raise
+            path = self.moved_files[path]
+            text = self.read_text(path)
+        return self.read_lines(path, text, start_line, end_line, start_column)
 
     @staticmethod
     def read_lines(
@@ -560,6 +656,10 @@ class MemoryVault:
             "path": path,
             "content": "".join(parts),
             "total_lines": len(lines),
+            "start_line": start_line,
+            "start_column": start_column,
+            "end_line": limit,
+            "content_hash": content_hash(text),
             "truncated": next_line is not None or truncated_line is not None,
             "next_line": next_line,
             "next_column": next_column,
@@ -578,7 +678,6 @@ class MemoryVault:
         scope: str = "all",
         regex: bool = False,
         include_archived: bool = True,
-        include_support: bool = False,
         max_results: int = 20,
         context_lines: int = 2,
     ) -> list[dict[str, object]]:
@@ -589,7 +688,6 @@ class MemoryVault:
                 scope=scope,
                 regex=regex,
                 include_archived=include_archived,
-                include_support=include_support,
                 max_results=max_results,
                 context_lines=context_lines,
             )
@@ -737,14 +835,19 @@ class MemoryVault:
             else:
                 after = content
             if action not in {"delete", "rename"}:
-                if (
-                    actor == "perception_agent"
-                    and path == SHARED_BLACKBOARD_PATH
-                    and "<!-- updated_at:" not in after
-                ):
+                if actor == "perception_agent" and path == CURRENT_PATH:
                     from purin.events.runtime.perception_agent import format_blackboard_document
 
-                    after = format_blackboard_document(after, now=now, max_chars=4000)
+                    if "<!-- updated_at:" in after:
+                        # Keep migrated metadata and custom fields when editing the body.
+                        after = _refresh_updated_at(after, now.date())
+                        after = re.sub(
+                            r"(?m)^<!-- updated_at: [^>\n]+ -->",
+                            f"<!-- updated_at: {now.isoformat()} -->",
+                            after, count=1,
+                        )
+                    else:
+                        after = format_blackboard_document(after, now=now, max_chars=4000)
                 elif (
                     actor in {"memory_agent", "main_agent", "perception_agent", "support_agent"}
                     and channel not in {"daily_behavior", "support"}
@@ -752,16 +855,11 @@ class MemoryVault:
                     after = _refresh_updated_at(after, now.date())
                 validate_content(after)
                 if (
-                    path == SHARED_BLACKBOARD_PATH
+                    path == CURRENT_PATH
                     and len(after.encode("utf-8")) > MAX_BLACKBOARD_BYTES
                 ):
-                    raise MemoryContentError("Shared blackboard exceeds the 8 KiB limit")
-            if (
-                actor == "perception_agent"
-                or (actor == "support_agent" and channel == "support")
-                or path.startswith("log/")
-                or (new_path is not None and new_path.startswith("log/"))
-            ):
+                    raise MemoryContentError("Current activity exceeds the 8 KiB limit")
+            if actor in {"perception_agent", "support_agent"}:
                 if destination is not None:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(target, destination)
@@ -852,13 +950,13 @@ class MemoryVault:
         return before[:offset] + content + before[offset:]
 
     def read_blackboard(self) -> tuple[str, datetime | None]:
-        """读取共享黑板 Markdown（blackboard/shared.md）及其最后修改时间。"""
+        """读取当前动态 Markdown（perception/current.md）及其最后修改时间。"""
         with self._thread_lock:
-            target = self.resolve(SHARED_BLACKBOARD_PATH)
+            target = self.resolve(CURRENT_PATH)
             if not target.is_file():
                 return "", None
             modified = datetime.fromtimestamp(target.stat().st_mtime, self.zone)
-            return self.read_text(SHARED_BLACKBOARD_PATH), modified
+            return self.read_text(CURRENT_PATH), modified
 
     async def write_perception_markdown(
         self,
@@ -880,15 +978,19 @@ class MemoryVault:
         )
 
     def initialize_support_plan(self) -> None:
-        """Ensure support/plan.md exists while preserving other files inside support/."""
+        """Seed both support documents without replacing existing work."""
         with self._thread_lock:
-            target = self.resolve(SUPPORT_PLAN_PATH)
-            if not target.exists():
-                try:
-                    _atomic_write(target, "# 支援计划\n".encode(), overwrite=False)
-                    self._changed(SUPPORT_PLAN_PATH)
-                except FileExistsError:
-                    pass
+            for path, title in (
+                (SUPPORT_PLAN_PATH, "支援计划"),
+                (SUPPORT_EXPERIENCE_PATH, "工作经验"),
+            ):
+                target = self.resolve(path)
+                if not target.exists():
+                    try:
+                        _atomic_write(target, f"# {title}\n".encode(), overwrite=False)
+                        self._changed(path)
+                    except FileExistsError:
+                        pass
 
     def retire_generated_activity(self) -> None:
         """Retire the program-generated profile when upgrading an existing vault."""

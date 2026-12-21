@@ -1,5 +1,6 @@
 """每个账号的记忆整理计划和对话游标。"""
 
+import json
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -27,9 +28,28 @@ class MemorySchedule:
         return wall.astimezone(UTC).astimezone(self.zone)
 
 
+_REVIEW_KEY = "reviewed-content-v1"
+
+
 class MemoryStore:
     def __init__(self, store: "SQLiteStore") -> None:
         self._store = store
+
+    def reviewed_diaries(self, user_id: str) -> set[str]:
+        row = self._store._connection.execute(
+            "SELECT manifest FROM memory_diary_finalizations WHERE user_id=? AND batch_key=?",
+            (user_id, _REVIEW_KEY),
+        ).fetchone()
+        return set(json.loads(row[0])) if row else set()
+
+    def record_review(self, user_id: str, versions: set[str]) -> None:
+        """Persist progress with the successful maintenance run, never inside a diary."""
+        if versions:
+            merged = self.reviewed_diaries(user_id) | versions
+            self._store._connection.execute(
+                "INSERT OR REPLACE INTO memory_diary_finalizations VALUES(?,?,?)",
+                (user_id, _REVIEW_KEY, json.dumps(sorted(merged))),
+            )
 
     def stage_diaries(self, user_id: str, key: str, manifest: str) -> None:
         """Called inside the successful maintenance attempt's completion transaction."""
@@ -40,7 +60,7 @@ class MemoryStore:
     def diary_finalizations(self, user_id: str) -> list[tuple[str, str]]:
         return [(row[0], row[1]) for row in self._store._connection.execute(
             "SELECT batch_key,manifest FROM memory_diary_finalizations WHERE user_id=? "
-            "ORDER BY batch_key", (user_id,),
+            "AND batch_key!=? ORDER BY batch_key", (user_id, _REVIEW_KEY),
         )]
 
     def finish_diaries(self, user_id: str, key: str, owner_id: str | None) -> None:

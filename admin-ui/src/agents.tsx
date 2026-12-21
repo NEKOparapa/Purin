@@ -19,7 +19,7 @@ import {
 
 const roleIcons = { main: Layers3, perception: Radio, memory: BookOpen, support: HandHeart, subagent: GitBranch }
 const phases = { idle: '空闲', running: '运行中', model: '请求模型', tool: '执行工具' }
-const nodeLabels = { prompt: '系统提示词', blackboard: '共享黑板', model: '模型配置', tools: '工具清单' }
+const nodeLabels = { prompt: '系统提示词', blackboard: '当前动态', model: '模型配置', tools: '工具清单' }
 const nodeIcons = { prompt: FileText, blackboard: ClipboardList, model: Cpu, tools: Wrench }
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
@@ -385,21 +385,21 @@ function PromptSections({
 
 function BlackboardPanel({ blackboard, injected }: { blackboard: AgentBlackboard | null; injected: boolean }) {
   if (!blackboard || !blackboard.enabled) {
-    return <p className="muted">当前未启用记忆目录，主 Agent 未挂载共享黑板。</p>
+    return <p className="muted">当前未启用记忆目录，主 Agent 未挂载当前动态。</p>
   }
   return <div className="agent-tool-section">
     <dl className="agent-fields">
-      <div><dt>黑板路径</dt><dd><code>{blackboard.path}</code></dd></div>
+      <div><dt>文件路径</dt><dd><code>{blackboard.path}</code></dd></div>
       <div><dt>注入方式</dt><dd>{injected
         ? <>尾部瞬态背景（<code>tail_references</code>），不固化进会话历史</>
         : '感知 Agent 未启用，当前内容仅供预览。'}</dd></div>
       <div><dt>最后更新</dt><dd>{blackboard.updated_at
         ? new Date(blackboard.updated_at).toLocaleString('zh-CN') : '暂无记录'}</dd></div>
     </dl>
-    <div className="agent-field-label">当前共享黑板预览（独立于历史请求）</div>
+    <div className="agent-field-label">当前动态预览（独立于历史请求）</div>
     {blackboard.rendered
-      ? <pre className="agent-prompt" aria-label="共享黑板全文">{blackboard.rendered}</pre>
-      : <p className="muted">当前共享黑板为空。</p>}
+      ? <pre className="agent-prompt" aria-label="当前动态全文">{blackboard.rendered}</pre>
+      : <p className="muted">当前动态为空。</p>}
   </div>
 }
 
@@ -528,9 +528,9 @@ function Inspector({ agent, selected, fullPreview = false, blackboardActive = fa
       </> : <>
         <p>按当前配置预览，实际内容可能受任务和上下文预算影响。{agent.source}</p>
         {agent.kind === 'perception' && selected === 'prompt' &&
-          <p>共享黑板与今日活动记录随任务输入提供，系统提示词全文不包含这两项。</p>}
+          <p>当前动态与今日活动记录随任务输入提供，系统提示词全文不包含这两项。</p>}
         {agent.kind === 'support' && selected === 'prompt' &&
-          <p>基础提示词后依次提供用户画像、记忆概览、本次唤醒、共享黑板全文、支援计划全文和「为你」最近事项。需要时再回查聊天和感知记录。</p>}
+          <p>启动资料包含用户档案、活跃笔记概览、唤醒原因、支援计划、工作经验和「为你」最近事项。允许感知时还会提供当前动态。</p>}
       </>}
     </div>}
     {selected === 'blackboard' && <p className="agent-source">
@@ -605,10 +605,10 @@ function RecentActivity({ agent }: { agent: Agent }) {
 }
 
 const mainRelations = {
-  memory: '长期记忆', perception: '共享黑板', subagent: '任务委派', support: '支援通知',
+  memory: '长期记忆', perception: '日常记录', subagent: '任务委派', support: '支援工作',
 }
 const otherRelations = {
-  memory: '记忆使用方', perception: '黑板使用方', subagent: '任务来源', support: '日程协作',
+  memory: '记忆使用方', perception: '动态使用方', subagent: '任务来源', support: '日程协作',
 }
 
 function Relations({ agent, agents, onVisit }: {

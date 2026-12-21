@@ -19,7 +19,7 @@ from purin.interfaces.admin import dispatch, memory_reader, record_data
 from purin.interfaces.admin.auth import LOGIN, AdminAuth, form_value, redirect
 from purin.interfaces.http_routes.common import HTTP_INTERFACE, HTTPError
 from purin.interfaces.http_routes.pairing import PAIRING_MINUTES
-from purin.memory.security import SUPPORT_PLAN_PATH
+from purin.memory.security import CURRENT_PATH, SUPPORT_EXPERIENCE_PATH, SUPPORT_PLAN_PATH
 
 _DEVICES = "/admin/devices"
 _KEYS = "/admin/keys"
@@ -49,12 +49,20 @@ _RECORD_PAGES = {
     ),
 }
 _MEMORY_AREAS = {
-    "agent-character": "角色",
+    "agent-character": "角色设定",
     "about-user": "用户档案",
-    "blackboard": "共享黑板",
-    "support": "支援计划",
-    "note": "笔记",
-    "log": "日志",
+    "perception": "日常记录",
+    "support": "支援工作",
+    "note": "长期记忆",
+    "log": "审计日志",
+}
+_MEMORY_OWNERS = {
+    "agent-character": "记忆 Agent · 用户授权后维护",
+    "about-user": "记忆 Agent 维护",
+    "perception": "感知 Agent 维护",
+    "support": "支援 Agent 维护",
+    "note": "记忆 Agent 维护",
+    "log": "系统记录",
 }
 
 
@@ -436,8 +444,6 @@ class AdminPanel:
         error = ""
         document: memory_reader.MemoryDocument | None = None
         areas: dict[str, list[dict[str, object]]] = {area: [] for area in _MEMORY_AREAS}
-        if interface.memory_user_id not in interface.gateway.store.support.users:
-            del areas["support"]
         try:
             files = await asyncio.to_thread(vault.list_files, max_depth=5)
         except (OSError, ValueError):
@@ -445,17 +451,18 @@ class AdminPanel:
         else:
             for item in files:
                 area = str(item["path"]).partition("/")[0]
-                if area == "support" and item["path"] != SUPPORT_PLAN_PATH:
-                    continue
                 if not item["is_dir"] and area in areas:
                     item["display_title"] = memory_reader.display_title(item)
                     areas[area].append(item)
 
-        catalog_files = (item for group in areas.values() for item in group)
+        priority = {CURRENT_PATH: 0, SUPPORT_PLAN_PATH: 0, SUPPORT_EXPERIENCE_PATH: 1}
+        for group in areas.values():
+            group.sort(key=lambda item: priority.get(str(item["path"]), 2))
+        catalog_files = {str(item["path"]): item for group in areas.values() for item in group}
         if path:
-            selected = next((item for item in catalog_files if item["path"] == path), None)
+            selected = catalog_files.get(path) or catalog_files.get(vault.moved_files.get(path, ""))
         else:
-            selected = next(iter(areas["note"]), None) or next(catalog_files, None)
+            selected = next(iter(areas["note"]), None) or next(iter(catalog_files.values()), None)
         if path and selected is None and not error:
             error, status = "找不到此记忆文件，或该文件无法读取。", 404
         if selected is not None:
@@ -472,8 +479,9 @@ class AdminPanel:
             status=status,
             path=path,
             selected=selected,
-            areas=areas,
+            areas={area: memory_reader.directory(group) for area, group in areas.items()},
             area_labels=_MEMORY_AREAS,
+            area_owners=_MEMORY_OWNERS,
             document_title=document["document_title"] if document else "",
             preview=document["preview"] if document else None,
             file_info=document["file_info"] if document else [],

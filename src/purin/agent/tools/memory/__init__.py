@@ -36,10 +36,14 @@ def create_memory_tools(
     *,
     actor: "MemoryActor",
     channel: str = "conversation",
+    review_check: Callable[[str, str], bool] | None = None,
     allow_character_write: bool | Callable[[], bool] = False,
 ) -> tuple[Tool[Any], ...]:
+    read = create_memory_read_tool(vault, actor=actor, review_check=review_check)
+    if actor == "main_agent":
+        return (read,)
     return (
-        create_memory_read_tool(vault, actor=actor),
+        read,
         create_memory_write_tool(
             vault, actor=actor, channel=channel, allow_character_write=allow_character_write
         ),

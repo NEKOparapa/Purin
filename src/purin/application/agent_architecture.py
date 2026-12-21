@@ -18,6 +18,7 @@ from purin.agent.tools.support import SupportSession
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.memory_agent import _MAINTENANCE, MEMORY_SYSTEM_PROMPT
+from purin.events.runtime.memory_diaries import today_record
 from purin.events.runtime.perception_agent import PERCEPTION_SYSTEM_PROMPT, parse_blackboard_text
 from purin.events.runtime.support_worker import (
     SUPPORT_SYSTEM_PROMPT,
@@ -25,7 +26,7 @@ from purin.events.runtime.support_worker import (
 )
 from purin.memory.frontmatter import daily_reference
 from purin.memory.prompt import build_memory_prompt, memory_sections
-from purin.memory.security import SHARED_BLACKBOARD_PATH, MemoryActor, redact
+from purin.memory.security import CURRENT_PATH, MemoryActor, redact
 from purin.memory.vault import FileStamp
 
 if TYPE_CHECKING:
@@ -59,7 +60,7 @@ class AgentArchitecture:
                 "main",
                 "主 Agent",
                 "main",
-                "处理会话消息，调用工具并向设备回复。",
+                "处理会话和设备回复，按需只读查阅全部记忆。",
                 True,
                 cfg.model,
                 cfg.agent.system_prompt,
@@ -68,7 +69,7 @@ class AgentArchitecture:
                 "perception",
                 "感知 Agent",
                 "perception",
-                "归纳多端感知活动，更新共享黑板和每日活动记录。",
+                "维护日常记录与当前动态，仅写入 perception/。",
                 scheduler.perception_worker is not None,
                 cfg.events.perception_agent.model,
                 PERCEPTION_SYSTEM_PROMPT.format(
@@ -79,7 +80,7 @@ class AgentArchitecture:
                 "memory",
                 "记忆 Agent",
                 "memory",
-                "整理会话和导入资料，按计划一起复盘日记、更新已有笔记。",
+                "只读复盘日常记录与支援经验，整理用户档案和长期记忆。",
                 scheduler.memory_worker is not None,
                 cfg.events.memory.model,
                 MEMORY_SYSTEM_PROMPT,
@@ -90,7 +91,7 @@ class AgentArchitecture:
                         "support",
                         "支援 Agent",
                         "support",
-                        "维护支援计划，通过日程表安排工作、投递资料并向主会话汇报。",
+                        "维护支援计划与工作经验，仅写入 support/，通过日程和「为你」跟进。",
                         True,
                         cfg.events.support_agent.model,
                         SUPPORT_SYSTEM_PROMPT,
@@ -243,7 +244,7 @@ class AgentArchitecture:
         if vault is None:
             return {
                 "enabled": False,
-                "path": SHARED_BLACKBOARD_PATH,
+                "path": CURRENT_PATH,
                 "updated_at": None,
                 "chars": 0,
                 "body": "",
@@ -260,7 +261,7 @@ class AgentArchitecture:
         rendered_msg = self.service.scheduler.assembler.render_shared_blackboard(vault)
         return {
             "enabled": True,
-            "path": SHARED_BLACKBOARD_PATH,
+            "path": CURRENT_PATH,
             "updated_at": updated_at.isoformat() if updated_at is not None else None,
             "chars": len(body),
             "body": body,
@@ -373,8 +374,8 @@ class AgentArchitecture:
                 {
                     "id": "base",
                     "title": "感知归纳核心准则与输出协议",
-                    "source": f"内置 PERCEPTION_SYSTEM_PROMPT（共享黑板上限 {max_chars} 字）",
-                    "budget": f"黑板输出 ≤ {max_chars:,} 字",
+                    "source": f"内置 PERCEPTION_SYSTEM_PROMPT（当前动态上限 {max_chars} 字）",
+                    "budget": f"动态输出 ≤ {max_chars:,} 字",
                     "content": text.strip(),
                 }
             ]
@@ -383,22 +384,22 @@ class AgentArchitecture:
             if actual_prompt is None and vault is not None:
                 tz = ZoneInfo(store.timezone)
                 today = store.now_utc().astimezone(tz).date()
-                daily_path = f"note/daily/{today.isoformat()}.md"
                 try:
                     raw_bb, _ = vault.read_blackboard()
                     bb_body = redact(parse_blackboard_text(raw_bb).body)
                 except (OSError, ValueError):
                     bb_body = ""
                 try:
-                    daily_body = redact(daily_reference(vault.read_text(daily_path)).strip())
+                    daily_path, raw_daily = today_record(vault, today)
+                    daily_body = redact(daily_reference(raw_daily).strip())
                 except (OSError, ValueError):
-                    daily_body = ""
+                    daily_path, daily_body = "perception/", ""
                 sections.extend(
                     [
                         {
                             "id": "continuity-blackboard",
-                            "title": "输入预览 · 当前共享黑板",
-                            "source": f"{SHARED_BLACKBOARD_PATH}（每次唤醒随本批感知输入一同注入）",
+                            "title": "输入预览 · 当前动态",
+                            "source": f"{CURRENT_PATH}（每次唤醒随本批感知输入一同注入）",
                             "budget": f"{len(bb_body):,} / {max_chars:,} 字",
                             "content": bb_body,
                         },
@@ -564,7 +565,7 @@ class AgentArchitecture:
                 support.r, scope[0], scope[1], support.r.state(scope[0])["policy_epoch"]
             )
             return support.tools(stage), (
-                "通过日程表安排工作，将资料投递到「为你」。"
+                "可查阅全部记忆，仅维护 support/，通过日程表安排工作，投递到「为你」。"
             )
         worker = scheduler.memory_worker if role.kind == "memory" else scheduler.perception_worker
         if worker is None or vault_user is None:

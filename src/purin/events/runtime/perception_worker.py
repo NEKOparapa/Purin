@@ -10,6 +10,7 @@ from purin.agent.tools.event_query import create_event_query_tool
 from purin.events.core.salience import evaluate_bucket
 from purin.events.runtime.account_worker import AccountWorkerLoop
 from purin.events.runtime.agent_history import prepare_background_tools
+from purin.events.runtime.memory_diaries import diary_version
 from purin.events.runtime.perception_agent import PerceptionAgentRunner
 from purin.events.storage.repositories.agent_runs import AgentRun
 from purin.events.storage.repositories.perception_agent import IndexedActivity
@@ -149,9 +150,15 @@ class PerceptionWorker:
                             run, user, room, self.tool_factory
                         )
                         model = _PerceptionRunModel(self.model, run)
+
+                        def reviewed(path: str, digest: str) -> bool:
+                            versions = self.store.memory.reviewed_diaries(user)
+                            return diary_version(path, digest) in versions
+
                         agent = PerceptionAgentRunner(
                             model, self.vaults[user], timezone=self.timezone,
                             max_blackboard_chars=self.settings.max_blackboard_chars,
+                            review_check=reviewed,
                             model_timeout=self.settings.model_timeout,
                         )
                         with log_context(user_id=user, conversation_id=room):

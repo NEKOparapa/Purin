@@ -1,21 +1,23 @@
 """Present one read-only vault document in the administrator's Markdown reader."""
 
-from datetime import date
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import TypedDict
 
 from markdown_it import MarkdownIt
 from markupsafe import Markup
 
 from purin.events.runtime.perception_agent import parse_blackboard_text
-from purin.memory.frontmatter import daily_reference, parse_frontmatter, split_frontmatter
-from purin.memory.security import SHARED_BLACKBOARD_PATH, SUPPORT_PLAN_PATH
+from purin.memory.frontmatter import daily_reference, split_frontmatter
+from purin.memory.security import CURRENT_PATH, SUPPORT_EXPERIENCE_PATH, SUPPORT_PLAN_PATH
 from purin.memory.vault import MemoryVault
 
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).disable("image")
 _NAMES = {
     "agent-character/character.md": "角色设定",
     "about-user/profile.md": "用户画像",
-    SHARED_BLACKBOARD_PATH: "共享黑板",
+    CURRENT_PATH: "当前动态",
+    SUPPORT_EXPERIENCE_PATH: "工作经验",
     SUPPORT_PLAN_PATH: "支援计划",
 }
 
@@ -27,7 +29,23 @@ def render_markdown(body: str) -> Markup:
 
 def display_title(item: dict[str, object]) -> str:
     path = str(item["path"])
-    return str(item.get("title") or _NAMES.get(path) or path.split("/", 1)[-1])
+    return str(_NAMES.get(path) or item.get("title") or PurePosixPath(path).name)
+
+
+@dataclass
+class Folder:
+    folders: dict[str, "Folder"] = field(default_factory=dict)
+    files: list[dict[str, object]] = field(default_factory=list)
+
+
+def directory(files: list[dict[str, object]]) -> Folder:
+    root = Folder()
+    for item in files:
+        node = root
+        for part in PurePosixPath(str(item["path"])).parts[1:-1]:
+            node = node.folders.setdefault(part, Folder())
+        node.files.append(item)
+    return root
 
 
 class MemoryDocument(TypedDict):
@@ -48,10 +66,11 @@ def read_document(vault: MemoryVault, file: dict[str, object]) -> MemoryDocument
     # The opening rule in a hand-written file may also be ordinary Markdown.
     try:
         header, body = split_frontmatter(content)
-        if header is not None:
-            modified = date.fromisoformat(str(file["updated_at"])[:10])
-            meta = parse_frontmatter(content, path=path, modified=modified)
-            fields = {line.partition(":")[0] for line in header.splitlines()}
+        if header is not None or path.startswith(("note/", "perception/")):
+            meta = vault.metadata(path, content, strict=True)
+            fields = {line.partition(":")[0] for line in (header or "").splitlines()}
+            if meta.status == "archived":
+                fields.add("status")
             if "title" in fields:
                 title = meta.title
             for key, label, value in (
@@ -68,9 +87,10 @@ def read_document(vault: MemoryVault, file: dict[str, object]) -> MemoryDocument
     except ValueError:
         # An unclosed header stays in the body; a closed invalid one can be inspected as text.
         invalid_header = header
-    if path == SHARED_BLACKBOARD_PATH:
+    if path == CURRENT_PATH:
         body = parse_blackboard_text(content).body
-    elif path.startswith("note/daily/"):
+        title = _NAMES[CURRENT_PATH]
+    elif path.startswith("perception/"):
         body = daily_reference(body)
     tokens = _MARKDOWN.parse(body)
     if tokens and tokens[0].type == "heading_open" and tokens[0].tag == "h1":

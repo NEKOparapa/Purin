@@ -14,7 +14,7 @@ from purin.agent.tools.connectors import (
     DeviceConnectorCalls,
     connector_access_tools,
 )
-from purin.agent.tools.memory import create_memory_tools
+from purin.agent.tools.memory import create_memory_read_tool
 from purin.agent.tools.registry import create_background_tools, create_conversation_tools
 from purin.agent.tools.web import create_web_tools
 from purin.application.devices import DeviceService
@@ -112,7 +112,5 @@ class ToolFactory:
         ]
         vault = self._scheduler.memory_vaults.get(user)
         if vault is not None:
-            tools.extend(
-                create_memory_tools(vault, actor="main_agent", allow_character_write=False)
-            )
+            tools.append(create_memory_read_tool(vault))
         return tuple(tools)

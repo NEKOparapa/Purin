@@ -18,9 +18,9 @@ export function SupportFlow({ config, active }: {
   const layout: FlowLayout = {
     steps: [
       {
-        id: 'source', title: '近期线索', label: '黑板 · 笔记 · 计划', icon: Radio,
-        detail: '结合共享黑板、笔记概览、支援计划和「为你」最近事项，按需回查当前账号的交流、获准感知、通知和导入记录。' +
-          (perception ? '参考阅读进度、应用名和筛选后的窗口标题。' : '当前未授权感知信号。') +
+        id: 'source', title: '近期线索', label: '记忆 · 计划 · 经验', icon: Radio,
+        detail: '可查阅所有记忆。启动时结合用户档案、活跃笔记概览、支援计划、工作经验和「为你」最近事项。' +
+          (perception ? '自动加载当前动态，可核对阅读进度、应用名和筛选后的窗口标题。' : '当前不自动加载动态，也不查询感知事件。') +
           (perception && location ? '可使用到达与离开信号。' : ''),
       },
       {
@@ -31,11 +31,12 @@ export function SupportFlow({ config, active }: {
       {
         id: 'support', title: '支援 Agent', label: '发现问题 · 查资料', icon: HandHeart,
         detail: observe ? '仅观察已有支援日程，不运行支援模型。' :
-          '主动查证还没解决的问题，把可行的办法放进「为你」。近期进展和下一步写进支援计划，详细资料记入笔记。通过日程表给自己或主 Agent 安排单次、每天或每周的工作。', inactive: observe,
+          '自主查证和交付。仅写入 support/ 支援工作区，可自建子目录。用日程安排后续工作，把成果投递到「为你」。', inactive: observe,
       },
       {
-        id: 'material', title: '整理资料', label: '步骤 · 验证 · 来源', icon: FileText,
-        detail: '授权联网后可搜索公开信息、查阅原文。已有同题资料时，先读原文，再补充新发现。', inactive: observe,
+        id: 'material', title: '支援工作', label: '计划 · 工作经验', icon: FileText,
+        detail: 'support/plan.md 保存下一步，support/experience.md 记录经验证的方法、失败原因和适用条件。候选清单、任务记录和资料可自行归类。其他工作区只读。',
+        action: <FlowLink href="/admin/memory?path=support/experience.md">查看工作经验</FlowLink>, inactive: observe,
       },
       {
         id: 'inbox', title: '为你', label: '静默投递', icon: Inbox,
