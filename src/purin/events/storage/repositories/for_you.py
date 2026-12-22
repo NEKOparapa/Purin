@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
 from purin.events.storage.read_snapshot import read_snapshot
+from purin.events.storage.repositories.material_files import MaterialFiles
 
 if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
@@ -51,6 +52,7 @@ class ForYouStore:
     def __init__(self, store: "SQLiteStore") -> None:
         self._store = store
         self._db = store._connection
+        self.files = MaterialFiles(store)
 
     def _begin_delivery(self, user: str, room: str, expires_at: float | None) -> float:
         self._store._check_scope(room, user)
@@ -80,11 +82,14 @@ class ForYouStore:
         key = key or "mat_" + uuid4().hex
         raw = content.encode()
         digest = sha256(raw).hexdigest()
-        if deduplicate and self._db.execute(
-            f"SELECT 1 FROM user_materials WHERE {_VISIBLE} "
-            "AND (name=? COLLATE NOCASE OR digest=?) LIMIT 1",
-            (user, room, now, name, digest),
-        ).fetchone():
+        if (
+            deduplicate
+            and self._db.execute(
+                f"SELECT 1 FROM user_materials WHERE {_VISIBLE} "
+                "AND (name=? COLLATE NOCASE OR digest=?) LIMIT 1",
+                (user, room, now, name, digest),
+            ).fetchone()
+        ):
             raise ValueError("同名或相同内容的资料已存在。请先查看，只有新进展才补充原文。")
         self._db.execute(
             "INSERT INTO user_materials(id,user_id,conversation_id,"
@@ -154,12 +159,22 @@ class ForYouStore:
             ]
             return {"materials": materials, "focuses": focuses}
 
-    def material(self, user: str, room: str, key: str, action: str) -> dict[str, str]:
+    def attachment(self, user: str, room: str, key: str, file_id: str) -> dict[str, Any]:
+        row = self._db.execute(
+            "SELECT id,name,sha256,size FROM material_files WHERE material_id IN "
+            f"(SELECT id FROM user_materials WHERE {_VISIBLE} AND id=?) AND id=?",
+            (user, room, self._store.now_utc().timestamp(), key, file_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError("NOT_FOUND")
+        return dict(row)
+
+    def material(self, user: str, room: str, key: str, action: str) -> dict[str, Any]:
         with self._store._transaction():
             now = self._store.now_utc().timestamp()
             scope = user, room, now, key
             row = self._db.execute(
-                f"SELECT data,digest FROM user_materials WHERE {_VISIBLE} AND id=?", scope
+                f"SELECT data,digest,version FROM user_materials WHERE {_VISIBLE} AND id=?", scope
             ).fetchone()
             if row is None:
                 raise LookupError
@@ -169,7 +184,11 @@ class ForYouStore:
                     "UPDATE user_materials SET read_at=? WHERE id=? AND read_at IS NULL",
                     (now, key),
                 )
-                return {"content": content}
+                return {
+                    "content": content,
+                    "version": row["version"],
+                    "attachments": self.files.metadata(key),
+                }
             if action not in ("archive", "restore"):
                 raise ValueError("Unknown action")
             self._db.execute(
@@ -249,6 +268,7 @@ class ForYouStore:
                 "name": row["name"],
                 "summary": row["summary"],
                 "content": _content(row),
+                "attachments": self.files.metadata(key),
                 "version": row["version"],
                 "archived": bool(row["archived"]),
                 "read": row["read_at"] is not None,
@@ -296,9 +316,7 @@ class ForYouStore:
             )
         return version + 1
 
-    def change_followup(
-        self, user: str, room: str, key: str, version: int, action: str
-    ) -> None:
+    def change_followup(self, user: str, room: str, key: str, version: int, action: str) -> None:
         status = {"pause": "paused", "resume": "active"}[action]
         with self._store._transaction():
             now = self._store.now_utc().timestamp()

@@ -15,6 +15,7 @@ flowchart LR
     Timer[每天 08:00 和 20:00] --> Support
     Receipts[新工具回执] --> Support
     Support -->|成果| Inbox[为你]
+    Main -->|资料与附件| Inbox
     Perception -->|维护| P[日常记录 perception/]
     Support -->|维护| S[支援工作 support/]
     P -.只读复盘.-> Memory
@@ -49,6 +50,10 @@ flowchart LR
 | 支援 Agent | `workspaces/local/support/` | 独立整理支援任务的工作文件 |
 
 各自的系统提示词和后台「工作目录」节点显示实际路径。子目录由 Agent 自行组织。主 Agent 和子 Agent 的本地文件、命令工具使用共用目录，支援 Agent 使用自己的目录。预设子 Agent 的 `tools.cwd` 不再单独生效。主 Agent 发送本地附件也从该目录解析相对路径。
+
+主 Agent 和支援 Agent 通过 `user_inbox_write` 和 `user_inbox_edit` 的 `attachments` 提交各自工作目录内的相对路径，每份资料最多 32 个普通文件。例如 `["演示.mp4", "工程/源码.zip"]`。编辑时省略该参数会保留附件，传空数组会清空附件。服务端保存独立副本，移动或删除工作目录中的原文件不影响已交付的资料。
+
+桌面端和移动端只在有附件的资料详情中显示下载区，支持暂停和续传。带到对话时保留附件引用。Agent 可通过 `user_inbox_read` 获取附件清单，传入资料 `id` 和 `attachment_id` 可在自己的工作目录中取回副本。归档后仍可下载，资料过期或移除附件后原引用失效。
 
 主 Agent、动态子 Agent 和支援 Agent 共用 `tools.enabled`。新安装默认开启 `read`、`write`、`edit`、`exec`。已有配置若显式写了 `[]`，可改为 `["read", "write", "edit", "exec"]` 后重启。预设子 Agent 保留独立的工具清单。支援调用写入、编辑或命令工具后，即使后续模型请求失败，也不会自动重跑该任务。
 

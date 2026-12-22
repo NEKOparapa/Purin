@@ -66,7 +66,9 @@ class _SharedTools:
             if role != "perception":
                 tools.extend((write, edit))
             if role == "main":
-                tools.extend(create_user_inbox_tools(self.store, self.user, conversation))
+                tools.extend(create_user_inbox_tools(
+                    self.store, self.user, conversation, workspace=self.workspace,
+                ))
             if self.devices is not None:
                 tools.extend(
                     create_user_device_tools(

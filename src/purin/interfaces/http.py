@@ -329,6 +329,7 @@ class HTTPInterface:
         app.cleanup_ctx.append(self.audio.lifetime)
         app.cleanup_ctx.append(self.geocoder.lifetime)
         app.cleanup_ctx.append(terminal_tools.lifetime)
+        app.cleanup_ctx.append(for_you.attachment_lifetime)
         app.router.add_get("/health", self._health)
         app.router.add_post("/v1/devices/self", self._set_device_profile)
         app.router.add_get("/v1/devices/online", self._online_devices)

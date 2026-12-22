@@ -744,6 +744,7 @@ class SQLiteStore:
             return
         if self.sessions._owner is not None:
             self.sessions.release_scheduler(self.sessions._owner)
+        self.for_you.files.close()
         self._connection.close()
         self._closed = True
 

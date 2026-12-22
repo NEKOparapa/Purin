@@ -449,7 +449,8 @@ class SupportWorker:
         return parse_support_startup_sections(self.system_prompt(u), body)
 
     def tools(self, stage: SupportSession) -> tuple[Tool[Any], ...]:
-        tools = list(stage.tools())
+        workspace = self.workspaces.for_role(stage.u, "support").path if self.workspaces else None
+        tools = list(stage.tools(workspace))
         tools.append(create_event_query_tool(self.store, stage.u, support=stage))
         if stage.u in self.vaults:
             vault = self.vaults[stage.u]

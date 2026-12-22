@@ -52,7 +52,7 @@ def test_annotations_survive_upgrade_archive_and_revision(tmp_path: Path) -> Non
         assert notes[1] == note
         assert note["quote"] == "镜头" and note["text"] == "补光"
         assert notes[2]["quote"] == ""
-        assert feed.material(*scope, "read") == {"content": "请切换镜头。"}
+        assert feed.material(*scope, "read")["content"] == "请切换镜头。"
         with pytest.raises(LookupError):
             feed.annotations("different", "room", key)
         with pytest.raises(LookupError):

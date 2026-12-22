@@ -1,6 +1,7 @@
 """Capability-scoped support session using standard memory, schedule, and inbox primitives."""
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from purin.agent import Tool, ToolContext, ToolResult
@@ -87,13 +88,14 @@ class SupportSession:
             wrap(edit_tool, mutates=True),
         )
 
-    def tools(self) -> tuple[Tool[Any], ...]:
+    def tools(self, workspace: Path | None = None) -> tuple[Tool[Any], ...]:
         return (
             *create_user_inbox_tools(
                 self.r.store,
                 self.u,
                 self.room,
                 support_transaction=self.inbox_transaction,
+                workspace=workspace,
             ),
             *create_schedule_tools(self.r.store, self.room, self.r.zone.key, support=self),
         )
