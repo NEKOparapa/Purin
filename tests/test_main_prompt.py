@@ -83,7 +83,19 @@ def test_admin_preview_matches_main_run(tmp_path, monkeypatch, enabled):
             arch = AgentArchitecture(service)
             memory = await arch.inspect("memory", request_id=None, conversation="room")
             assert memory["assembled_prompt"] == MEMORY_SYSTEM_PROMPT
-            assert [section["id"] for section in memory["prompt_sections"]] == ["base"]
+            parts = memory["prompt_sections"]
+            assert [p["id"] for p in parts] == [
+                "base", "understanding", "revision", "usage", "memory-scope", "tools",
+                "memory-format",
+            ]
+            assert parts[-1]["title"] == "记忆文件规范"
+            assert "测试条件" in parts[2]["content"]
+            assert "只读" in parts[4]["content"]
+            assert "Frontmatter" in parts[-1]["content"]
+            assert "\n\n".join(
+                p["content"] if p["id"] == "base" else f"## {p['title']}\n{p['content']}"
+                for p in parts
+            ) == memory["assembled_prompt"]
             assert memory["working_directory"] is None
             perception = await arch.inspect("perception", request_id=None, conversation="room")
             assert perception["working_directory"] is None

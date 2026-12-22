@@ -129,24 +129,24 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
     return {
       steps: [
         {
-          id: 'sources', title: '资料来源', label: '会话 · 导入记录', icon: Files,
-          detail: '读取当前账号新增的会话内容和记录层导入的资料。保留资料发生时间，区分历史补充和当前事实。', action: events,
+          id: 'sources', title: '资料来源', label: '会话 · 导入 · 日常记录', icon: Files,
+          detail: '结合用户的表达、导入资料和日常记录，按发生时间核对来源。同一事件的多份记录只算一份证据。', action: events,
         },
         {
           id: 'batch', title: '分批调度', label: '按进度增量读取', icon: ListFilter,
           detail: '优先整理导入资料。对话结束后通常等待 90 秒再整理新增内容。定时复盘到期时会先处理待整理的会话。', action: activity,
         },
         {
-          id: 'memory', title: agent.name, label: '核对来源与时间', icon: BookOpen,
-          detail: '会话整理、资料导入和定时复盘共用同一套工具和权限。只读查阅日常记录与支援资料，结合时间和来源提炼长期规律。', action: inspect('prompt'),
+          id: 'memory', title: agent.name, label: '理解用户 · 修正记忆', icon: BookOpen,
+          detail: '跨时间对照用户的兴趣、习惯和目标，区分明确表达、推测和待验证的线索。结合反馈修正旧记忆，避免把一次测试当成长期偏好。', action: inspect('prompt'),
         },
         {
           id: 'vault', title: '长期记忆', label: '角色 · 画像 · 笔记', icon: FolderOpen,
-          detail: '记忆 Agent 维护 agent-character/ 角色设定、about-user/ 用户档案和 note/ 长期记忆，自主组织子目录。笔记通过状态标记归档。', action: vault,
+          detail: '在 agent-character/ 维护角色设定，about-user/ 保留精炼画像，note/ 自主组织专题笔记。标题和摘要说明适用场景与可信程度，详细依据留在正文。', action: vault,
         },
         {
-          id: 'main', title: '主 Agent', label: '按预算加载', icon: MessagesSquare,
-          detail: '主会话按可用预算加载角色、画像和笔记索引。需要具体资料时可以继续查阅原文。', action: visit('main'),
+          id: 'main', title: '使用记忆', label: '主 Agent · 支援 Agent', icon: MessagesSquare,
+          detail: '主 Agent 按预算加载角色、画像和笔记索引。支援 Agent 从用户档案和活跃笔记概览了解需求，按需查阅原文。', action: <>{visit('main')}{visit('support')}</>,
         },
       ],
       peers: [
@@ -162,8 +162,8 @@ function roleLayout({ agent, agents, onInspect, onAgent }: Props): FlowLayout {
         },
       ],
       loops: [{
-        id: 'read', path: 'notes', title: '查阅已有笔记',
-        detail: '整理前先检索相关主题，再决定补充已有条目还是新建笔记，避免旧资料覆盖更新的事实。', action: inspect('tools'),
+        id: 'read', path: 'notes', title: '复查已有记忆',
+        detail: '查阅相关专题，结合用户的拒绝、纠正和行为变化，合并重复内容，保留仍有价值的历史脉络。', action: inspect('tools'),
       }],
     }
   }

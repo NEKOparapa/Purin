@@ -99,7 +99,7 @@ flowchart TB
         direction TB
         A1["主 Agent<br/>处理用户请求"]
         A2["感知 Agent<br/>整理近期活动"]
-        A3["记忆 Agent<br/>维护长期记忆"]
+        A3["记忆 Agent<br/>理解用户、修正长期记忆"]
         A4["支援 Agent<br/>发现需求、准备资料"]
     end
 
@@ -154,6 +154,10 @@ caddy run --config config/Caddyfile
 3. 点击「启用 Purin」。服务会启动调度器和已选任务，成功后打开「设备绑定」。点击「添加第一台设备」生成 5 分钟有效的单设备邀请，扫码或粘贴链接完成配对。也可稍后再添加。
 
 启用前只提供登录、设置和存活检查，`GET /health` 返回 `setup_required`。启动失败会保留向导供重试，已经写入的私有密钥及偏好可能保留。测试结果有效期为 15 分钟，服务器重启或过期后需要重新测试。完成后 `/health` 返回 `ok`，首次设置路由关闭。
+
+### 浏览器自动化运行环境
+
+Linux 服务部署可按[浏览器环境部署说明](deploy/browser/README.md)安装独立的 Playwright Python、Playwright CLI 和无头 Chromium。由现有 `exec` 按需调用，服务启动时不启动浏览器。
 
 ### 后续启动和无人值守部署
 

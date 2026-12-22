@@ -19,7 +19,7 @@ from purin.agent.workspace import Workspace
 from purin.application.agents import create_tools
 from purin.config.models import ModelSettings, SubagentSettings
 from purin.events.runtime.context import SUPPORT_PLAN_CHARS, TOOL_GUIDE_HEADING, TransientInput
-from purin.events.runtime.memory_agent import MEMORY_SYSTEM_PROMPT
+from purin.events.runtime.memory_agent import MEMORY_PROMPT_SECTIONS, MEMORY_SYSTEM_PROMPT
 from purin.events.runtime.memory_diaries import today_record
 from purin.events.runtime.perception_agent import (
     DAILY_INDEX_HEADING,
@@ -87,7 +87,7 @@ class AgentArchitecture:
                 "memory",
                 "记忆 Agent",
                 "memory",
-                "维护角色设定、用户档案和长期记忆，只读复盘日常记录与支援资料。",
+                "结合不同时间和来源的记录理解用户，依据反馈修正画像和专题笔记。",
                 scheduler.memory_worker is not None,
                 cfg.events.memory.model,
                 MEMORY_SYSTEM_PROMPT,
@@ -330,14 +330,16 @@ class AgentArchitecture:
             return assembled, sections
 
         if role.kind == "memory":
-            prompt = actual_prompt if actual_prompt is not None else role.system_prompt
-            return prompt, [{
-                "id": "base",
-                "title": "记忆整理核心准则",
-                "source": "内置 MEMORY_SYSTEM_PROMPT",
-                "budget": None,
-                "content": prompt,
-            }]
+            return role.system_prompt, [
+                {
+                    "id": key,
+                    "title": title,
+                    "source": "内置文件规范" if key == "memory-format" else "记忆 Agent 提示词",
+                    "budget": None,
+                    "content": body,
+                }
+                for key, title, body in MEMORY_PROMPT_SECTIONS
+            ]
 
         if role.kind == "support":
             prompt = actual_prompt or role.system_prompt

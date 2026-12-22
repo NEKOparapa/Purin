@@ -534,6 +534,8 @@ function Inspector({ agent, selected, fullPreview = false }: {
         <p>按当前配置预览，实际内容可能受任务和上下文预算影响。{agent.source}</p>
         {agent.kind === 'main' && selected === 'prompt' &&
           <p>当前动态和支援计划随本轮输入提供。可在架构图的对应节点查看最新内容。</p>}
+        {agent.kind === 'memory' && selected === 'prompt' &&
+          <p>整理会话、导入资料和定时复盘共用这份提示词。记忆文件规范单独列出，已有记忆、近期审计日志和本批资料随任务提供。</p>}
         {agent.kind === 'perception' && selected === 'prompt' &&
           <p>系统提示词包含日常记录索引。当前动态和今日记录全文随本批活动单独提供。</p>}
         {agent.kind === 'support' && selected === 'prompt' &&

@@ -8,6 +8,7 @@ __pycache__/
 build/
 dist/
 admin-ui/node_modules/
+deploy/browser/node_modules/
 *.egg-info/
 
 # 测试与分析缓存
