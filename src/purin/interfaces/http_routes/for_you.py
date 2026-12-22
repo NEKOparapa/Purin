@@ -1,11 +1,14 @@
 """Authenticated, conversation-scoped inbox and follow-up controls."""
 
+from typing import Annotated, Literal
+
 from aiohttp import web
+from pydantic import Field
 
 from purin.config.models import HTTPDeviceBinding
 from purin.events.storage.repositories import for_you
 
-from .common import HTTP_INTERFACE, HTTPError
+from .common import HTTP_INTERFACE, HTTPError, HTTPInput, read_input
 
 routes = web.RouteTableDef()
 _HEADERS = {"Cache-Control": "private, no-store"}
@@ -65,6 +68,57 @@ async def material(request: web.Request) -> web.Response:
     except ValueError:
         raise HTTPError(409, "material_unavailable") from None
     return web.json_response(result, headers=_HEADERS)
+
+
+type _NoteText = Annotated[str, Field(max_length=4000, pattern=r"\S")]
+type _Version = Annotated[int, Field(gt=0, le=2**63 - 1)]
+
+
+class _Add(HTTPInput):
+    action: Literal["add"]
+    version: _Version
+    text: _NoteText
+    quote: str = Field(default="", max_length=8000)
+
+
+class _Existing(HTTPInput):
+    annotation_id: str = Field(pattern="^[0-9a-f]{32}$")
+    version: _Version
+
+
+class _Edit(_Existing):
+    action: Literal["edit"]
+    text: _NoteText
+
+
+class _Delete(_Existing):
+    action: Literal["delete"]
+
+
+class _AnnotationRequest(HTTPInput):
+    change: _Add | _Edit | _Delete = Field(discriminator="action")
+
+
+@routes.get("/v1/for-you/materials/{id}/annotations")
+@routes.post("/v1/for-you/materials/{id}/annotations")
+async def annotations(request: web.Request) -> web.Response:
+    interface = request.app[HTTP_INTERFACE]
+    binding = _client(request)
+    if binding.device_type not in {"desktop", "mobile"}:
+        raise HTTPError(403, "unsupported_device")
+    change = {}
+    if request.method == "POST":
+        body = await read_input(request, _AnnotationRequest, "invalid_annotation")
+        change = body.change.model_dump()
+    try:
+        notes = interface.gateway.store.for_you.annotations(
+            binding.user_id, binding.conversation_id, request.match_info["id"], **change
+        )
+    except LookupError:
+        raise HTTPError(404, "not_found") from None
+    except ValueError as error:
+        raise HTTPError(409, str(error)) from None
+    return web.json_response({"annotations": notes}, headers=_HEADERS)
 
 
 @routes.post(r"/v1/for-you/focuses/{id}/{version:[0-9]+}/{action:pause|resume}")

@@ -177,6 +177,63 @@ class ForYouStore:
             )
             return {}
 
+    def annotations(
+        self,
+        user: str,
+        room: str,
+        key: str,
+        *,
+        action: str = "list",
+        version: int | None = None,
+        annotation_id: str | None = None,
+        text: str = "",
+        quote: str = "",
+    ) -> list[dict[str, Any]]:
+        """Keep the reader's notes separate from the delivered copy and agent inbox."""
+        with self._store._transaction() if action != "list" else read_snapshot(self._db):
+            now = self._store.now_utc().timestamp()
+            material = self._db.execute(
+                f"SELECT version FROM user_materials WHERE {_VISIBLE} AND id=?",
+                (user, room, now, key),
+            ).fetchone()
+            if material is None:
+                raise LookupError
+            if action == "add":
+                if version != material["version"]:
+                    raise ValueError("material_changed")
+                self._db.execute(
+                    "INSERT INTO material_annotations"
+                    "(id,material_id,material_version,quote,text,updated_at) VALUES(?,?,?,?,?,?)",
+                    (uuid4().hex, key, version, quote.strip(), text.strip(), now),
+                )
+            elif action in ("edit", "delete"):
+                # Compare the individual annotation revision, never overwrite another device.
+                target = (key, annotation_id, version)
+                where = "WHERE material_id=? AND id=? AND version=?"
+                if action == "edit":
+                    cursor = self._db.execute(
+                        "UPDATE material_annotations SET text=?,updated_at=?,version=version+1 "
+                        + where,
+                        (text.strip(), now, *target),
+                    )
+                else:
+                    cursor = self._db.execute("DELETE FROM material_annotations " + where, target)
+                if not cursor.rowcount:
+                    raise ValueError("annotation_changed")
+            elif action != "list":
+                raise ValueError("invalid_action")
+            return [
+                {
+                    **dict(row),
+                    "updated_at": datetime.fromtimestamp(row["updated_at"], UTC).isoformat(),
+                }
+                for row in self._db.execute(
+                    "SELECT id,material_version,quote,text,version,updated_at "
+                    "FROM material_annotations WHERE material_id=? ORDER BY updated_at DESC,id",
+                    (key,),
+                )
+            ]
+
     def entry(self, user: str, room: str, key: str) -> dict[str, Any]:
         """Read an inbox item without acknowledging it on the user's behalf."""
         scope = user, room, self._store.now_utc().timestamp(), key

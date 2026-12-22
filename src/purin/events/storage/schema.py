@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from purin.events.storage.sqlite import SQLiteStore
 
 
-SCHEMA_VERSION = 71
+SCHEMA_VERSION = 72
 
 # Keep old event subscriptions and count-dependent timers as history only.
 TIMER_SQL = (
@@ -478,7 +478,7 @@ class SchemaManager:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == SCHEMA_VERSION:
                 return
-            if version in _UPGRADES or version in (65, 66, 67, 68, 69, 70):
+            if version in _UPGRADES or 65 <= version < SCHEMA_VERSION:
                 for source in range(version, 65):
                     _UPGRADES[source](db)
             elif (
@@ -504,8 +504,9 @@ class SchemaManager:
                 _upgrade_to_67(db)
             if version == 68:
                 _upgrade_to_69(db)
-            if version:
+            if 0 < version < 71:
                 _upgrade_to_71(db)
+            self._apply_schema(db, "material_annotations.sql")
             if version and not any(
                 row[1] == "summaries" for row in db.execute("PRAGMA table_info(session_history)")
             ):
