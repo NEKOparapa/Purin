@@ -78,59 +78,50 @@ Purin 由核心引擎与四类原生终端共同组成，你可以从单台设�
 ## 🏗️ 运行架构一览
 
 ```mermaid
----
-config:
-  flowchart:
-    wrappingWidth: 480
-    rankSpacing: 32
-    padding: 12
----
 flowchart TB
-    devices("<b>01　设备接入</b><br/>桌面端　·　移动端　·　ESP32 墨水屏　·　MaixCAM Pro")
-    events("<b>02　四层事件入口</b><br/>交流层　　·　　通知层　　·　　感知层　　·　　记录层")
-    agents("<b>03　Agent 协作</b><br/>主 Agent　·　感知 Agent　·　记忆 Agent　·　支援 Agent")
-    memory("<b>04　记忆工作区</b><br/>日常记录　·　用户档案　·　长期笔记　·　支援计划与资料")
+    subgraph Devices["接入设备"]
+        direction TB
+        D1["💻 Desktop<br/>桌面对话"]
+        D2["📱 Mobile<br/>随身对话"]
+        D3["📟 ESP32<br/>墨水屏阅读"]
+        D4["📷 MaixCAM Pro<br/>空间感知"]
+    end
 
-    devices <--> events <--> agents <--> memory
+    subgraph Layers["四层事件入口"]
+        direction TB
+        L1["💬 交流层"]
+        L2["🔔 通知层"]
+        L3["👁️ 感知层"]
+        L4["🗂️ 记录层"]
+    end
 
-    classDef layer fill:#F6F8FA,stroke:#CBD5E1,color:#253449
-    classDef core fill:#FFF3E6,stroke:#F59E53,color:#833C12
-    class devices,events,memory layer
-    class agents core
+    subgraph Brain["Purin 协同核心"]
+        direction TB
+        A1["主 Agent<br/>处理用户请求"]
+        A2["感知 Agent<br/>整理近期活动"]
+        A3["记忆 Agent<br/>理解用户、修正长期记忆"]
+        A4["支援 Agent<br/>发现需求、准备资料"]
+    end
+
+    Devices <--> Layers
+    Layers <--> Brain
+    A2 -->|维护| P[("日常记录 · perception/")]
+    A3 -->|维护| M[("用户档案与长期记忆")]
+    A4 -->|维护| S[("支援工作 · support/")]
+    P & M & S --> R["同一账号的记忆检索"]
+    R -.-> A1 & A2 & A3 & A4
 ```
 
-| 事件入口 | 接收内容 | 处理方式 |
-| :--- | :--- | :--- |
-| **交流层** | 用户消息与追问 | 主 Agent 在原会话中回应 |
-| **通知层** | 到期日程、子任务结果 | 唤醒相应的 Agent 跟进 |
-| **感知层** | 经授权的设备活动、阅读进度 | 感知 Agent 更新当前动态和日常记录 |
-| **记录层** | 导入的笔记、文档和历史记录 | 记忆 Agent 核对来源，提炼长期信息 |
+假设你想读完一章书就做一道练习。**主 Agent** 把这一章发到墨水屏。开启阅读进度同步和日常感知后，**感知 Agent** 在「日常记录」更新当前动态和当日纪要，**记忆 Agent** 定期结合对话和活动记录更新笔记。经你授权，**支援 Agent** 可以根据阅读进度准备练习题，放进「为你」。需要主 Agent 跟进时，它可以在日程表里安排时间。
 
-同一账号的四个 Agent 都能检索记忆。主 Agent 只读，其他三个 Agent 分别维护日常记录、长期记忆和支援计划。[查看架构图与读写权限 →](docs/agent-architecture.md)
+[查看四个 Agent 的架构示意图](docs/agent-architecture.md)。在管理后台的「Agent 架构」中选择角色，点击图中节点即可查看说明，并可跳转到相关的提示词、工具和运行记录。
 
-<details>
-<summary><b>四个 Agent 如何协作？</b>　以墨水屏阅读为例</summary>
+### 核心细节体验
 
-> 把第三章发到墨水屏。今晚八点考我一道题，只考我读过的部分。
-
-- **主 Agent** 发送第三章，安排晚上的练习。
-- **感知 Agent** 在 `perception/` 记录墨水屏同步的进度，比如第三章第 6 页。
-- **支援 Agent** 在 `support/` 维护练习计划，晚上八点从前 6 页出一道题，放进「为你」。
-- **记忆 Agent** 定期复盘对话和活动记录，把「下次先给提示」这样的偏好写入用户档案或专题笔记。
-
-本例需开启阅读进度同步、日常感知、长期记忆和支援。
-
-</details>
-
-<details>
-<summary><b>核心细节体验</b>　管理后台、工具、导入与存储</summary>
-
-- **管理后台**　扫码配对设备，回看四层事件时间线和记忆档案。在「Agent 架构」中点击节点，可查看执行过程、提示词、工具和运行记录。
-- **感知与工具**　支持语音转写、多图识别、Office / PDF / EPUB 解析、联网搜索和中国大陆法定节假日与调休日程。
-- **历史导入**　批量导入笔记、文档和历史记录。记忆 Agent 过滤无关内容，整理成长期笔记。
-- **本地存储**　事件保存在 SQLite 中，长期记忆按目录存为 Markdown 文件，支持读写权限校验、审计日志和可选的 Git 快照。
-
-</details>
+- **全景可视化 Web 管理面板**：内置现代管理后台，一屏完成二维码扫码配对、实时查看 Agent 架构拓扑与执行动画、回溯四层事件时间轴与审阅记忆档案。
+- **开箱即用的丰富感知与工具**：支持语音转写、多图视觉理解、Office / PDF / EPUB 等多格式文档直传解析、联网搜索抓取，以及内置中国大陆法定节假日与调休推算的智能日程系统。
+- **历史数字足迹平滑迁入**：支持将过往笔记、文档与记录批量导入记录层，自动过滤噪音并交由后台记忆 Agent 提炼归档，无需从零开始调教。
+- **透明可控的本地优先存储**：事件脉络持久化于本地 SQLite，长期记忆以纯文本 Markdown 分目录保存，支持严格权限校验、审计日志与可选 Git 版本快照。
 
 ---
 
