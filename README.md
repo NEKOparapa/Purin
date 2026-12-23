@@ -23,6 +23,8 @@
   <a href="https://github.com/NEKOparapa/purin-maixcam">📷 MaixCAM 空间感知</a>
 </p>
 
+<p>💬 用户 QQ 交流群 <b>1047374128</b></p>
+
 </div>
 
 ---
