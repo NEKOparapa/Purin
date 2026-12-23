@@ -75,16 +75,62 @@ Purin 由核心引擎与四类原生终端共同组成，你可以从单台设�
 
 ---
 
-## 🧠 四个 Agent 如何协作？
+## 🏗️ 运行架构一览
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 32
+    padding: 12
+---
+flowchart TB
+    devices("<b>01　设备接入</b><br/>桌面端　·　移动端　·　ESP32 墨水屏　·　MaixCAM Pro")
+    events("<b>02　四层事件入口</b><br/>交流层　　·　　通知层　　·　　感知层　　·　　记录层")
+    agents("<b>03　Agent 协作</b><br/>主 Agent　·　感知 Agent　·　记忆 Agent　·　支援 Agent")
+    memory("<b>04　记忆工作区</b><br/>日常记录　·　用户档案　·　长期笔记　·　支援计划与资料")
+
+    devices <--> events <--> agents <--> memory
+
+    classDef layer fill:#F6F8FA,stroke:#CBD5E1,color:#253449
+    classDef core fill:#FFF3E6,stroke:#F59E53,color:#833C12
+    class devices,events,memory layer
+    class agents core
+```
+
+| 事件入口 | 接收内容 | 处理方式 |
+| :--- | :--- | :--- |
+| **交流层** | 用户消息与追问 | 主 Agent 在原会话中回应 |
+| **通知层** | 到期日程、子任务结果 | 唤醒相应的 Agent 跟进 |
+| **感知层** | 经授权的设备活动、阅读进度 | 感知 Agent 更新当前动态和日常记录 |
+| **记录层** | 导入的笔记、文档和历史记录 | 记忆 Agent 核对来源，提炼长期信息 |
+
+同一账号的四个 Agent 都能检索记忆。主 Agent 只读，其他三个 Agent 分别维护日常记录、长期记忆和支援计划。[查看架构图与读写权限 →](docs/agent-architecture.md)
+
+<details>
+<summary><b>四个 Agent 如何协作？</b>　以墨水屏阅读为例</summary>
 
 > 把第三章发到墨水屏。今晚八点考我一道题，只考我读过的部分。
 
 - **主 Agent** 发送第三章，安排晚上的练习。
-- **感知 Agent** 记录你从墨水屏同步的进度，比如第三章第 6 页。
-- **支援 Agent** 晚上八点从前 6 页出一道题，放进「为你」。
-- **记忆 Agent** 从你的反馈中记下偏好，比如「下次先给提示，再给答案」。
+- **感知 Agent** 在 `perception/` 记录墨水屏同步的进度，比如第三章第 6 页。
+- **支援 Agent** 在 `support/` 维护练习计划，晚上八点从前 6 页出一道题，放进「为你」。
+- **记忆 Agent** 定期复盘对话和活动记录，把「下次先给提示」这样的偏好写入用户档案或专题笔记。
 
-本例需开启阅读进度同步、日常感知、长期记忆和支援。[查看架构图与权限说明 →](docs/agent-architecture.md)
+本例需开启阅读进度同步、日常感知、长期记忆和支援。
+
+</details>
+
+<details>
+<summary><b>核心细节体验</b>　管理后台、工具、导入与存储</summary>
+
+- **管理后台**　扫码配对设备，回看四层事件时间线和记忆档案。在「Agent 架构」中点击节点，可查看执行过程、提示词、工具和运行记录。
+- **感知与工具**　支持语音转写、多图识别、Office / PDF / EPUB 解析、联网搜索和中国大陆法定节假日与调休日程。
+- **历史导入**　批量导入笔记、文档和历史记录。记忆 Agent 过滤无关内容，整理成长期笔记。
+- **本地存储**　事件保存在 SQLite 中，长期记忆按目录存为 Markdown 文件，支持读写权限校验、审计日志和可选的 Git 快照。
+
+</details>
 
 ---
 
