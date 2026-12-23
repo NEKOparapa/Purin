@@ -78,9 +78,19 @@ Purin 由核心引擎与四类原生终端共同组成，你可以从单台设�
 ## 🏗️ 运行架构一览
 
 ```mermaid
-flowchart TB
+---
+config:
+  flowchart:
+    nodeSpacing: 22
+    rankSpacing: 42
+    padding: 10
+    subGraphTitleMargin:
+      top: 4
+      bottom: 12
+---
+flowchart LR
     subgraph Devices["接入设备"]
-        direction TB
+        direction LR
         D1["💻 Desktop<br/>桌面对话"]
         D2["📱 Mobile<br/>随身对话"]
         D3["📟 ESP32<br/>墨水屏阅读"]
@@ -88,15 +98,15 @@ flowchart TB
     end
 
     subgraph Layers["四层事件入口"]
-        direction TB
-        L1["💬 交流层"]
-        L2["🔔 通知层"]
-        L3["👁️ 感知层"]
-        L4["🗂️ 记录层"]
+        direction LR
+        L1["💬 交流层<br/>用户消息与追问"]
+        L2["🔔 通知层<br/>到期日程与回执"]
+        L3["👁️ 感知层<br/>应用与阅读动态"]
+        L4["🗂️ 记录层<br/>历史笔记与文档"]
     end
 
     subgraph Brain["Purin 协同核心"]
-        direction TB
+        direction LR
         A1["主 Agent<br/>处理用户请求"]
         A2["感知 Agent<br/>整理近期活动"]
         A3["记忆 Agent<br/>理解用户、修正长期记忆"]
@@ -105,11 +115,6 @@ flowchart TB
 
     Devices <--> Layers
     Layers <--> Brain
-    A2 -->|维护| P[("日常记录 · perception/")]
-    A3 -->|维护| M[("用户档案与长期记忆")]
-    A4 -->|维护| S[("支援工作 · support/")]
-    P & M & S --> R["同一账号的记忆检索"]
-    R -.-> A1 & A2 & A3 & A4
 ```
 
 假设你想读完一章书就做一道练习。**主 Agent** 把这一章发到墨水屏。开启阅读进度同步和日常感知后，**感知 Agent** 在「日常记录」更新当前动态和当日纪要，**记忆 Agent** 定期结合对话和活动记录更新笔记。经你授权，**支援 Agent** 可以根据阅读进度准备练习题，放进「为你」。需要主 Agent 跟进时，它可以在日程表里安排时间。
@@ -121,7 +126,7 @@ flowchart TB
 - **全景可视化 Web 管理面板**：内置现代管理后台，一屏完成二维码扫码配对、实时查看 Agent 架构拓扑与执行动画、回溯四层事件时间轴与审阅记忆档案。
 - **开箱即用的丰富感知与工具**：支持语音转写、多图视觉理解、Office / PDF / EPUB 等多格式文档直传解析、联网搜索抓取，以及内置中国大陆法定节假日与调休推算的智能日程系统。
 - **历史数字足迹平滑迁入**：支持将过往笔记、文档与记录批量导入记录层，自动过滤噪音并交由后台记忆 Agent 提炼归档，无需从零开始调教。
-- **透明可控的本地优先存储**：事件脉络持久化于本地 SQLite，长期记忆以纯文本 Markdown 分目录保存，支持严格权限校验、审计日志与可选 Git 版本快照。
+- **本地长期记忆**以 Markdown 文件分目录保存，支持权限校验、审计日志和可选的 Git 版本快照。
 
 ---
 
