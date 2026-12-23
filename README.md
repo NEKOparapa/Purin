@@ -23,8 +23,6 @@
   <a href="https://github.com/NEKOparapa/purin-maixcam">📷 MaixCAM 空间感知</a>
 </p>
 
-<p>💬 用户 QQ 交流群 <b>1047374128</b></p>
-
 </div>
 
 ---
@@ -201,6 +199,8 @@ uv run --locked --extra openai --extra interfaces python -m purin init --no-star
 - **运行检查**。`GET /health` 用于确认 HTTP 服务存活。开启管理后台并登录后，可访问 `GET /admin/health` 查看调度器租约、记忆、感知和支援任务的运行状态、活跃运行数、排队任务数及待设备确认的回复数。排队数包含等待搭载的通知。后台任务正在退避重试或有失败状态待写回时返回 `degraded`，调度器不可用时返回 HTTP 503。此接口不会主动请求模型。
 
 ---
+
+* **`交♂交流群`** · Q群（反馈与交流） 10473741二八
 
 <div align="center">
   <sub>Built with care · 让 AI 像一位熟识多年的老友与执事，安静而笃定地陪伴在侧。</sub>
