@@ -117,7 +117,6 @@ class SubagentConfig:
     description: str = ""
     system_prompt: str = ""
     tools: Sequence[Tool[Any]] = ()
-    max_turns: int = 20
     tool_timeout: float | None = None
     model_timeout: float | None = None
     timeout: float | None = None
@@ -162,7 +161,7 @@ def _create_runner(config: SubagentConfig, *, with_context: bool = True) -> Agen
         config.model,
         system_prompt=config.system_prompt,
         tools=config.tools,
-        max_turns=config.max_turns,
+        max_turns=None,
         tool_timeout=config.tool_timeout,
         model_timeout=config.model_timeout,
         transform_context=config.transform_context,

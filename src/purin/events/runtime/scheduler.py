@@ -612,6 +612,7 @@ class RunScheduler:
                 )
             else:
                 del self._pending_failures[job_id]
+                self._next_delivery_at = 0.0
                 self._changed.set()
 
     def _ensure_running(self) -> None:

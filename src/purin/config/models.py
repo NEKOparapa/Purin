@@ -146,9 +146,15 @@ class ContextSettings(_Settings):
 
 class AgentSettings(_Settings):
     system_prompt: str = ""
-    max_turns: PositiveInt = 20
     tool_timeout: PositiveNumber | None = 60
     model_timeout: PositiveNumber | None = 90
+
+    @model_validator(mode="before")
+    @classmethod
+    def remove_legacy_turn_limit(cls, value: Any) -> Any:
+        if isinstance(value, Mapping) and "max_turns" in value:
+            return {k: v for k, v in value.items() if k != "max_turns"}
+        return value
 
 
 class ToolsSettings(_Settings):

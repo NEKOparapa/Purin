@@ -5,10 +5,12 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from typing import Literal, Protocol
 
 from purin.agent.core.errors import AgentError
 from purin.agent.core.types import AgentContext, ImageMessage, Message, UserMessage
+from purin.token_counting import count_tokens
 
 
 class ContextLimitError(AgentError):
@@ -164,35 +166,34 @@ class TokenCounter(Protocol):
 
 
 class EstimatedTokenCounter:
-    """按 UTF-8 字节及协议开销保守估算，不等同于服务商的精确 token 数。
+    """用内置 DeepSeek V4 分词器估算，另计消息协议和图片开销。"""
 
-    系统提示词、完整工具声明以及 provider_data 均参与计算。普通文本按
-    一个字节一个预算单位处理，可注入模型专用计数器减少保守估算的余量。
-    """
+    def __init__(self) -> None:
+        # Admission, compaction and tool receipts repeatedly count unchanged messages.
+        # Keep the bounded cache local to this runner, never across accounts.
+        self._part = lru_cache(maxsize=128)(count_tokens)
 
     def count_text(self, text: str) -> int:
-        return len(text.encode("utf-8"))
+        return count_tokens(text)
+
+    def _serialized(self, value: object) -> int:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        return sum(self._part(text[i : i + 8192]) for i in range(0, len(text), 8192))
 
     def count(self, context: AgentContext) -> int:
         context = context.for_model()
-        # 只计算最终发给模型的三部分，保持无临时资料时的既有估算单位。
-        payload = json.dumps(
-            {
-                "system_prompt": context.system_prompt,
-                "messages": [
-                    {"text": message.text, "role": "user"}
-                    if isinstance(message, UserMessage)
-                    else asdict(message)
-                    for message in context.messages
-                ],
-                "tools": [asdict(tool) for tool in context.tools],
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
-        image_count = sum(len(m.images) for m in context.messages if isinstance(m, ImageMessage))
-        return self.count_text(payload) + 16 + 1024 * image_count
+        total = 16 + self._serialized(context.system_prompt)
+        total += sum(4 + self._serialized(asdict(tool)) for tool in context.tools)
+        for message in context.messages:
+            if isinstance(message, ImageMessage):
+                total += 1024 * len(message.images)
+            payload = (
+                {"text": message.text, "role": "user"}
+                if isinstance(message, UserMessage)
+                else asdict(message)
+            )
+            total += 4 + self._serialized(payload)
+        return total
 
 
 class Summarizer(Protocol):

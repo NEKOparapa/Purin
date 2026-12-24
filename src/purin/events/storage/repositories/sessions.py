@@ -30,6 +30,7 @@ from purin.events.storage.codec import (
     encode_json,
     encode_messages,
 )
+from purin.events.storage.failure_reply import failure_reply
 from purin.events.storage.model_history import (
     HistoryCursor,
     HistoryWindow,
@@ -747,9 +748,13 @@ class SessionStore:
                 "UPDATE dispatch_jobs SET input_run_id=job_id,input_index=? WHERE job_id=?",
                 (len(prefix), run_id),
             )
-            self._write_prefix(
-                run_id, (*prefix, self.input_message(self._store.get_event(row["event_id"])))
-            )
+            event = self._store.get_event(row["event_id"])
+            try:
+                initial = self.input_message(event)
+            except (LookupError, EventError):
+                # Missing attachment text must not block terminal delivery or lease recovery.
+                initial = event_message(event)
+            self._write_prefix(run_id, (*prefix, initial))
         if not interrupted and error.startswith("ContextLimitError:"):
             job = self.get_job(run_id)
             read = self.load_model_read_count(job.conversation_id, job.user_id)
@@ -757,6 +762,14 @@ class SessionStore:
                 "INSERT INTO session_context_failures(run_id,read_prefix) VALUES(?,?)",
                 (run_id, max(0, read - self._history_base(job.conversation_id, run_id))),
             )
+        # One final output per run, including merged inputs. Do not wake a device for
+        # a notification-only job. The transcript and failed status stay authoritative.
+        if self._store._connection.execute(
+            "SELECT 1 FROM dispatch_jobs WHERE run_id=? AND layer='conversation' LIMIT 1",
+            (run_id,),
+        ).fetchone():
+            reply = failure_reply(error, self.get_run_messages(run_id), interrupted=interrupted)
+            self._append_replies(self.get_job(run_id), (reply,), final=True)
         self._history_bases.pop(run_id, None)
         self._sealed_inboxes.discard(run_id)
 

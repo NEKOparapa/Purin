@@ -8,6 +8,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Literal
 
+from purin.agent.context.summarizer import summary_excerpt
 from purin.agent.context.types import (
     ContextBudget,
     ContextCheckpoint,
@@ -192,7 +193,7 @@ class SummaryContextManager:
             return available >= self.budget.max_summary_tokens
 
         start = bisect_left(allowed_cuts, max(1, previous_cut))
-        # 默认计数按序列化字节累加，保留的消息越少，所需预算越小。
+        # 默认计数逐条累加，保留的消息越少，所需预算越小。
         # 首次压缩长历史时按完整消息块二分，避免反复序列化所有后缀。
         if type(self.token_counter) is EstimatedTokenCounter:
             index = bisect_left(allowed_cuts, True, lo=start, key=fits)
@@ -275,7 +276,7 @@ class SummaryContextManager:
             cut, summary_limit = self._retention_cut(context, allowed_cuts, previous_cut)
             trace = SummaryTrace(
                 cut - previous_cut, self._prefix.count + cut, summary_limit,
-                "UTF-8 字节" if type(self.token_counter) is EstimatedTokenCounter else "计数单位",
+                "估算 token" if type(self.token_counter) is EstimatedTokenCounter else "计数单位",
             )
             request = SummaryRequest(
                 deepcopy(context.messages[previous_cut:cut]), summary, summary_limit, self.role,
@@ -286,17 +287,24 @@ class SummaryContextManager:
                 summary = await self.summarizer.summarize(request)
                 if not isinstance(summary, str) or not summary.strip():
                     raise SummaryError("Summarizer must return nonempty text")
-                trace.text = summary
-                trace.used = self._check_count(self.token_counter.count_text(summary))
-                if trace.used > summary_limit:
-                    trace.error = "摘要超过本次预算，未采用"
-                    raise SummaryError("Summary exceeds the requested token budget")
+                used = self._check_count(self.token_counter.count_text(summary))
                 projection = self._project(context, cut, summary)
                 tokens = self._count(projection)
-                if tokens > self.budget.input_limit:
-                    raise ContextLimitError(
-                        "Summary and retained context still exceed the input budget"
-                    )
+                if used > summary_limit or tokens > self.budget.input_limit:
+                    # Escaping the summary for the model can cost more than its raw text.
+                    def fits(value: str) -> bool:
+                        return (
+                            self._check_count(self.token_counter.count_text(value)) <= summary_limit
+                            and self._count(self._project(context, cut, value))
+                            <= self.budget.input_limit
+                        )
+
+                    summary = summary_excerpt(summary, fits)
+                    used = self._check_count(self.token_counter.count_text(summary))
+                    projection = self._project(context, cut, summary)
+                    tokens = self._count(projection)
+                trace.text = summary
+                trace.used = used
                 trace.status = "completed"
             except asyncio.CancelledError:
                 trace.status = "cancelled"

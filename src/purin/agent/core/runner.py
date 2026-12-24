@@ -515,6 +515,8 @@ class AgentRunner:
         if not 0 <= read_count <= start:
             raise ValueError("Model read boundary is outside the restored session history")
         while self._max_turns is None or completed < self._max_turns:
+            if self._max_turns is None and self._turn:
+                await asyncio.sleep(0)
             await self._check_cancelled()
             incoming, references = control.adopt(tuple(self._messages[start:]))
             if incoming:
